@@ -181,6 +181,7 @@ def header(active: str | None = None) -> Project | None:
                 for r in [r for r in recent_projects() if Path(r) != p.root][:6]:
                     ui.menu_item(f"Open {Path(r).name}", on_click=lambda r=r: request_open(r))
                 ui.separator()
+                ui.menu_item("Rename…", on_click=lambda: rename_dialog(p)).mark("rename_project")
                 ui.menu_item("Save copy as…", on_click=lambda: save_copy_dialog(p)).mark("save_copy")
                 ui.menu_item("Show project folder", on_click=lambda: _startfile(p.root))
                 ui.separator()
@@ -525,6 +526,65 @@ def new_project_dialog() -> None:
     dlg.open()
 
 
+def rename_dialog(p: Project) -> None:
+    """Rename the project (report 1905): its display name, and its folder only if the user says so. File links,
+    recipe, caches, undo history and the recent-projects list keep working (Project.rename)."""
+    old_name = p.info().name
+    with ui.dialog() as dlg, ui.card().classes("w-[36rem] max-w-full gap-3").mark("rename_dialog"):
+        ui.label("Rename project").classes("text-lg font-semibold")
+        name = ui.input("New name", value=old_name).classes("w-full").props("autofocus").mark("rename_name")
+        ui.label("The folder of the project:").classes("text-sm")
+        folder = ui.radio({"keep": f"keep the folder name ({p.root.name})",
+                           "rename": "rename the folder too"}, value="keep").props("dense").classes("text-sm") \
+            .mark("rename_folder")
+        preview = ui.label().classes("text-xs ti-muted break-all").mark("rename_preview")
+
+        def upd(_=None):
+            try:
+                new_dir = p.root.parent / p.folder_name_for(name.value or "")
+            except ValueError:
+                new_dir = None
+            if folder.value == "rename" and new_dir is not None:
+                preview.text = (f"Folder: {p.root} → {new_dir}" + ("  (exists already: choose another name)"
+                                if new_dir.exists() and new_dir != p.root else ""))
+            else:
+                preview.text = f"Folder stays {p.root}"
+        name.on_value_change(upd)
+        folder.on_value_change(upd)
+        upd()
+
+        def go():
+            new = (name.value or "").strip()
+            if not new:
+                ui.notify("Enter a name.", type="warning")
+                return
+            try:
+                q = autosave(service.rename_project, p, new, folder.value == "rename")
+            except Exception as e:  # noqa: BLE001
+                error(e, "Could not rename the project")
+                return
+            dlg.close()
+            moved = q.root != p.root
+            if moved:
+                STATE["project"] = str(q.root)
+                try:
+                    from . import desktop  # noqa: PLC0415
+
+                    if desktop.WIN.get("locked") is not None:
+                        desktop.WIN["locked"] = q.root
+                except Exception:  # noqa: BLE001
+                    pass
+            if DESKTOP["set_title"]:
+                DESKTOP["set_title"](q)
+            ui.notify(f"Project renamed to {new}" + (f"; folder {q.root}" if moved else ""), type="positive")
+            ui.navigate.reload()
+        name.on("keydown.enter", go)
+        with ui.row().classes("w-full justify-end"):
+            ui.button("Cancel", on_click=dlg.close).props("flat")
+            ui.button("Rename", icon="drive_file_rename_outline", on_click=go).mark("rename_go")
+    dlg.open()
+
+
 def save_copy_dialog(p: Project) -> None:
     with ui.dialog() as dlg, ui.card().classes("w-[34rem] max-w-full gap-3"):
         ui.label("Save copy as…").classes("text-lg font-semibold")
@@ -658,6 +718,75 @@ def _elastic_settings(s, save) -> None:
                                            "Rossin 2023, Wielewski 2017; Ti15Mo (default β) and LCB (Olejňák 2023)")
 
 
+def _scale_bar_settings(s, save) -> None:
+    """Settings > Scale bar (phase 6.7 fix 2, report 1925_idea): the default of every NEW scale bar on a map or image
+    (style, bar length, corner, size, opacity), with a preview drawn by the same code as the map and the exports.
+    Scale bars already placed keep theirs (Legend layout menu in the map toolbar of the EBSD tab)."""
+    import base64  # noqa: PLC0415
+    import io  # noqa: PLC0415
+
+    from ..legends import DEFAULT_OPACITY, SCALE_BAR_STYLES, scale_bar_image  # noqa: PLC0415
+    from ..settings import ScaleBarSettings  # noqa: PLC0415
+
+    sbs = s.figure.scale_bar_style
+    corners = {"bottom-left": "bottom left", "bottom-right": "bottom right", "top-left": "top left",
+               "top-right": "top right"}
+    with ui.column().classes("ti-card w-full p-3 gap-1").mark("settings_scale_bar"):
+        ui.label("Scale bar (default for new maps and images)").classes("font-semibold")
+        with ui.row().classes("w-full no-wrap gap-3 items-start"):
+            with ui.column().classes("gap-1 grow"):
+                style = ui.radio(SCALE_BAR_STYLES, value=sbs.style).props("dense").classes("text-sm") \
+                    .mark("set_sb_style")
+                with ui.row().classes("items-end gap-2"):
+                    length = ui.number("bar length [µm]", value=sbs.length_um, min=0, step=1, format="%.4g") \
+                        .props("dense clearable debounce=600").classes("w-36").mark("set_sb_length") \
+                        .tooltip("Empty = automatic nice length (1 / 2 / 5 × 10ⁿ µm); the label follows it")
+                    corner = ui.select(corners, value=sbs.corner, label="corner").props("dense").classes("w-36") \
+                        .mark("set_sb_corner")
+                    size = ui.number("size (1 = 22 % of the map width)", value=sbs.size, min=0.2, max=4, step=0.1) \
+                        .props("dense debounce=600").classes("w-52").mark("set_sb_size")
+                with ui.row().classes("w-full items-center no-wrap gap-2"):
+                    ui.label("box opacity").classes("text-xs w-20")
+                    op = ui.slider(min=0, max=1, step=0.05, value=sbs.opacity if sbs.opacity is not None
+                                   else DEFAULT_OPACITY[sbs.style]).props("dense label").classes("grow") \
+                        .mark("set_sb_opacity")
+            prev = ui.image().classes("w-56 shrink-0 rounded").style("background: #6f9a8a") \
+                .mark("set_sb_preview").tooltip("Preview: drawn by the same code as the map view and the exports")
+        ui.label("Drag a scale bar on the map to move it, its blue corner to resize it. 'MTEX with axes' labels the "
+                 "arrows with the map axes of the map sheet (Files tab, 'Map axes'; default x, y, z): z into the "
+                 "page is a circled cross.").classes("text-xs ti-muted")
+
+        def draw():
+            im = scale_bar_image(440, 60 / 440 * (s.figure.scale_bar_style.size or 1),
+                                 s.figure.scale_bar_style.style, s.figure.scale_bar_style.length_um,
+                                 s.figure.scale_bar_style.opacity, None)
+            buf = io.BytesIO()
+            im.save(buf, "PNG")
+            prev.set_source("data:image/png;base64," + base64.b64encode(buf.getvalue()).decode())
+
+        def upd(_=None, style_changed: bool = False):
+            new_style = style.value
+            opacity = None if style_changed else float(op.value)     # a new style starts at its own opacity
+            if opacity is not None and abs(opacity - DEFAULT_OPACITY[new_style]) < 1e-9:
+                opacity = None
+            try:
+                s.figure.scale_bar_style = ScaleBarSettings(
+                    style=new_style, length_um=float(length.value) if length.value else None, corner=corner.value,
+                    size=float(size.value or 1), opacity=opacity)
+            except Exception as ex:  # noqa: BLE001
+                error(ex)
+                return
+            if opacity is None:
+                op.value = DEFAULT_OPACITY[new_style]
+            save()
+            draw()
+        style.on_value_change(lambda e: upd(style_changed=True))
+        for w in (length, corner, size):
+            w.on_value_change(upd)
+        op.on("change", lambda e: upd())
+        draw()
+
+
 def settings_dialog(p: Project | None) -> None:
     """Every change is saved immediately (preferences file; backend switch per project, undoable)."""
     s = load_settings()
@@ -698,6 +827,16 @@ def _settings_body(s, status, p: Project | None) -> None:
         if p:
             ui.label(f"Project {p.info().name} uses {p.info().backend}. Changing it marks results of the other "
                      "backend stale (undoable).").classes("text-xs ti-muted")
+        if "matlab" in status:
+            def on_gl(e):
+                s.matlab.software_opengl = bool(e.value)
+                save("MATLAB will start with " + ("software" if e.value else "hardware")
+                     + " OpenGL the next time its engine starts (restart the app to apply it now).")
+            ui.checkbox("MATLAB: software OpenGL (-softwareopengl)", value=s.matlab.software_opengl,
+                        on_change=on_gl).mark("matlab_softgl").tooltip(
+                "Starts the MATLAB engine without the graphics card driver. The engine only draws invisible figures "
+                "to files, so this costs no speed; use it if MATLAB crashes while drawing (crash copies in "
+                "logs/matlab/ of the app folder).")
 
         def on_backend(e):
             s.backend = e.value
@@ -748,10 +887,10 @@ def _settings_body(s, status, p: Project | None) -> None:
 
         def upd_style(_=None):
             try:
-                s.figure = FigureStyle(ipf=s.figure.ipf, colormap_scalar=cms.value, colormap_kam=cmk.value,
-                                       boundary_line_width=float(lw.value or 1), boundary_color=bc.value or "k",
-                                       scale_bar=sb.value, width_cm=float(width.value or 12),
-                                       dpi=int(dpi.value or 600))
+                s.figure = FigureStyle.model_validate({**s.figure.model_dump(), **dict(
+                    colormap_scalar=cms.value, colormap_kam=cmk.value, boundary_line_width=float(lw.value or 1),
+                    boundary_color=bc.value or "k", scale_bar=sb.value, width_cm=float(width.value or 12),
+                    dpi=int(dpi.value or 600))})
             except Exception as e:  # noqa: BLE001
                 error(e)
                 return
@@ -759,6 +898,8 @@ def _settings_body(s, status, p: Project | None) -> None:
         for w in (cms, cmk, lw, bc, sb, width, dpi):
             w.on_value_change(upd_style)
         ui.label("parula is a MATLAB colour map; pymtex draws viridis instead.").classes("text-xs ti-muted")
+
+    _scale_bar_settings(s, save)
 
     with ui.column().classes("ti-card w-full p-3 gap-1").mark("settings_paths"):
         ui.label("Paths (this machine)").classes("font-semibold")

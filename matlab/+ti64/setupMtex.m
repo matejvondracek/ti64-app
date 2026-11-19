@@ -5,6 +5,13 @@ function mtexPath = setupMtex(mtexPath)
 %   Does nothing if the same MTEX is already running. Errors if the folder has no startup_mtex.m
 %   or if a different MTEX version is already on the path.
 
+% Headless drawing (phase 6.7 fix 2, report 1922): every figure of the engine stays invisible. MTEX's mtexFigure
+% (plot of an ipfKey, pole figures, ...) sets Visible to the root DefaultFigureVisible, so with the MATLAB default 'on'
+% `plot(key)` turned the invisible key figure VISIBLE; a visible figure in a -nodesktop engine has to start a MATLAB
+% window process (webwindow / CEF), and when that start failed MATLAB died with an assertion in
+% Session::~Session (crash dump stack: hg setParent -> webwindow::webwindow -> Session::launchServer).
+ti64.plot.headless();
+
 if nargin < 1 || isempty(mtexPath)
   s = ti64.readSettings();
   mtexPath = s.mtex_path;

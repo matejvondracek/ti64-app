@@ -81,6 +81,19 @@ def xlsx_hash(path: Path) -> str:
     return json_hash(content)
 
 
+HEAD = 2**20          # bytes of head_hash
+
+
+def head_hash(path: Path) -> str | None:
+    """sha256 of the first MB of a file (None if unreadable): cheap identity check for files found by name + size
+    (Find missing, phase 6.7 fix 2)."""
+    try:
+        with open(path, "rb") as fh:
+            return "head-sha256:" + hashlib.sha256(fh.read(HEAD)).hexdigest()
+    except OSError:
+        return None
+
+
 def file_fingerprint(path: Path) -> str:
     """Cheap fingerprint of an input file: size + first and last 4 MB (full hash below 8 MB).
     Enough to notice a replaced or edited file without reading 43 GB .up2 files."""

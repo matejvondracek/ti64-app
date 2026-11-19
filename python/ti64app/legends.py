@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import base64
 import io
+import os
 import re
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
@@ -39,15 +40,42 @@ class LegendItem(BaseModel):
     anchor: Literal["tl", "tc", "tr", "bl", "bc", "br"] | None = None
     margin: float | None = Field(None, ge=0, le=0.25)
     auto: bool = False
+    # scale bar only (phase 6.7 fix 2, report 1925_idea): style app / mtex / mtex_axes (SCALE_BAR_STYLES), the bar
+    # length in um (None = automatic nice length) and the box opacity (None = the style's default)
+    style: Literal["app", "mtex", "mtex_axes"] = "app"
+    length_um: float | None = Field(None, gt=0)
+    opacity: float | None = Field(None, ge=0, le=1)
+
+
+SCALE_BAR_STYLES = {"app": "App (white box, black bar, label on top)",
+                    "mtex": "MTEX simple (dark box, white label and bar)",
+                    "mtex_axes": "MTEX with axes (dark box, map axes as arrows, label, bar)"}
+BAR_FILL = {"app": 0.8, "mtex": 0.8, "mtex_axes": 0.7}      # longest automatic bar, fraction of the box width
+DEFAULT_OPACITY = {"app": 0.88, "mtex": 0.55, "mtex_axes": 0.55}
 
 
 AUTO_W = {"scale_bar": 0.22, "colorbar": 0.3, "ipf_key": 0.18}
 DEFAULT_ANCHOR = {"scale_bar": "bl", "colorbar": "br", "ipf_key": "tr"}
 
 
+CORNER_ANCHOR = {"bottom-left": "bl", "bottom-right": "br", "top-left": "tl", "top-right": "tr"}
+
+
 def default_item(kind: str) -> LegendItem:
+    """A new legend item; a scale bar starts from Settings > Scale bar (style, length, corner, size, opacity)."""
     x, y, w = DEFAULTS[kind]
-    return LegendItem(kind=kind, x=x, y=y, w=AUTO_W[kind], frame="map", anchor=DEFAULT_ANCHOR[kind], auto=True)
+    it = LegendItem(kind=kind, x=x, y=y, w=AUTO_W[kind], frame="map", anchor=DEFAULT_ANCHOR[kind], auto=True)
+    if kind == "scale_bar":
+        try:
+            from .settings import load_settings  # noqa: PLC0415
+
+            sb = load_settings().figure.scale_bar_style
+        except Exception:  # noqa: BLE001
+            return it
+        it = it.model_copy(update={"style": sb.style, "length_um": sb.length_um, "opacity": sb.opacity,
+                                   "anchor": CORNER_ANCHOR.get(sb.corner, "bl"), "w": AUTO_W[kind] * sb.size,
+                                   "auto": abs(sb.size - 1.0) < 1e-9})
+    return it
 
 
 def in_region(items: list[LegendItem] | None, extent: tuple[float, float, float, float],
@@ -70,7 +98,7 @@ def in_region(items: list[LegendItem] | None, extent: tuple[float, float, float,
         w = it.w * mw / rw
         if x + w < 0 or x > 1 or y > 1 or y < -1 or w > 1:   # not inside the exported region / larger than it
             continue
-        out.append(LegendItem(kind=it.kind, x=x, y=y, w=w, frame="image"))
+        out.append(it.model_copy(update={"x": x, "y": y, "w": w, "frame": "image", "anchor": None, "auto": False}))
     return out
 
 
@@ -80,23 +108,155 @@ def _font(px: float):
     return jfont(max(5.0, px))
 
 
-def scale_bar_image(width_px: int, pixel_size_um: float) -> "Image.Image":
-    """White rounded box with a black bar of a nice length (<= 80 % of the box) and its label."""
+def bar_length(width_px: float, pixel_size_um: float, style: str = "app", length_um: float | None = None
+               ) -> tuple[float, float, float]:
+    """(bar length um, bar length px, box width px) of a scale bar: the typed length, or the largest 1 / 2 / 5 x 10^n
+    um that fills at most BAR_FILL of the box. A typed length longer than that widens the box (never clipped). The
+    viewer (map_viewer.js) uses the same rule."""
+    from .modules.jeol_strip import nice_bar  # noqa: PLC0415
+
+    W = max(24.0, float(width_px))
+    fill = BAR_FILL.get(style, 0.8)
+    if length_um:
+        L, bar = float(length_um), float(length_um) / pixel_size_um
+    else:
+        L, bar = nice_bar(pixel_size_um, fill * W)
+    if bar > fill * W:
+        W = bar / fill
+    return L, float(bar), W
+
+
+def _serif(px: float, italic: bool = False):
+    """Bold serif (Times New Roman, as MTEX's TeX labels; DejaVu Serif where Times is missing) whose capital H is px
+    high."""
+    from PIL import ImageFont  # noqa: PLC0415
+
+    cands = [Path(os.environ.get("WINDIR", r"C:\Windows")) / "Fonts" / ("timesbi.ttf" if italic else "timesbd.ttf")]
+    try:
+        import matplotlib  # noqa: PLC0415
+
+        cands.append(Path(matplotlib.get_data_path()) / "fonts" / "ttf"
+                     / ("DejaVuSerif-BoldItalic.ttf" if italic else "DejaVuSerif-Bold.ttf"))
+    except Exception:  # noqa: BLE001
+        pass
+    path = next((str(c) for c in cands if c.is_file()), None)
+    if path is None:
+        return _font(px)
+    size = max(6, int(round(px / 0.66)))
+    for _ in range(6):
+        f = ImageFont.truetype(path, size)
+        b = f.getbbox("H")
+        h = b[3] - b[1]
+        if abs(h - px) < 0.6:
+            break
+        size = max(6, int(round(size * px / max(h, 1))))
+    return ImageFont.truetype(path, size)
+
+
+def _label_parts(L_um: float) -> list[tuple[str, bool]]:
+    """'25 µm' as MTEX writes it ($\\mu$m): the number and unit bold, the µ bold italic."""
+    from .modules.jeol_strip import bar_label  # noqa: PLC0415
+
+    s = bar_label(L_um)
+    if s.endswith("µm"):
+        return [(s[:-2], False), ("µ", True), ("m", False)]
+    return [(s, False)]
+
+
+def _draw_label(d, cx: float, baseline: float, parts: list[tuple[str, bool]], cap: float, fill) -> None:
+    fonts = [_serif(cap, it) for _, it in parts]
+    widths = [d.textlength(t, font=f) for (t, _), f in zip(parts, fonts)]
+    x = cx - sum(widths) / 2
+    for (t, _), f, w in zip(parts, fonts, widths):
+        d.text((x, baseline), t, fill=fill, font=f, anchor="ls")
+        x += w
+
+
+def _arrow(d, x0: float, y0: float, x1: float, y1: float, shaft: float, head_l: float, head_w: float, fill) -> None:
+    """Filled arrow from (x0, y0) to its tip (x1, y1) (horizontal or vertical)."""
+    import math  # noqa: PLC0415
+
+    n = math.hypot(x1 - x0, y1 - y0) or 1.0
+    ux, uy = (x1 - x0) / n, (y1 - y0) / n
+    bx, by = x1 - ux * head_l, y1 - uy * head_l
+    px, py = -uy, ux
+    s = shaft / 2
+    d.polygon([(x0 + px * s, y0 + py * s), (bx + px * s, by + py * s), (bx - px * s, by - py * s),
+               (x0 - px * s, y0 - py * s)], fill=fill)
+    h = head_w / 2
+    d.polygon([(x1, y1), (bx + px * h, by + py * h), (bx - px * h, by - py * h)], fill=fill)
+
+
+def scale_bar_image(width_px: int, pixel_size_um: float, style: str = "app", length_um: float | None = None,
+                    opacity: float | None = None, axes: list[str] | tuple[str, ...] | None = None,
+                    z_into: bool = True) -> "Image.Image":
+    """Scale bar of one of three styles (phase 6.7 fix 2, report 1925_idea), the same picture for both backends, the
+    viewer and every export resolution (all sizes follow the box width):
+      app        white rounded box, black bar of a nice length (<= 80 % of the box), label on top (sans serif)
+      mtex       as MTEX 7 (data/reference/JU/JU_IPF_map.png): semi-transparent dark box, white bold serif label
+                 '25 µm' above a white bar with a thin dark outline
+      mtex_axes  as data/reference/JU04/scalebar_with_axes_MTEX_example.png: the map axes first - z as a circled
+                 cross (into the page) or dot (out of it) with its label, x as a white arrow to the right, y as a
+                 white arrow down, each labelled (axes = [x, y, z] labels of the map sheet, default x y z) - then
+                 the label and the bar.
+    length_um = typed bar length (None = automatic); opacity = box opacity (None = the style's default)."""
     from PIL import Image, ImageDraw  # noqa: PLC0415
 
-    from .modules.jeol_strip import bar_label, nice_bar  # noqa: PLC0415
+    from .modules.jeol_strip import bar_label  # noqa: PLC0415
 
-    W = max(24, int(round(width_px)))
-    L, bar = nice_bar(pixel_size_um, 0.8 * W)
-    cap = max(6.0, W / 14)
-    H = int(round(cap * 3.4))
-    im = Image.new("RGBA", (W, H), (255, 255, 255, 0))
+    style = style if style in BAR_FILL else "app"
+    op = DEFAULT_OPACITY[style] if opacity is None else float(opacity)
+    L, bar, Wf = bar_length(width_px, pixel_size_um, style, length_um)
+    W = int(round(Wf))
+    if style == "app":
+        cap = max(6.0, W / 14)
+        H = int(round(cap * 3.4))
+        im = Image.new("RGBA", (W, H), (255, 255, 255, 0))
+        d = ImageDraw.Draw(im)
+        d.rounded_rectangle([0, 0, W - 1, H - 1], radius=int(cap * 0.5), fill=(255, 255, 255, int(round(255 * op))))
+        x0 = (W - bar) / 2
+        d.rectangle([x0, H - cap * 1.25, x0 + bar, H - cap * 0.6], fill=(0, 0, 0, 255))
+        d.text((W / 2, H - cap * 1.55), bar_label(L), fill=(0, 0, 0, 255), font=_font(cap), anchor="ms")
+        return im
+    S = 4                                            # drawn 4x larger, then reduced: smooth circles / arrow heads
+    w = W * S
+    k = float(w)                                     # unit = the box width (measured from the MTEX examples)
+    white, dark = (255, 255, 255, 255), (20, 20, 20, 255)
+    if style == "mtex":
+        top, cap, gap, bar_h, bottom = 0.06, 0.14, 0.05, 0.085, 0.06
+        H = (top + cap + gap + bar_h + bottom) * k
+        y_lab = (top + cap) * k
+    else:                                            # mtex_axes: axes block (0 .. 0.86 W), then label and bar
+        cap, bar_h, bottom = 0.115, 0.07, 0.06
+        y_lab = 1.12 * k
+        H = y_lab + 0.045 * k + bar_h * k + bottom * k
+    im = Image.new("RGBA", (w, int(round(H))), (0, 0, 0, 0))
     d = ImageDraw.Draw(im)
-    d.rounded_rectangle([0, 0, W - 1, H - 1], radius=int(cap * 0.5), fill=(255, 255, 255, 225))
-    x0 = (W - bar) / 2
-    d.rectangle([x0, H - cap * 1.25, x0 + bar, H - cap * 0.6], fill=(0, 0, 0, 255))
-    d.text((W / 2, H - cap * 1.55), bar_label(L), fill=(0, 0, 0, 255), font=_font(cap), anchor="ms")
-    return im
+    d.rectangle([0, 0, w - 1, im.height - 1], fill=(0, 0, 0, int(round(255 * op))))     # square, as MTEX
+    if style == "mtex_axes":
+        lx, ly, lz = (list(axes or []) + ["x", "y", "z"][len(axes or []):])[:3]
+        cx, cy, r, lw = 0.305 * k, 0.245 * k, 0.085 * k, max(2, int(round(0.014 * k)))
+        d.ellipse([cx - r, cy - r, cx + r, cy + r], outline=white, width=lw)
+        if z_into:                                   # circled cross: z into the page
+            e = r * 0.70
+            d.line([cx - e, cy - e, cx + e, cy + e], fill=white, width=lw)
+            d.line([cx - e, cy + e, cx + e, cy - e], fill=white, width=lw)
+        else:                                        # circled dot: out of the page
+            e = r * 0.22
+            d.ellipse([cx - e, cy - e, cx + e, cy + e], fill=white)
+        acap = 0.11 * k
+        fz = _serif(acap)
+        d.text((cx - r - 0.01 * k, cy - r * 0.55), lz, fill=white, font=fz, anchor="rs")
+        _arrow(d, cx + r + 0.03 * k, cy, cx + r + 0.30 * k, cy, 0.045 * k, 0.10 * k, 0.13 * k, white)
+        d.text((cx + r + 0.37 * k, cy), lx, fill=white, font=_serif(acap), anchor="lm")
+        _arrow(d, cx, cy + r + 0.03 * k, cx, cy + r + 0.30 * k, 0.045 * k, 0.10 * k, 0.13 * k, white)
+        d.text((cx, cy + r + 0.34 * k + acap), ly, fill=white, font=_serif(acap), anchor="ms")
+    _draw_label(d, w / 2, y_lab, _label_parts(L), cap * k, white)
+    bx0 = (w - bar * S) / 2
+    by0 = y_lab + (0.05 if style == "mtex" else 0.045) * k
+    d.rectangle([bx0, by0, bx0 + bar * S, by0 + bar_h * k], fill=white, outline=dark,
+                width=max(1, int(round(0.006 * k))))
+    return im.resize((W, max(1, int(round(im.height / S)))), Image.Resampling.LANCZOS)
 
 
 def colorbar_image(width_px: int, info: dict) -> "Image.Image | None":
@@ -174,7 +334,8 @@ def _rgb8(c) -> list[int]:
 def item_image(it: LegendItem, image_w: int, pixel_size_um: float | None, info: dict) -> "Image.Image | None":
     wpx = it.w * image_w
     if it.kind == "scale_bar":
-        return scale_bar_image(wpx, pixel_size_um) if pixel_size_um else None
+        return scale_bar_image(wpx, pixel_size_um, it.style, it.length_um, it.opacity, info.get("axes")) \
+            if pixel_size_um else None
     if it.kind == "colorbar":
         return colorbar_image(wpx, info)
     return key_image(wpx, info.get("ipf_key_pngs") or [])
@@ -250,8 +411,7 @@ def compose_pdf(path: Path, items: list[LegendItem], pixel_size_um_per_pt: float
     from pypdf import PdfReader, PdfWriter  # noqa: PLC0415
 
     reader = PdfReader(str(path))
-    page = reader.pages[0]
-    W, H = float(page.mediabox.width), float(page.mediabox.height)
+    W, H = float(reader.pages[0].mediabox.width), float(reader.pages[0].mediabox.height)
     render_w = 2000
     k = W / render_w                                 # points per legend pixel
     import matplotlib  # noqa: PLC0415
@@ -280,13 +440,12 @@ def compose_pdf(path: Path, items: list[LegendItem], pixel_size_um_per_pt: float
     fig.savefig(buf, format="pdf", transparent=True, metadata={"CreationDate": None, "ModDate": None})
     plt.close(fig)
     over = PdfReader(io.BytesIO(buf.getvalue())).pages[0]
-    page.merge_page(over)
-    w = PdfWriter()
-    w.add_page(page)
-    for p in reader.pages[1:]:
-        w.add_page(p)
-    with open(path, "wb") as fh:
-        w.write(fh)
+    # pypdf 7: merge on a page that belongs to a writer (a reader page can no longer be changed)
+    w = PdfWriter(clone_from=reader)
+    w.pages[0].merge_page(over)
+    data = io.BytesIO()
+    w.write(data)
+    Path(path).write_bytes(data.getvalue())
 
 
 def describe(items: list[LegendItem]) -> list[dict]:

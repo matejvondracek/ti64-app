@@ -90,6 +90,17 @@ def key_url(pngs) -> str:
     return "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode()
 
 
+def edge_preview_url(layer, side: str, crop: bool, hexagons: bool) -> str:
+    """Magnified top-left / top-right corner of the map as the export draws it (brick or hexagons), with the part cut
+    by 'crop jagged hex edges' greyed and the crop line in red, as a data URL (export dialog preview, fix 6.7.2)."""
+    import base64  # noqa: PLC0415
+
+    from ..raster import edge_preview, png_bytes  # noqa: PLC0415
+
+    img = edge_preview(layer.layout, layer.colors, side, crop, hexagons)
+    return "data:image/png;base64," + base64.b64encode(png_bytes(img)).decode()
+
+
 GS_FIG_KINDS = ["alpha_ecd", "alpha_ecd_area", "lath_thickness", "lath_minor_axis", "colony_ecd", "colony_ecd_area",
                 "beta_ecd", "beta_width", "beta_length", "colony_map"]
 GS_FIG_LABELS = {"alpha_ecd": "α grain ECD", "alpha_ecd_area": "α grain ECD, area-weighted",
@@ -702,6 +713,8 @@ def ebsd_page() -> None:
                         .tooltip("Width follows the map (scale bar 22 %, colour bar 30 %, IPF key 18 % of the map "
                                  "width). Resizing it at its blue corner switches this off.") \
                         .on_value_change(lambda e, k=it["kind"]: set_legend(k, auto=bool(e.value)))
+                if it["kind"] == "scale_bar":
+                    scale_bar_fields(it)
             m0 = next((i.get("margin") for i in st["legends"] if i.get("margin") is not None), None)
             ui.number("margin to the map edge [% of the map width]", value=round(100 * (m0 if m0 is not None else 0.02),
                                                                                     2),
@@ -709,6 +722,34 @@ def ebsd_page() -> None:
                 .on_value_change(lambda e: set_legend(None, margin=max(0.0, float(e.value or 0)) / 100))
             ui.label("Dragging a legend near a corner or an edge centre of the map snaps it there.") \
                 .classes("text-xs ti-muted")
+
+    def scale_bar_fields(it: dict) -> None:
+        """Scale-bar settings of this map (phase 6.7 fix 2): style, bar length, size, box opacity; the corner is the
+        'position' above. New scale bars start from Settings > Scale bar."""
+        from ..legends import AUTO_W, DEFAULT_OPACITY, SCALE_BAR_STYLES  # noqa: PLC0415
+
+        with ui.column().classes("w-full gap-1 pl-2 border-l-2 border-gray-200").mark("legend_scale_bar_style"):
+            ui.select(SCALE_BAR_STYLES, value=it.get("style") or "app", label="scale bar style").props("dense") \
+                .classes("w-full").mark("sb_style") \
+                .on_value_change(lambda e: (set_legend("scale_bar", style=e.value, opacity=None),
+                                            refresh_layout_menu()))
+            with ui.row().classes("w-full no-wrap gap-2"):
+                ui.number("bar length [µm]", value=it.get("length_um"), min=0, step=1, format="%.4g") \
+                    .props("dense clearable debounce=600").classes("grow").mark("sb_length") \
+                    .tooltip("Empty = automatic (the longest 1 / 2 / 5 × 10ⁿ µm that fits); the label follows it") \
+                    .on_value_change(lambda e: set_legend("scale_bar", length_um=(float(e.value) if e.value else None)))
+                ui.number("size [% of map width]", value=round(100 * (AUTO_W["scale_bar"] if it.get("auto")
+                                                                      else it.get("w", 0.22)), 1),
+                          min=3, max=100, step=1).props("dense debounce=600").classes("w-36").mark("sb_size") \
+                    .on_value_change(lambda e: e.value and set_legend("scale_bar", w=float(e.value) / 100,
+                                                                      auto=False))
+            op0 = it.get("opacity")
+            with ui.row().classes("w-full items-center no-wrap gap-2"):
+                ui.label("box opacity").classes("text-xs w-20")
+                ui.slider(min=0, max=1, step=0.05,
+                          value=op0 if op0 is not None else DEFAULT_OPACITY.get(it.get("style") or "app", 0.6)) \
+                    .props("dense label").classes("grow").mark("sb_opacity") \
+                    .on("change", lambda e: set_legend("scale_bar", opacity=float(e.args)))
 
     def set_legend(k: str | None, **upd):
         """Change anchor / auto / margin of one legend (k) or the margin of all (k None) and redraw."""
@@ -748,7 +789,9 @@ def ebsd_page() -> None:
 
     async def legend_data(L: lay.Layer, with_key: bool = True) -> dict:
         info = L.info
-        d: dict = {"colorbar": None, "swatches": [], "key_url": ""}
+        from ..ops_export import axis_labels  # noqa: PLC0415
+
+        d: dict = {"colorbar": None, "swatches": [], "key_url": "", "axes": axis_labels(p, st["map"])}
         if info.get("colorbar"):
             d["colorbar"] = {"stops": info["colorbar"][:: max(1, len(info["colorbar"]) // 32)],
                              "lo": (info.get("clim") or [None, None])[0], "hi": (info.get("clim") or [None, None])[1],
@@ -2187,8 +2230,15 @@ def ebsd_page() -> None:
         items = [a for a in load_annotations(p, st["map"]) if a.type in ROI_TYPES]
         rois = {a.id: f"ROI {a.text or a.id}" for a in items}
         L = st["layer"].layout
+        from ..raster import hex_crop_x  # noqa: PLC0415
+
+        lay_ = st["layer"]
         geometry = {"extent": list(L.extent), "step": [L.dx, L.dy], "hex": bool(L.hex),
-                    "roi_boxes": {a.id: roi_box(a) for a in items}}
+                    "roi_boxes": {a.id: roi_box(a) for a in items},
+                    # crop jagged hex edges (fix 6.7.2): the clean x range + magnified edge previews from this layer
+                    "hex_crop_x": list(hex_crop_x(L)) if L.hex else None,
+                    "edge_preview": (lambda side, crop, hexagons: edge_preview_url(lay_, side, crop, hexagons))
+                    if L.hex else None}
         sty = {k: v for k, v in ov_style().items() if k in st["ovsel"]}
         await export_dialog(p, gs, kind="map", map_id=st["map"], layer=layer_params().model_dump(mode="json"),
                             overlays=list(st["ovsel"]), view=st["view"], rois=rois, run_step=run_step,

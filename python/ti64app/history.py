@@ -67,6 +67,18 @@ def snapshot(project: Project) -> str:
 
 def _restore(project: Project, sid: str) -> None:
     d = _dir(project) / sid
+    try:
+        name = project.info().name                         # a rename is not an action: undo keeps the current name
+    except Exception:  # noqa: BLE001
+        name = None
+    _restore_files(project, d)
+    if name is not None and project.info_path.is_file() and project.info().name != name:
+        info = project.info()
+        info.name = name
+        project.save_info(info)
+
+
+def _restore_files(project: Project, d: Path) -> None:
     if project.recipe_path.is_file():
         from .recipe import _keep_version  # noqa: PLC0415
 

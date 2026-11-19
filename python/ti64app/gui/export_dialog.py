@@ -30,7 +30,14 @@ EXT = {"png": ".png", "tiff": ".tif", "svg": ".svg", "pdf": ".pdf", "bigtiff": "
 TYPES = {"png": ("PNG image", "*.png"), "tiff": ("TIFF image", "*.tif;*.tiff"), "svg": ("SVG vector", "*.svg"),
          "pdf": ("PDF document", "*.pdf"), "bigtiff": ("BigTIFF image (tiled)", "*.tif;*.tiff")}
 FRACTIONS = {"1/2": 2, "1/4": 4, "1/8": 8}          # images / mosaics: export size as a fraction of the original
-DEFAULTS = {"format": "png", "res": "native", "width_mm": 120.0, "dpi": 600, "px_w": None, "region": "map"}
+DEFAULTS = {"format": "png", "res": "native", "width_mm": 120.0, "dpi": 600, "px_w": None, "region": "map",
+            "crop_hex": True}
+CROP_HEX_LABEL = "crop jagged hex edges"
+CROP_HEX_TIP = ("Hexagonal map: every other row is one measurement shorter and shifted by half a step, which leaves a "
+                "saw-tooth (half cells) at the left and right border once the hexagons become pixels. On: the half "
+                "cell is cut at both borders, so the image has straight edges; the scale bar and legends stay inside "
+                "the cropped image. The two previews show the top corners magnified: the grey part is cut, the red "
+                "line is the new edge.")
 INFO_BAR_LABEL = ("Add the microscope info bar under the image (detector, kV, WD, magnification, scale bar, image "
                   "number, date)")
 INFO_BAR_TIP = ("The JEOL-style data bar below the image: detector, accelerating voltage, working distance, "
@@ -157,7 +164,23 @@ async def export_dialog(p: Project, gs: GuiState, kind: str, run_step, map_id: s
                 ui.label("Region").classes("w-24 ti-muted pb-2").tooltip(tip("exp_region"))
                 region = ui.select(reg_opts, value=last["region"] if last["region"] in reg_opts else "map") \
                     .classes("w-56").mark("exp_region").tooltip(tip("exp_region"))
+        crop_cb = None
+        prev_imgs: dict = {}
+        if is_map and hexgrid and geometry.get("hex_crop_x"):
+            with ui.row().classes("w-full items-center gap-2 no-wrap"):
+                ui.label("Edges").classes("w-24 ti-muted")
+                crop_cb = ui.checkbox(CROP_HEX_LABEL, value=bool(last.get("crop_hex", True))).mark("exp_crop_hex") \
+                    .tooltip(CROP_HEX_TIP)
+                ui.icon("info", size="20px").classes("text-primary cursor-help").tooltip(CROP_HEX_TIP)
+            if geometry.get("edge_preview"):
+                with ui.row().classes("w-full items-start gap-3 no-wrap pl-24").mark("exp_crop_preview"):
+                    for side in ("left", "right"):
+                        with ui.column().classes("gap-0 items-center"):
+                            prev_imgs[side] = ui.image().classes("w-40 border rounded") \
+                                .style("image-rendering: pixelated").mark(f"exp_crop_prev_{side}")
+                            ui.label(f"top {side} corner (magnified)").classes("text-xs ti-muted")
         size_lab = ui.label().classes("text-sm font-semibold").mark("exp_size")
+        crop_lab = ui.label().classes("text-xs ti-muted").mark("exp_crop_extent")
         warn_box = ui.column().classes("w-full gap-1").mark("exp_size_warn")
         hex_lab = ui.label().classes("text-xs ti-muted").mark("exp_hex_note")
         with ui.row().classes("w-full items-center gap-3"):
@@ -201,14 +224,29 @@ async def export_dialog(p: Project, gs: GuiState, kind: str, run_step, map_id: s
                 W, H = geometry.get("size_px") or (1, 1)
                 ps = geometry.get("pixel_size_um") or 1.0
                 return W * ps, H * ps
+            bx0, bx1, by0, by1 = region_box()
+            return bx1 - bx0, by1 - by0
+
+        def region_box() -> tuple[float, float, float, float]:
+            """(x0, x1, y0, y1) um of the map region exported, after 'crop jagged hex edges'."""
             x0, x1, y0, y1 = geometry.get("extent") or (0, 1, 0, 1)
             r = region.value if region else "map"
             if r == "view" and view:
-                return abs(view["x1"] - view["x0"]), abs(view["y1"] - view["y0"])
-            if r not in ("map", "view") and r in (geometry.get("roi_boxes") or {}):
+                bx0, bx1 = sorted((view["x0"], view["x1"]))
+                by0, by1 = sorted((view["y0"], view["y1"]))
+                bx0, bx1, by0, by1 = max(bx0, x0), min(bx1, x1), max(by0, y0), min(by1, y1)
+            elif r not in ("map", "view") and r in (geometry.get("roi_boxes") or {}):
                 b = geometry["roi_boxes"][r]
-                return abs(b[2] - b[0]), abs(b[3] - b[1])
-            return x1 - x0, y1 - y0
+                bx0, bx1 = sorted((b[0], b[2]))
+                by0, by1 = sorted((b[1], b[3]))
+            else:
+                bx0, bx1, by0, by1 = x0, x1, y0, y1
+            cx = geometry.get("hex_crop_x")
+            if crop_cb is not None and crop_cb.value and cx:
+                nx0, nx1 = max(bx0, cx[0]), min(bx1, cx[1])
+                if nx1 > nx0:
+                    bx0, bx1 = nx0, nx1
+            return bx0, bx1, by0, by1
 
         state = {"lock": False}
 
@@ -241,6 +279,25 @@ async def export_dialog(p: Project, gs: GuiState, kind: str, run_step, map_id: s
                     " Hover the ⓘ next to Resolution for the difference."
             else:
                 hex_lab.text = ""
+            if crop_cb is not None:
+                x0, x1 = (geometry.get("extent") or (0, 1))[:2]
+                bx0, bx1, _, _ = region_box()
+                cut_l, cut_r = max(0.0, bx0 - x0), max(0.0, x1 - bx1)
+                crop_lab.text = (f"Exported extent x {bx0:.4g} – {bx1:.4g} µm"
+                                 + (f" (cut: {cut_l:.3g} µm left, {cut_r:.3g} µm right)" if crop_cb.value
+                                    and (cut_l > 0 or cut_r > 0) else "")
+                                 + ("; jagged edges kept" if not crop_cb.value else ""))
+                if prev_imgs:
+                    k = (1 if res.value == "native" else int(res.value) if res.value in ("2", "4", "8") else
+                         (geometry.get("step") or (1,))[0] / max(s["px_um"], 1e-12))
+                    key = (bool(crop_cb.value), k >= 4)
+                    if state.get("prev_key") != key:
+                        state["prev_key"] = key
+                        try:
+                            for side, im in prev_imgs.items():
+                                im.set_source(geometry["edge_preview"](side, key[0], key[1]))
+                        except Exception as e:  # noqa: BLE001
+                            crop_lab.text += f" (preview failed: {e})"
             if is_map:
                 if s["W"] * s["H"] > 400e6:
                     size_lab.text += " – very large; consider a smaller size"
@@ -285,6 +342,8 @@ async def export_dialog(p: Project, gs: GuiState, kind: str, run_step, map_id: s
             w.on_value_change(update)
         if region is not None:
             region.on_value_change(update)
+        if crop_cb is not None:
+            crop_cb.on_value_change(update)
         ph.on_value_change(h_typed)
 
         def fix_ext():
@@ -301,6 +360,8 @@ async def export_dialog(p: Project, gs: GuiState, kind: str, run_step, map_id: s
                  "px_w": pw.value}
             if is_map:
                 c.update(overlays=ov.value, annotations=ann.value, region=region.value)
+                if crop_cb is not None:
+                    c["crop_hex"] = bool(crop_cb.value)
             else:
                 c.update(info_strip=strip.value)
             return c
@@ -324,7 +385,8 @@ async def export_dialog(p: Project, gs: GuiState, kind: str, run_step, map_id: s
                 prm = {"map_id": map_id, "layer": layer, "overlays": overlays if c["overlays"] else [],
                        "annotations": c["annotations"], "format": c["format"], "name": target.stem,
                        "scale_bar": False, "colorbar": False, "legend": False, "title": False,
-                       "legends": legends, "overlay_style": overlay_style or {}}
+                       "legends": legends, "overlay_style": overlay_style or {},
+                       "crop_hex_edges": bool(c.get("crop_hex", False)) and hexgrid}
                 if c["res"] == "native":
                     prm["mode"] = "native"
                 elif c["res"] == "width":

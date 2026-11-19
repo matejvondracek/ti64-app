@@ -128,6 +128,8 @@ class MatlabBackend:
         prune("matlab_crash_dump*", keep=10)
         os.environ["MATLAB_LOG_DIR"] = str(d)          # crash dumps of the engine go next to its log
         opts = f'{START_OPTIONS} -logfile "{self.log_file}"'
+        if getattr(getattr(load_settings(), "matlab", None), "software_opengl", False):   # Settings (fix 6.7.2)
+            opts += " -softwareopengl"
         log.info("starting MATLAB engine: %s", opts)
         t0 = time.time()
         fut = me.start_matlab(opts, background=True)
@@ -262,8 +264,20 @@ class MatlabBackend:
                 except OSError:
                     pass
             old_log = self.log_file
-            log.error("MATLAB engine %d died during %s: %s (log %s, crash dump %s)", gen, fn, reason, old_log,
-                      crash_dump)
+            # phase 6.7 fix 2: redacted copies in <repo>/logs/matlab/ (Claude reads them there) and the dump's stack
+            # trace in the report's error list
+            from .. import breadcrumbs, crashlogs  # noqa: PLC0415
+
+            try:
+                copies = crashlogs.collect(crash_dump, old_log, fn)
+            except Exception as e:  # noqa: BLE001
+                copies = {"folder": f"(copy failed: {e})", "stack": ""}
+            log.warning("MATLAB engine %d died during %s: %s (log %s, crash dump %s, copies in %s)", gen, fn,
+                        reason, old_log, crash_dump, copies["folder"])
+            breadcrumbs.record_error(
+                f"MATLAB engine {gen} died during {fn}: {reason}; copies of the crash dump and engine log in "
+                f"logs/matlab/{Path(copies['folder']).name}", None,
+                tb=copies["stack"] or "(no crash dump: the MATLAB process ended without one)")
             if self.generation == gen:           # not yet restarted by another thread
                 self._forget_engine(kill=True)
                 self.restarts += 1

@@ -283,6 +283,13 @@ export default {
       el.querySelector(".bar").style.width = `${len / umPerPx}px`;
       el.querySelector(".lab").textContent = len >= 1000 ? `${len / 1000} mm` : `${+len.toPrecision(3)} µm`;
     },
+    // width of a scale-bar box: a typed bar length longer than the style's share of the box widens it (the same rule
+    // as legends.bar_length, so screen and export agree)
+    scaleBarWidth(it, wpx) {
+      const fill = { app: 0.8, mtex: 0.8, mtex_axes: 0.7 }[it.style || "app"] || 0.8;
+      const bar = it.length_um ? it.length_um / this.pxToUm(1) : 0;
+      return bar > fill * wpx ? bar / fill : wpx;
+    },
     niceLength(maxUm) {
       const p = Math.pow(10, Math.floor(Math.log10(maxUm)));
       for (const m of [5, 2, 1]) if (m * p <= maxUm) return m * p;
@@ -352,12 +359,15 @@ export default {
       const d = this.legend_data || {};
       const box = (cap, pad) => `background:rgba(255,255,255,.9);border-radius:${cap / 2}px;padding:${pad};color:#000`;
       if (it.kind === "scale_bar") {
-        const umPerPx = this.pxToUm(1);
-        const L = this.niceLength(0.8 * wpx * umPerPx);
-        const cap = Math.max(2, wpx / 14);
-        return `<div style="${box(cap, `${cap * 0.35}px 0 ${cap * 0.6}px`)};text-align:center;font:600 ${cap}px sans-serif;line-height:1.2">` +
-               `${this.barLabel(L)}<div style="height:${cap * 0.65}px;width:${L / umPerPx}px;background:#000;` +
-               `margin:${cap * 0.25}px auto 0"></div></div>`;
+        // the same picture as in exports (legends.scale_bar_image, drawn by the server for this box width in um and
+        // scaled here): app / MTEX simple / MTEX with axes (phase 6.7 fix 2)
+        const wUm = wpx * this.pxToUm(1);
+        const q = new URLSearchParams({ w_um: (+wUm.toPrecision(6)).toString(), style: it.style || "app", px: "600" });
+        if (it.length_um) q.set("length", String(it.length_um));
+        if (it.opacity !== null && it.opacity !== undefined) q.set("op", String(it.opacity));
+        if (d.axes && d.axes.length) q.set("ax", d.axes.join(","));
+        return `<img src="/api/ti64/scalebar.png?${q}" draggable="false" alt="scale bar" ` +
+               `style="width:100%;display:block;pointer-events:none">`;
       }
       if (it.kind === "colorbar") {
         const cap = Math.max(2, wpx / 22);
@@ -439,7 +449,8 @@ export default {
       const fix = [];                        // anchored items whose stored x / y differ from where they sit now
       items.forEach((it, i) => {
         const box = document.createElement("div");
-        const wpx = Math.max(4, (it.auto ? (AUTO_W[it.kind] || it.w) : it.w) * MW);
+        let wpx = Math.max(4, (it.auto ? (AUTO_W[it.kind] || it.w) : it.w) * MW);
+        if (it.kind === "scale_bar") wpx = this.scaleBarWidth(it, wpx);
         const p0 = this.mapToPx(it.x, it.y);
         box.className = "ti64-legend";
         box.dataset.kind = it.kind;
@@ -453,12 +464,33 @@ export default {
         handle.style.cssText = "position:absolute;right:-6px;bottom:-6px;width:12px;height:12px;background:#2563eb;" +
                                "border:2px solid #fff;border-radius:3px;cursor:nwse-resize";
         const fill = (w) => {
+          // resizing a server-drawn scale bar: stretch the picture while dragging, redraw it on release
+          const img = it.kind === "scale_bar" && box.dataset.dragging ? box.querySelector("img") : null;
+          if (img) return;
           const html = this.legendHtml(it, w);
           box.innerHTML = html;
           box.appendChild(handle);
           box.style.display = html ? "" : "none";       // nothing to draw for this map: no box at all
         };
         fill(wpx);
+        // a server-drawn picture (scale bar, IPF key) has its height only once loaded: an anchored box is placed again
+        // then, and the stored position (used by exports) follows (fix 6.7.2: the box hung below the map)
+        for (const img of box.querySelectorAll("img")) {
+          if (img.complete) continue;
+          img.addEventListener("load", () => {
+            if (!it.anchor || box.dataset.dragging || !box.isConnected) return;
+            const w = parseFloat(box.style.width);
+            const p = this.anchorPx(it.anchor, w, box.offsetHeight, this.marginOf(it));
+            box.style.left = `${p.x}px`;
+            box.style.top = `${p.y}px`;
+            const [fx, fy] = this.pxToMap(p.x, p.y);
+            const cur = (this.legends || [])[i];
+            if (cur && (Math.abs(fx - cur.x) > 1e-4 || Math.abs(fy - cur.y) > 1e-4)) {
+              this.$emit("legends", { items: (this.legends || []).map((o, j) => (j === i
+                ? { ...o, x: fx, y: fy, w: w / this.mapWidthPx(), frame: "map" } : { ...o, frame: "map" })) });
+            }
+          }, { once: true });
+        }
         box.onmouseenter = () => { box.style.outlineColor = "#2563eb"; };
         box.onmouseleave = () => { box.style.outlineColor = "transparent"; };
         const start = (e, mode) => {

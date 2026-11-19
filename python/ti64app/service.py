@@ -747,6 +747,60 @@ def delete_step(project: Project, step_id: str, dependents: str = "delete") -> d
     return {"delete": [step_id], "dependents": [], "kept": [], "stale": [i for i in plan["dependents"]]}
 
 
+def steps_using_file(project: Project, map_id: str) -> list[RecipeStep]:
+    """Recipe steps that use a linked file: the steps of its map id (map sheet, load, cleanup, grains, ...) and every
+    later step that uses one of them (plan_delete's dependents), in recipe order."""
+    own = [s.id for s in project.recipe().steps if s.params.get("map_id") == map_id]
+    if not own:
+        return []
+    ids = set(plan_delete(project, own)["delete"])
+    return [s for s in project.recipe().steps if s.id in ids]
+
+
+def remove_file(project: Project, map_id: str, steps: str = "stale") -> dict:
+    """Remove a linked file from the project (never from disk) as ONE undo entry; also for a missing file. The steps
+    that use it (steps_using_file) are kept and marked stale (steps='stale') or deleted (steps='delete'). Undo brings
+    the file, its map sheet and the steps back. Returns {map_id, file, steps: [ids], action}."""
+    if steps not in ("stale", "delete"):
+        raise ValueError("steps must be 'stale' or 'delete'")
+    m = project.file(map_id)
+    if m is None:
+        raise KeyError(f"no file {map_id!r} in the project")
+    used = [s.id for s in steps_using_file(project, map_id)]
+    before = history.snapshot(project)
+    project.remove_file(map_id)
+    if used:
+        r = project.recipe()
+        if steps == "delete":
+            r.steps = [s for s in r.steps if s.id not in set(used)]
+        else:
+            for s in r.steps:
+                if s.id in used:
+                    s.stale = True
+        project.save_recipe(r)
+    name = Path(m.file).name
+    what = f", {len(used)} step(s) {'deleted' if steps == 'delete' else 'stale'}" if used else ""
+    history.commit(project, f"remove file {name}{what}", before)
+    _release_steps(project, used)
+    return {"map_id": map_id, "file": m.file, "steps": used, "action": steps}
+
+
+def relink_files(project: Project, new_paths: dict[str, str]) -> dict:
+    """Relink missing files to their new place (Find missing) as ONE undo entry. The same file keeps the map's
+    results (Project.relocate); returns {relinked: [map ids], stale: number of steps marked stale}."""
+    before = history.snapshot(project)
+    n0 = sum(s.stale for s in project.recipe().steps)
+    done = []
+    try:
+        for mid, f in new_paths.items():
+            project.relocate(mid, f)
+            done.append(mid)
+    finally:
+        stale = sum(s.stale for s in project.recipe().steps) - n0
+        history.commit(project, f"relink {len(done)} file(s)", before)
+    return {"relinked": done, "stale": stale}
+
+
 def add_default_cleanup(project: Project, map_id: str, backend: str | None = None) -> list[RecipeStep]:
     """'Add default cleanup': the preset of the map's input state (raw / OIM-cleaned) as separate ebsd.clean steps in
     the default order (base.DEFAULT_CLEANUP), each on the output of the previous one; ONE undo entry."""
@@ -800,6 +854,9 @@ class RunReport(BaseModel):
     skipped: list[str] = []      # stale steps not run
     checks: list[OutputCheck] = []
     input_changes: list[str] = []
+    map_id: str | None = None    # replay of one map's chain (None = the whole project / recipe file)
+    missing_maps: dict[str, str] = {}   # map id -> its file, missing: its steps were skipped (never aborts the run)
+    skipped_missing: list[str] = []     # steps not run because their map file is missing or the user chose Skip
 
     @property
     def ok(self) -> bool:
@@ -902,17 +959,76 @@ def _check_output(name: str, ref: OutputRef, new: RecipeStep, s: RecipeStep, rec
     return OutputCheck(**c, status="different", detail="content hash differs")
 
 
+def _resolve(path: str, path_map: dict[str, str] | None) -> Path:
+    """A recorded file path, or where the file was relinked to (Project.relink_paths)."""
+    p = Path(path)
+    if path_map:
+        import os  # noqa: PLC0415
+
+        p = Path(path_map.get(os.path.normcase(str(p.absolute())), str(p)))
+    return p
+
+
+def chain_steps(steps: list[RecipeStep], map_id: str) -> list[RecipeStep]:
+    """The steps of one map (params.map_id) and every earlier step they use (transitively), in recipe order: what
+    'Replay this map' runs (phase 6.7 fix 2, item 3)."""
+    from .recipe import references  # noqa: PLC0415
+
+    known = {s.id for s in steps}
+    by_id = {s.id: s for s in steps}
+    want = {s.id for s in steps if s.params.get("map_id") == map_id}
+    todo = list(want)
+    while todo:
+        for r in references(by_id[todo.pop()], known):
+            if r not in want:
+                want.add(r)
+                todo.append(r)
+    return [s for s in steps if s.id in want]
+
+
+def missing_inputs(steps: list[RecipeStep], path_map: dict[str, str] | None = None,
+                   include_stale: bool = False) -> dict[str, str]:
+    """{map id: file} of the maps whose file a run of these steps would need but cannot find (after relinking):
+    the map file of a sample.set step, or a step input that IS a map file (an .ang / image / .up2 of the recipe).
+    Optional side files (a PRIAS export next to the .ang) only show up in the report's input_changes. Steps without
+    a map id that miss their input file are listed under their step id."""
+    import os  # noqa: PLC0415
+
+    from .sample import file_kind  # noqa: PLC0415
+
+    map_files = {os.path.normcase(str(Path(s.params["map_file"]).absolute())) for s in steps
+                 if s.op == "sample.set" and s.params.get("map_file")}
+    out: dict[str, str] = {}
+    for s in steps:
+        if s.stale and not include_stale:
+            continue
+        files = [i.path for i in s.inputs if isinstance(i, FileInput)
+                 and (os.path.normcase(str(Path(i.path).absolute())) in map_files
+                      or (not s.params.get("map_id") and file_kind(Path(i.path)) is not None))]
+        if s.op == "sample.set" and s.params.get("map_file"):
+            files.append(s.params["map_file"])
+        for f in files:
+            if not _resolve(f, path_map).is_file():
+                out.setdefault(s.params.get("map_id") or s.id, f)
+    return out
+
+
 def run_recipe(target: Project, steps: list[RecipeStep], backend: str | None = None,
                include_stale: bool = False, until: str | None = None, recorded_root: Path | None = None,
                compare: bool = True, on_step: Callable[[int, int, RecipeStep], None] | None = None,
-               should_stop: Callable[[], bool] | None = None) -> RunReport:
+               should_stop: Callable[[], bool] | None = None, path_map: dict[str, str] | None = None,
+               skip_maps: set[str] | list[str] | None = None) -> RunReport:
     """Run recipe steps in order into `target` (each recorded there with its original id, so references between
     steps stay valid). Backend steps use the recorded backend (or the target project's backend for hand-written
     steps without one) unless `backend` overrides it. Recorded outputs (content hashes) are compared with the new
     ones; `recorded_root` = the project the steps came from (for tolerance checks of differing arrays / tables).
     Stale steps are skipped unless include_stale; `until` stops after that step id. on_step(k, n, step) is called
     before each step (progress); should_stop() is checked between steps (Cancel: the running step finishes, the
-    report is returned with cancelled=True)."""
+    report is returned with cancelled=True).
+
+    A missing file never aborts the run (phase 6.7 fix 2): the steps of a map whose file is missing (after relinking
+    with `path_map`, Project.relink_paths), of the maps in `skip_maps` and every step that uses one of them are skipped
+    and listed in the report (missing_maps, skipped_missing); the rest runs."""
     known = {s.id for s in target.recipe().steps}
     todo = [s for s in steps if include_stale or not s.stale]
     clash = sorted(known & {s.id for s in todo})
@@ -924,6 +1040,17 @@ def run_recipe(target: Project, steps: list[RecipeStep], backend: str | None = N
     rep = RunReport(project_root=str(target.root), backend_override=backend,
                     skipped=[s.id for s in steps if s.stale and not include_stale])
     from .recipe import references  # noqa: PLC0415
+
+    rep.missing_maps = missing_inputs(todo, path_map, include_stale=True)
+    blocked_maps = set(rep.missing_maps) | set(skip_maps or ())
+    blocked: set[str] = set()
+    all_ids = {s.id for s in todo}
+    for s in todo:                                 # in order: a step that uses a skipped step is skipped too
+        if (s.params.get("map_id") in blocked_maps or s.id in blocked_maps
+                or references(s, all_ids) & blocked):
+            blocked.add(s.id)
+    rep.skipped_missing = [s.id for s in todo if s.id in blocked]
+    todo = [s for s in todo if s.id not in blocked]
 
     ids = {s.id for s in todo}
     last_use = {}                             # step id -> index of the last step that uses its backend object
@@ -937,19 +1064,22 @@ def run_recipe(target: Project, steps: list[RecipeStep], backend: str | None = N
             break
         for inp in s.inputs:
             if isinstance(inp, FileInput):
-                p = Path(inp.path)
+                p = _resolve(inp.path, path_map)
                 if not p.is_file():
                     rep.input_changes.append(f"{s.id}: input missing: {p}")
                 elif file_fingerprint(p) != inp.fingerprint:
                     rep.input_changes.append(f"{s.id}: input changed: {p}")
         if on_step:
             on_step(k, len(todo), s)
+        params = s.params
+        if s.op == "sample.set" and params.get("map_file"):
+            params = {**params, "map_file": str(_resolve(params["map_file"], path_map))}
         if s.op in EXPORT_OPS:                # old / hand-written recipes: exports go to the export log (fix 3.4)
-            new, _e = export(target, s.op, s.params, backend=backend or s.backend)
+            new, _e = export(target, s.op, params, backend=backend or s.backend)
             rep.steps.append(StepRun(step_id=new.id, op=new.op, map_id=new.params.get("map_id"), backend=new.backend,
                                      seconds=new.metrics.get("seconds", 0.0)))
             continue
-        new = run(target, s.op, s.params, backend=backend or s.backend, step_id=s.id)
+        new = run(target, s.op, params, backend=backend or s.backend, step_id=s.id)
         rep.steps.append(StepRun(step_id=new.id, op=new.op, map_id=new.params.get("map_id"), backend=new.backend,
                                  seconds=new.metrics.get("seconds", 0.0)))
         if compare:
@@ -966,18 +1096,52 @@ def run_recipe(target: Project, steps: list[RecipeStep], backend: str | None = N
 def replay(project: Project, backend: str | None = None, into: Path | None = None,
            include_stale: bool = False, until: str | None = None,
            on_step: Callable[[int, int, RecipeStep], None] | None = None,
-           should_stop: Callable[[], bool] | None = None) -> RunReport:
+           should_stop: Callable[[], bool] | None = None, map_id: str | None = None,
+           skip_maps: set[str] | list[str] | None = None) -> RunReport:
     """Re-run the recipe in a scratch project and compare every output with the recorded one.
-    Backend steps use the recorded backend unless `backend` overrides it; `until` stops after that step."""
+    Backend steps use the recorded backend unless `backend` overrides it; `until` stops after that step.
+    map_id = replay only that map's chain (chain_steps; the GUI default is the map shown), None = whole project.
+    Files relinked since they were recorded are used at their new place; maps whose file is missing (or listed in
+    skip_maps) are skipped and reported, never abort the replay (phase 6.7 fix 2)."""
+    steps = project.recipe().steps
+    if map_id:
+        steps = chain_steps(steps, map_id)
     root = into or project.cache_dir / f"replay_{datetime.now():%Y%m%d_%H%M%S}"
     if root.exists():
         shutil.rmtree(root)
     scratch = Project.create(root.name, base=root.parent, backend=project.info().backend)
     try:
-        return run_recipe(scratch, project.recipe().steps, backend=backend, include_stale=include_stale, until=until,
-                          recorded_root=project.root, on_step=on_step, should_stop=should_stop)
+        rep = run_recipe(scratch, steps, backend=backend, include_stale=include_stale, until=until,
+                         recorded_root=project.root, on_step=on_step, should_stop=should_stop,
+                         path_map=project.relink_paths(), skip_maps=skip_maps)
+        rep.map_id = map_id
+        return rep
     finally:
         release_project(scratch)              # backend objects of the scratch copy (RAM, MATLAB workspace)
+
+
+def replay_plan(project: Project, map_id: str | None = None, include_stale: bool = False) -> dict:
+    """What a replay would run and which map files it cannot find (asked BEFORE the replay: Relocate / Skip).
+    {steps: n, maps: [map ids], missing: {map id: recorded file}}."""
+    steps = project.recipe().steps
+    if map_id:
+        steps = chain_steps(steps, map_id)
+    todo = [s for s in steps if include_stale or not s.stale]
+    maps = sorted({s.params["map_id"] for s in todo if s.params.get("map_id")})
+    return {"steps": len(todo), "maps": maps,
+            "missing": missing_inputs(todo, project.relink_paths(), include_stale=True)}
+
+
+def rename_project(project: Project, name: str, rename_folder: bool = False) -> Project:
+    """Rename a project (display name; folder too if rename_folder). Backend objects of the open session are keyed by
+    the project root and move with it, so maps kept in memory / in MATLAB stay usable. Returns the project at its new
+    root (phase 6.7 fix 2, report 1905)."""
+    old = str(project.root)
+    new = project.rename(name, rename_folder)
+    if str(new.root) != old:
+        for k in [k for k in SESSION if k[0] == old]:
+            SESSION[(str(new.root), *k[1:])] = SESSION.pop(k)
+    return new
 
 
 def release_project(project: Project) -> int:

@@ -149,16 +149,30 @@ def stable(fn):
     triggered it was removed in the meantime, e.g. a button inside a list that was refreshed while the dialog was open
     ("The parent element this slot belongs to has been deleted"). The handler runs in the page's root slot
     (client.layout), so notifications, dialogs and refreshes after the await still reach the page. Call it while the
-    page is being built (it captures the page's client)."""
-    from nicegui import context  # noqa: PLC0415
+    page is being built (it captures the page's client).
+
+    Called from a running event loop it STARTS at once (as a task) and returns that task: a caller that does not await
+    it still runs it. Before (fix 2 of phase 6.7) it returned a bare coroutine, so `lambda: (select(..), remove())` in a
+    context menu, a drop handler or a key handler silently did nothing (report 1925: 'Remove from project' x5)."""
+    import asyncio  # noqa: PLC0415
+
+    from nicegui import background_tasks, context  # noqa: PLC0415
 
     client = context.client
 
-    @functools.wraps(fn)
-    async def wrapper(*args, **kwargs):
+    async def run(*args, **kwargs):
         with client.layout:
             r = fn(*args, **kwargs)
             if inspect.isawaitable(r):
                 r = await r
             return r
+
+    @functools.wraps(fn)
+    def wrapper(*args, **kwargs):
+        coro = run(*args, **kwargs)
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            return coro                          # no loop (tests): the caller awaits it
+        return background_tasks.create(coro, name=f"stable:{getattr(fn, '__name__', 'handler')}")
     return wrapper

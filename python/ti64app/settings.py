@@ -37,6 +37,25 @@ class IpfKeySetting(BaseModel):
     key_in_figure: bool = True          # False: export the key as its own image
 
 
+ScaleBarStyleName = Literal["app", "mtex", "mtex_axes"]
+Corner = Literal["bottom-left", "bottom-right", "top-left", "top-right"]
+
+
+class ScaleBarSettings(BaseModel):
+    """Scale bar (phase 6.7 fix 2, report 1925_idea), drawn the same way by both renderers, on screen and in exports:
+      app        white box, black bar, label on top (the app's earlier one)
+      mtex       semi-transparent dark box, white label "25 µm" above a white bar (MTEX 7 scaleBar)
+      mtex_axes  as mtex, with the map axes drawn as white arrows and labelled (x right, y down, z = circled dot out of
+                 / circled cross into the page; labels of the map sheet's axes, default x y z)
+    length_um None = automatic "nice" length; size scales box, bar and text (1 = 22 % of the map width); opacity = the
+    box's opacity (None = the style's default: app 0.88, MTEX 0.55)."""
+    style: ScaleBarStyleName = "app"
+    length_um: float | None = Field(None, gt=0)
+    corner: Corner = "bottom-left"
+    size: float = Field(1.0, gt=0.1, le=4.0)
+    opacity: float | None = Field(None, ge=0, le=1)
+
+
 class FigureStyle(BaseModel):
     """Shared by both renderers (MATLAB +ti64/+plot and backends/pymtex_plot.py)."""
     ipf: dict[str, IpfKeySetting] = Field(
@@ -46,8 +65,15 @@ class FigureStyle(BaseModel):
     boundary_line_width: float = 1.0
     boundary_color: str = "k"
     scale_bar: bool = True
+    scale_bar_style: ScaleBarSettings = Field(default_factory=ScaleBarSettings)   # default of new views (fix 6.7.2)
     width_cm: float = 12.0
     dpi: int = 600
+
+
+class MatlabSettings(BaseModel):
+    """MATLAB engine options (phase 6.7 fix 2). software_opengl starts the engine with -softwareopengl (no GPU driver;
+    the engine draws invisible figures only). Takes effect at the next engine start."""
+    software_opengl: bool = False
 
 
 class FeedbackSettings(BaseModel):
@@ -75,6 +101,7 @@ class Settings(BaseModel):
     feedback: FeedbackSettings = Field(default_factory=FeedbackSettings)
     elastic: "ElasticSettings" = Field(default_factory=_elastic)     # single-crystal constants (phase 6.7)
     phases: PhaseSettings = Field(default_factory=PhaseSettings)      # parent beta lattice (fix 6.7.1)
+    matlab: MatlabSettings = Field(default_factory=MatlabSettings)    # engine options (fix 6.7.2)
 
 
 def settings_file_candidates() -> list[Path]:
@@ -111,7 +138,7 @@ def load_settings(path: Path | None = None) -> Settings:
     prefs = preferences_path()
     if prefs.is_file():
         p = json.loads(prefs.read_text(encoding="utf-8"))
-        data.update({k: v for k, v in p.items() if k in ("backend", "figure", "feedback", "elastic", "phases")})
+        data.update({k: v for k, v in p.items() if k in ("backend", "figure", "feedback", "elastic", "phases", "matlab")})
         # paths edited on the Settings page override the TOML file, field by field (empty = keep TOML)
         data["paths"] = {**data.get("paths", {}), **{k: v for k, v in p.get("paths", {}).items() if v}}
     return Settings.model_validate(data)
@@ -123,7 +150,7 @@ def save_preferences(settings: Settings, paths: dict[str, str] | None = None) ->
     p = preferences_path()
     p.parent.mkdir(parents=True, exist_ok=True)
     old = json.loads(p.read_text(encoding="utf-8")) if p.is_file() else {}
-    d = settings.model_dump(mode="json", include={"backend", "figure", "feedback", "elastic", "phases"})
+    d = settings.model_dump(mode="json", include={"backend", "figure", "feedback", "elastic", "phases", "matlab"})
     d["paths"] = old.get("paths", {}) if paths is None else {k: v for k, v in paths.items() if k in Paths.model_fields}
     tmp = p.with_name(f".{p.name}.tmp")                 # atomic: temp file + rename
     tmp.write_text(json.dumps(d, indent=1), encoding="utf-8")

@@ -191,6 +191,10 @@ class ExportParams(BaseModel):
     legends: list[LegendItem] | None = None   # GUI: legends where the viewer shows them (replaces scale_bar /
                                               # colorbar / legend / title of the backend figure)
     overlay_style: dict[str, OverlayStyle] = Field(default_factory=dict)   # per overlay class (viewer settings)
+    # phase 6.7 fix 2 (report 1915): cut the half cell at the left / right border of a hex map (the short rows leave a
+    # saw-tooth); no effect on square maps. False here keeps earlier exports reproducible ('Export again'); the GUI
+    # and MCP export_map turn it on by default for hex maps.
+    crop_hex_edges: bool = False
 
 
 BACKGROUNDS = {"white": (255, 255, 255, 255), "black": (0, 0, 0, 255), "transparent": (0, 0, 0, 0)}
@@ -210,8 +214,20 @@ def _export_map(ctx: OpContext) -> None:
         raise ValueError("SVG / PDF are figures: use mode 'width' (pixel-exact exports are PNG or TIFF)")
     spec, handle, meta, src = layer_spec(ctx, p.map_id, p.layer)
     L = layout_for(ctx.project, p.map_id, src)
+    from .raster import crop_region, hex_crop_x, trim_jagged  # noqa: PLC0415
+
+    crop = bool(p.crop_hex_edges and L.hex)
+    user_roi = roi
+    roi = crop_region(L, roi, crop)          # the region drawn (legends / scale bar are placed inside it)
     ov = overlay_segments(ctx, p.map_id, list(p.overlays), p.layer.grains, p.layer.recon, style.boundary_line_width,
                           {k: v.model_dump() for k, v in p.overlay_style.items()}) if p.overlays else None
+    # a figure without GUI legends (MCP / CLI, scale_bar=True) gets the SAME scale bar as the GUI: drawn by
+    # legends.scale_bar_image in the style of Settings > Scale bar, for both backends (fix 6.7.2, report 1925_idea)
+    gui_legends = p.legends is not None
+    if not gui_legends and p.mode == "width" and p.scale_bar:
+        from .legends import default_item  # noqa: PLC0415
+
+        p.legends = [default_item("scale_bar")]          # not written back to the params: the sidecar says it
     legend_info = _legend_info(ctx, p, spec, meta, handle) if p.legends else {}
     items = [a for a in load_annotations(ctx.project, p.map_id) if a.type != "crack"] if p.annotations else []
     x0, x1, y0, y1 = L.extent
@@ -236,17 +252,24 @@ def _export_map(ctx: OpContext) -> None:
         "source_steps": {"map": src, **({k: v for k, v in ov["used"].items()} if ov else {})},
         "overlays": list(p.overlays), "boundary_length_um": ov["lengths"] if ov else {},
         "annotations": [a.model_dump(mode="json") for a in items],
-        "roi_um": list(roi) if roi else None, "grid": "hex" if L.hex else "square",
+        "roi_um": list(user_roi) if user_roi else None, "grid": "hex" if L.hex else "square",
+        "crop_hex_edges": crop, "cropped_extent_um": list(roi) if crop and roi else None,
+        "hex_crop_x_um": list(hex_crop_x(L)) if crop else None,
         "step_um": [L.dx, L.dy], "mode": p.mode, "format": p.format,
         "backend": ctx.backend.name, "versions": ctx.step.versions, "app_version": __version__,
-        "recipe_step": ctx.step.id, "figure_style": style.model_dump(mode="json"), "warnings": list(meta.get("warnings", []))}
+        "recipe_step": ctx.step.id, "figure_style": style.model_dump(mode="json"),
+        "scale_bars": [it.model_dump(mode="json") for it in p.legends or [] if it.kind == "scale_bar"], "warnings": list(meta.get("warnings", []))}
     ext = {"png": ".png", "tiff": ".tif", "svg": ".svg", "pdf": ".pdf"}[p.format]
     out = ctx.out_dir / f"{stem}{ext}"
     out.parent.mkdir(parents=True, exist_ok=True)
     if p.mode in ("native", "scale"):
         k = 1 if p.mode == "native" else int(p.scale)
         hexagons = L.hex and k >= HEXAGON_MIN_SCALE
-        g = hexagon_grid(L, k, roi) if hexagons else exact_grid(L, k, roi)
+        g = hexagon_grid(L, k, user_roi) if hexagons else exact_grid(L, k, user_roi)
+        if crop:                             # whole measurements / hexagons: cut the columns not filled in every row
+            g, cut_l, cut_r = trim_jagged(L, g, hexagons)
+            side["hex_edge_cut_px"] = [cut_l, cut_r]
+            side["cropped_extent_um"] = [g.x0, g.y0, g.x0 + g.W * g.px, g.y0 + g.H * g.py]
         colors, cinfo = ctx.backend.measurement_colors(spec)
         if hexagons:                         # regular hexagonal cells, rasterised by the backend that coloured them
             img = ctx.backend.cell_image(L.xs, L.ys, colors, g, BACKGROUNDS[p.background])
@@ -286,10 +309,10 @@ def _export_map(ctx: OpContext) -> None:
         spec.exact = True
         spec.width_cm = p.width_mm / 10.0
         spec.dpi = int(p.dpi)
-        spec.scale_bar = p.scale_bar and p.legends is None
-        if not p.title or p.legends is not None:
+        spec.scale_bar = False                # drawn by legends.scale_bar_image (both backends the same)
+        if not p.title or gui_legends:
             spec.title = ""
-        if not p.colorbar or p.legends is not None:
+        if not p.colorbar or gui_legends:
             spec.colorbar_label = ""
         elif spec.values is not None and not spec.colorbar_label:
             spec.colorbar_label = " "
@@ -297,7 +320,7 @@ def _export_map(ctx: OpContext) -> None:
             spec.seg, spec.seg_rgb = ov["seg"], ov["rgb"]
             spec.seg_widths = ov["widths"] if np.unique(ov["widths"]).size > 1 else None
             spec.legend = spec.legend + ov["legend"]
-        if not p.legend or p.legends is not None:
+        if not p.legend or gui_legends:
             spec.legend = []
         spec.prims = prims
         if roi:
@@ -315,17 +338,27 @@ def _export_map(ctx: OpContext) -> None:
                 side["image_px"] = list(im.size)
         ctx.output("export", p.format, out, stem)
     side["file"] = out.name
-    ctx.params.update(roi=list(roi) if roi else None, roi_id=None if roi else p.roi_id, layer=lay)
+    ctx.params.update(roi=list(user_roi) if user_roi else None, roi_id=None if user_roi else p.roi_id, layer=lay)
     for k in ("source", "grains", "recon"):              # set on ctx.params by figure_spec / overlay_segments
         ctx.params.pop(k, None)
     ctx.metrics.update(n_overlay_segments=int(len(ov["rgb"])) if ov else 0)
     ctx.output("sidecar", "json", side, stem)
 
 
+def axis_labels(project, map_id: str) -> list[str]:
+    """Labels of the map's x / y / z axes (map sheet, fix 6.7.1 item 9; default x y z) for the scale bar with axes."""
+    from .sample import MapAxes  # noqa: PLC0415
+
+    m = project.file(map_id)
+    ax = (m.axes if m is not None and m.axes is not None else MapAxes())
+    return [ax.x_label, ax.y_label, ax.z_label]
+
+
 def _legend_info(ctx: OpContext, p: ExportParams, spec, meta: dict, handle) -> dict:
     """What the legend items show: colour bar (value maps) or swatches (phase / ID maps), IPF key PNGs drawn by
     the backend into the step folder."""
-    info: dict = {"colorbar_label": spec.colorbar_label, "legend": list(spec.legend)}
+    info: dict = {"colorbar_label": spec.colorbar_label, "legend": list(spec.legend),
+                  "axes": axis_labels(ctx.project, p.map_id)}       # scale bar 'MTEX with axes' (fix 6.7.2)
     if spec.values is not None:
         _, cinfo = ctx.backend.measurement_colors(spec)
         info.update(colorbar=cinfo.get("colorbar"), clim=cinfo.get("clim"))

@@ -51,6 +51,7 @@ def _isolated_user_state(tmp_path_factory, monkeypatch):
     """Never write the user's real preferences or projects/ from tests."""
     monkeypatch.setenv("TI64_PREFS", str(tmp_path_factory.mktemp("prefs") / "preferences.json"))
     monkeypatch.setenv("TI64_PROJECTS_DIR", str(tmp_path_factory.mktemp("projects")))
+    monkeypatch.setenv("TI64_CRASH_DIR", str(tmp_path_factory.mktemp("crashes")))
 
 
 @pytest.fixture

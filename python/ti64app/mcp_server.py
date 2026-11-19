@@ -114,7 +114,9 @@ GrainSizeOptions = _options(GrainSizeParams, "GrainSizeOptions", {"map_id"},
 ExportOptions = _options(ExportParams, "ExportOptions",
                          {"map_id", "layer", "overlays", "mode", "scale", "width_mm", "dpi", "format", "roi", "roi_id"},
                          "Further export options: annotations, roi_outlines, scale_bar, title, colorbar, legend, "
-                         "line_px, background, name.")
+                         "line_px, background, name, crop_hex_edges (default true in export_map: cut the half cell "
+                         "at the left / right border of hex maps), legends (scale bar style: app / mtex / "
+                         "mtex_axes, length_um, opacity).")
 FigurePatch = _partial(FigureStyle, "FigurePatch", "Figure settings to change (None = keep).")
 StitchOptions = _options(StitchParams, "StitchOptions",
                          {"folder", "files", "detector", "se_layout", "info_strip", "blend", "exclude", "nudge",
@@ -696,10 +698,44 @@ def compare_backends(project: str, op: str, params: dict[str, Any], figure: bool
 
 # ---- recipes ---------------------------------------------------------------------------------------
 @server.tool()
-def replay_project(project: str, backend: Backend | None = None, include_stale: bool = False) -> dict[str, Any]:
-    """Re-run the project's recipe in a scratch copy and compare all outputs with the recorded ones."""
-    rep = service.replay(_project(project), backend=backend, include_stale=include_stale)
+def replay_project(project: str, backend: Backend | None = None, include_stale: bool = False,
+                   map_id: str | None = None, skip_maps: list[str] | None = None) -> dict[str, Any]:
+    """Re-run the project's recipe in a scratch copy and compare all outputs with the recorded ones. map_id = only that
+    map's chain (its steps and what they use), None = the whole project. Maps whose file is missing (see
+    find_missing_files) or listed in skip_maps are skipped and reported (missing_maps, skipped_missing); they never
+    abort the replay."""
+    rep = service.replay(_project(project), backend=backend, include_stale=include_stale, map_id=map_id,
+                         skip_maps=skip_maps)
     return {"ok": rep.ok, "replay_root": rep.replay_root, **rep.model_dump(mode="json")}
+
+
+@server.tool()
+def find_missing_files(project: str, folder: str | None = None, relink: bool = False) -> dict[str, Any]:
+    """Linked files that are missing and where they are now: the project's data folders (folders of the linked files
+    and one level above) or `folder` are searched recursively by file name + size (+ first MB when a name repeats).
+    relink=true relinks each found file to its first candidate (one undo entry; the same file keeps its results)."""
+    p = _project(project)
+    found = p.find_missing(folder)
+    out: dict[str, Any] = {"searched": [str(f) for f in p.data_folders()] if folder is None else [folder],
+                           "missing": {k: {"was": p.file(k).file, "candidates": v} for k, v in found.items()}}
+    if relink:
+        out["relinked"] = service.relink_files(p, {k: v[0] for k, v in found.items() if v})
+    return out
+
+
+@server.tool()
+def rename_project(project: str, name: str, rename_folder: bool = False) -> dict[str, Any]:
+    """Rename a project: its display name, and its folder too only if rename_folder (ask the user first). File links,
+    recipe, caches, undo history and the recent-projects list keep working. Returns the new name and folder."""
+    q = service.rename_project(_project(project), name, rename_folder)
+    return {"name": q.info().name, "folder": q.root.name, "root": str(q.root)}
+
+
+@server.tool()
+def remove_file(project: str, map_id: str, steps: Literal["stale", "delete"] = "stale") -> dict[str, Any]:
+    """Remove a linked file from the project (never from disk), also a missing one. The recipe steps that use it are
+    kept and marked stale (steps='stale') or deleted (steps='delete'). One undo entry (undo brings it back)."""
+    return service.remove_file(_project(project), map_id, steps)
 
 
 @server.tool()
@@ -782,6 +818,7 @@ def export_map(project: str, map_id: str, kind: str = "ipf",
     lay = {**_set(LayerParams, layer), "kind": kind}
     params = {"map_id": map_id, "layer": lay, "overlays": overlays or [], "mode": mode, "scale": scale,
               "width_mm": width_mm, "dpi": dpi, "format": format, "roi": roi, "roi_id": roi_id,
+              "crop_hex_edges": True,                 # as the GUI: straight left / right edges on hex maps
               **_set(ExportOptions, options)}
     step, e = service.export(p, "export.map", _clean(params), backend=backend)
     return {"export_id": e.id, "backend": step.backend, "seconds": step.metrics.get("seconds"),

@@ -2,6 +2,7 @@
 samples, auto-assign, sheets with inheritance, autosave) -> EBSD tab (load, cleanup Apply, drafts, history undo) ->
 Settings dialog -> Stitch tab. The browser click-through (Compare to original, export) is in
 tests/integration/test_gui_playwright.py."""
+import asyncio
 import shutil
 import sys
 
@@ -101,8 +102,9 @@ async def test_files_tab_samples_inheritance_autosave(tmp_path, crop300_ju02):
 
 @pytest.mark.anyio
 async def test_files_tab_missing_file_relocate_and_remove(tmp_path, crop300_ju02):
-    """Find missing: choose a FOLDER, it is searched recursively by name (and size) for all missing files, the matches
-    are listed and relinked at once; the list updates immediately (no second click)."""
+    """Find missing (phase 6.7 fix 2): the project's data folders are searched at once (no folder dialog) by name and
+    size, the matches are listed and relinked with one click; the list updates immediately (no second click).
+    'Search another folder…' picks a folder. Remove asks once (also for a missing file)."""
     p = Project.create("gm", base=tmp_path)
     ang = tmp_path / "moved.ang"
     gone = tmp_path / "gone.ang"
@@ -119,20 +121,38 @@ async def test_files_tab_missing_file_relocate_and_remove(tmp_path, crop300_ju02
         _open(p.root)
         await user.open("/files")
         await user.should_see(marker=f"relocate_{m.id}")
+        n_calls = len(dialogs.CALLS)
         user.find(marker=f"relocate_{m.id}").click()
         await user.should_see(marker="relocate_dialog")
-        await user.should_see("Missing files found in")
-        await user.should_see("not found in this folder")
+        await user.should_see("Missing files found: 1 of 2")
+        await user.should_see("not found (same name and size)")
+        assert len(dialogs.CALLS) == n_calls                           # no folder dialog: data folders searched
+        user.find(marker="reloc_other").click()                        # 'Search another folder…' asks for one
+        for _ in range(50):
+            if len(dialogs.CALLS) > n_calls:
+                break
+            await asyncio.sleep(0.1)
+        assert dialogs.CALLS[-1]["kind"] == "folder"
+        await user.should_see("Searched: " + str(tmp_path / "archive"))
         user.find(marker="reloc_go").click()
         await user.should_see("1 file(s) relinked")
         await user.should_not_see(marker=f"relocate_{m.id}")          # the row updated right away
         await user.should_see(marker=f"relocate_{m2.id}")
-        assert dialogs.CALLS[-1]["kind"] == "folder"
+        assert Project.open(p.root).file(m.id).file == str(new)
         user.find(marker=f"file_{m.id}").click()
         user.find(marker="remove_file").click()
         await user.should_see("The file stays on disk")
         user.find(marker="confirm_ok").click()
         await user.should_not_see(marker=f"file_{m.id}")
+        await user.should_see(marker="undo_bar")
+        # report 1925: the right-click 'Remove from project…' of a MISSING file works too (it did nothing before)
+        user.find(marker=f"remove_{m2.id}").click()
+        await user.should_see(marker="remove_dialog")
+        await user.should_see("it is missing at the moment")
+        user.find(marker="confirm_ok").click()
+        await user.should_not_see(marker=f"file_{m2.id}")
+        user.find(marker="undo_remove").click()                        # Undo brings it back
+        await user.should_see(marker=f"file_{m2.id}")
     files = Project.open(p.root).files()
     assert [f.id for f in files] == [m2.id] and new.is_file()
 

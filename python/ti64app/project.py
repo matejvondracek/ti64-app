@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import time
 from datetime import datetime, timezone
@@ -29,6 +30,7 @@ from pathlib import Path
 from pydantic import BaseModel, Field
 
 from . import __version__
+from .hashing import head_hash
 from .recipe import Recipe
 from .sample import (MapInfo, SampleInfo, SampleSheet, effective_sheet, file_kind, map_id_from_file, split_sheet,
                      suggest_input_state)
@@ -261,7 +263,8 @@ class Project:
                 mid, i = f"{base}_{i}", i + 1
             st = f.stat() if f.is_file() else None
             m = MapInfo(id=mid, file=str(f), kind=kind, sample_id=sample_id,
-                        size=st.st_size if st else None, mtime=st.st_mtime if st else None)
+                        size=st.st_size if st else None, mtime=st.st_mtime if st else None,
+                        head_hash=head_hash(f) if st else None)
             files.append(m)
             ids.add(mid)
             by_path[os.path.normcase(str(f))] = m
@@ -305,8 +308,9 @@ class Project:
         for m in files:
             if os.path.normcase(m.file) == key and Path(m.file).is_file():
                 st = Path(m.file).stat()
-                if (m.size, m.mtime) != (st.st_size, st.st_mtime):
+                if (m.size, m.mtime) != (st.st_size, st.st_mtime) or m.head_hash is None:
                     m.size, m.mtime = st.st_size, st.st_mtime
+                    m.head_hash = head_hash(Path(m.file))
                     self.save_files(files)
                 return
 
@@ -321,34 +325,118 @@ class Project:
             return "changed"
         return "ok"
 
-    def find_missing(self, folder: str | Path, max_files: int = 200_000) -> dict[str, list[str]]:
-        """Search `folder` recursively for the linked files that are missing: by file name (case-insensitive); when
-        several files have that name, the ones with the recorded size come first. Returns {map_id: [candidates]}
-        for every missing file (empty list = not found)."""
+    def data_folders(self) -> list[Path]:
+        """Where 'Find missing' searches without asking (phase 6.7 fix 2): the folder of every linked file (or its
+        nearest existing parent, if the folder itself was moved) and the folder one level above it, except a drive
+        root or the user's home folder (too large to walk). Folders inside another listed folder are dropped."""
+        home = Path.home().resolve()
+        cands: set[Path] = set()
+        for m in self.files():
+            d = Path(m.file).parent
+            while not d.is_dir() and d.parent != d:
+                d = d.parent
+            if not d.is_dir():
+                continue
+            d = d.resolve()
+            cands.add(d)
+            up = d.parent
+            if up != d and up.parent != up and up not in (home, home.parent):
+                cands.add(up)
+        cands = {c for c in cands if c.parent != c and c not in (home, home.parent)}
+        roots = sorted(cands, key=lambda p: len(p.parts))
+        out: list[Path] = []
+        for c in roots:
+            if not any(c == r or r in c.parents for r in out):
+                out.append(c)
+        return out
+
+    def find_missing(self, folder: str | Path | list | None = None, max_files: int = 200_000) -> dict[str, list[str]]:
+        """Search folders recursively for the linked files that are missing (phase 6.7 fix 2). `folder` = one folder
+        or a list; None = the project's data folders (data_folders()). A candidate has the same file name
+        (case-insensitive) and, when the size was recorded, the same size. When several candidates remain, the first
+        MB is compared with the recorded head hash (or the recipe's fingerprint of the old path), so the same file
+        comes first. Returns {map_id: [candidates, best first]} for every missing file ([] = not found)."""
+        from .hashing import file_fingerprint  # noqa: PLC0415
+
+        folders = self.data_folders() if folder is None else [folder] if isinstance(folder, (str, Path)) else folder
         missing = [m for m in self.files() if not Path(m.file).is_file()]
         want = {Path(m.file).name.lower() for m in missing}
         hits: dict[str, list[str]] = {}
+        seen: set[str] = set()
         n = 0
-        for dirpath, dirnames, filenames in os.walk(folder):
-            dirnames[:] = [d for d in dirnames if not d.startswith((".", "$"))]
-            for fn in filenames:
-                n += 1
-                if fn.lower() in want:
-                    hits.setdefault(fn.lower(), []).append(str(Path(dirpath) / fn))
-            if n > max_files:
-                break
+        for top in folders:
+            for dirpath, dirnames, filenames in os.walk(top):
+                dirnames[:] = [d for d in dirnames if not d.startswith((".", "$"))]
+                for fn in filenames:
+                    n += 1
+                    if fn.lower() in want:
+                        f = str(Path(dirpath) / fn)
+                        if os.path.normcase(f) not in seen:
+                            seen.add(os.path.normcase(f))
+                            hits.setdefault(fn.lower(), []).append(f)
+                if n > max_files:
+                    break
+        fps = {}                                   # old path -> recorded fingerprint (recipe inputs)
+        for s in self.recipe().steps:
+            for i in s.inputs:
+                if not isinstance(i, str):
+                    fps[os.path.normcase(i.path)] = i.fingerprint
         out: dict[str, list[str]] = {}
         for m in missing:
             c = hits.get(Path(m.file).name.lower(), [])
             if m.size is not None:
-                c = sorted(c, key=lambda f: Path(f).stat().st_size != m.size)
+                c = [f for f in c if Path(f).stat().st_size == m.size]
+            if len(c) > 1:
+                old_fp = fps.get(os.path.normcase(m.file))
+                if m.head_hash:
+                    c = sorted(c, key=lambda f: head_hash(Path(f)) != m.head_hash)
+                elif old_fp:
+                    c = sorted(c, key=lambda f: file_fingerprint(Path(f)) != old_fp)
             out[m.id] = c
         return out
 
     def relocate(self, map_id: str, new_path: str | Path) -> MapInfo:
+        """Relink a file to its new place. The same file (same size and, when recorded, the same first MB) keeps the
+        map's results; another file goes through update_file (map file changed -> the map's steps stale)."""
         f = Path(new_path).absolute()
         st = f.stat()
-        return self.update_file(map_id, file=str(f), size=st.st_size, mtime=st.st_mtime)
+        m = self.file(map_id)
+        if m is None:
+            raise KeyError(f"no file {map_id!r} in the project")
+        hh = head_hash(f)
+        same = m.size == st.st_size and (m.head_hash is None or m.head_hash == hh)
+        if not same:
+            return self.update_file(map_id, file=str(f), size=st.st_size, mtime=st.st_mtime, head_hash=hh)
+        files = [x.model_copy(update={"file": str(f), "size": st.st_size, "mtime": st.st_mtime, "head_hash": hh})
+                 if x.id == map_id else x for x in self.files()]
+        self.save_files(files)
+        return self.file(map_id)
+
+    def relink_paths(self) -> dict[str, str]:
+        """{old path (normcase): current path} for files relinked since a step recorded them: the recipe's
+        sample.set map_file / inputs keep the recorded path, replay uses the current one (phase 6.7 fix 2/3)."""
+        cur = {m.id: m.file for m in self.files()}
+        out: dict[str, str] = {}
+        dirs: dict[str, Path] = {}                 # old folder -> new folder (side files such as <map>_prias.txt)
+        steps = self.recipe().steps
+        for s in steps:
+            mid = s.params.get("map_id")
+            if mid not in cur:
+                continue
+            old = s.params.get("map_file")
+            if s.op == "sample.set" and old and os.path.normcase(old) != os.path.normcase(cur[mid]):
+                out[os.path.normcase(str(Path(old).absolute()))] = cur[mid]
+                dirs[os.path.normcase(str(Path(old).absolute().parent))] = Path(cur[mid]).parent
+        for s in steps:
+            for i in s.inputs:
+                if isinstance(i, str):
+                    continue
+                key = os.path.normcase(str(Path(i.path).absolute()))
+                new_dir = dirs.get(os.path.normcase(str(Path(i.path).absolute().parent)))
+                if key not in out and new_dir is not None and not Path(i.path).is_file() \
+                        and (new_dir / Path(i.path).name).is_file():
+                    out[key] = str(new_dir / Path(i.path).name)
+        return out
 
     # -- effective map sheets (what the EBSD ops use) -------------------------------------------
     def sample_of(self, map_id: str | None) -> str | None:
@@ -404,7 +492,8 @@ class Project:
         f = Path(sheet.map_file)
         st = f.stat() if f.is_file() else None
         base = {"id": sheet.map_id, "file": str(f), "kind": file_kind(f) or "other", "sample_id": sid,
-                "size": st.st_size if st else None, "mtime": st.st_mtime if st else None}
+                "size": st.st_size if st else None, "mtime": st.st_mtime if st else None,
+                "head_hash": head_hash(f) if st else None}
         new = MapInfo.model_validate({**(m.model_dump() if m else {}), **base, **fields,
                                       **{k: fields.get(k) for k in ("material", "process", "bending")}})
         files = [x for x in files if x.id != sheet.map_id] + [new]
@@ -499,6 +588,62 @@ class Project:
             for q in self.cache_dir.iterdir():
                 (shutil.rmtree(q, ignore_errors=True) if q.is_dir() else q.unlink(missing_ok=True))
         return n
+
+    def folder_name_for(self, name: str) -> str:
+        """The folder name a project name gets (Windows-safe: no \\ / : * ? " < > |, no trailing dot / space)."""
+        n = re.sub(r'[\\/:*?"<>|\x00-\x1f]', "_", name.strip()).rstrip(". ")
+        if not n:
+            raise ValueError("the project name is empty")
+        return n
+
+    def rename(self, name: str, rename_folder: bool = False) -> "Project":
+        """Rename the project (phase 6.7 fix 2, report 1905): the display name in project.json and, if rename_folder,
+        its folder (same parent). Linked files are absolute paths elsewhere and every path inside the project is
+        relative to its root, so links, recipe, outputs, caches and undo history keep working; the recent-projects
+        list is updated. Returns the project at its (new) root."""
+        name = name.strip()
+        if not name:
+            raise ValueError("the project name is empty")
+        target = self.root.parent / self.folder_name_for(name) if rename_folder else self.root
+        if rename_folder and os.path.normcase(str(target)) != os.path.normcase(str(self.root)) and target.exists():
+            raise FileExistsError(f"a folder {target.name} exists already in {target.parent}")
+        info = self.info()
+        info.name = name
+        self.save_info(info)
+        if target == self.root:
+            return self
+        old = self.root
+        tmp_target = target
+        if os.path.normcase(str(target)) == os.path.normcase(str(old)):   # only the letter case changes (Windows)
+            tmp_target = old.with_name(old.name + f".rename-{os.getpid()}")
+        for i in range(20):                  # Windows: a reader may hold a file in the folder for a moment
+            try:
+                old.rename(tmp_target)
+                break
+            except PermissionError:
+                if i == 19:
+                    raise PermissionError(f"the folder {old} is in use by another program (Explorer, a file "
+                                          "viewer, MATLAB?); the name was changed, the folder was not") from None
+                time.sleep(0.1 * (i + 1))
+        if tmp_target != target:
+            tmp_target.rename(target)
+        new = Project(target)
+        # files inside the project (crops in maps/) are linked by absolute path: follow the folder
+        moved = False
+        files = new.files()
+        for m in files:
+            try:
+                rel = Path(m.file).relative_to(old)
+            except ValueError:
+                continue
+            m.file = str(target / rel)
+            moved = True
+        if moved:
+            new.save_files(files)
+        rp = _recent_path()
+        roots = read_json(rp, []) or []
+        write_json(rp, [str(target) if os.path.normcase(r) == os.path.normcase(str(old)) else r for r in roots])
+        return new
 
     def save_copy(self, dest_root: Path, name: str | None = None) -> "Project":
         """Duplicate the project (links, recipe, samples, annotations, outputs, GUI state; NOT the cache or the undo

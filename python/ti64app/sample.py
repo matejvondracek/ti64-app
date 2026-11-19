@@ -231,6 +231,7 @@ class MapInfo(BaseModel):
     sample_id: str | None = None              # None = Unassigned
     size: int | None = None                   # when linked / last used by a step
     mtime: float | None = None
+    head_hash: str | None = None              # sha256 of the first MB (Find missing: tells same-name files apart)
     input_state: InputState | None = None
     build_direction: BuildDirection | None = None
     position: MapPosition | None = None

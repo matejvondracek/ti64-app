@@ -262,13 +262,90 @@ def history_section(p: Project, run_step, current_map=None, current_tab=None, on
 
             be = ui.select({"": "recorded backends", **{n: n for n, r in backend_status().items() if not r}},
                            value="", label="replay with").classes("w-full")
+            # phase 6.7 fix 2 (report 1919): the chain of the map shown by default; the whole project is an option
+            scope = ui.radio({"map": f"this map ({mid})" if mid else "this map", "project": "whole project"},
+                             value="map" if mid else "project").props("dense inline").classes("text-sm") \
+                .mark("replay_scope")
+            if not mid:
+                scope.disable()
             stale = ui.checkbox("include stale steps")
             rep_out = ui.column().classes("w-full")
 
+            async def ask_missing(plan: dict) -> set[str] | None:
+                """Maps whose file is missing: Relocate (search the data folders / a folder, relink) or Skip, then
+                replay the rest. Returns the map ids to skip (None = Cancel)."""
+                import asyncio  # noqa: PLC0415
+
+                files = {m.id: m for m in p.files()}
+                left = dict(plan["missing"])
+                done: asyncio.Future = asyncio.get_running_loop().create_future()
+                with ui.dialog().props("persistent") as dlg, \
+                        ui.card().classes("w-[40rem] max-w-full gap-2").mark("replay_missing"):
+                    ui.label(f"{len(left)} map file(s) of this replay are missing").classes("text-lg font-semibold")
+                    ui.label("Relocate a map to replay it, or skip it: its steps and the steps that use them are not "
+                             "replayed; the rest is.").classes("text-sm ti-muted")
+
+                    @ui.refreshable
+                    def rows():
+                        for k, f in plan["missing"].items():
+                            with ui.row().classes("w-full items-center no-wrap gap-2").mark(f"rm_{k}"):
+                                ok = k not in left
+                                ui.icon("check_circle" if ok else "help", color="positive" if ok else "warning")
+                                ui.label(k).classes("font-semibold shrink-0")
+                                cur = files[k].file if k in files and ok else f
+                                ui.label(Path(cur).name + (" (relinked)" if ok else " (missing)")) \
+                                    .classes("text-xs ti-muted grow truncate").tooltip(cur)
+                                if not ok:
+                                    ui.button("Relocate", icon="travel_explore", on_click=lambda k=k: relocate(k)) \
+                                        .props("dense flat color=primary").mark(f"rm_relocate_{k}")
+                                    ui.label("skipped").classes("text-xs text-amber-800").mark(f"rm_skip_{k}")
+                    rows()
+
+                    async def relocate(k: str):
+                        if k not in files:
+                            ui.notify(f"{k} is no longer in the project (removed on the Files tab); it is skipped.",
+                                      type="warning")
+                            return
+                        found = (await ng_run.io_bound(p.find_missing, None)).get(k) or []
+                        if not found:
+                            start = next((str(d) for d in p.data_folders()), "")
+                            folder = await dialogs.pick_folder(f"Folder to search for {Path(plan['missing'][k]).name}"
+                                                               " (subfolders included)", start)
+                            if not folder:
+                                return
+                            found = (await ng_run.io_bound(p.find_missing, folder)).get(k) or []
+                        if not found:
+                            ui.notify(f"{Path(plan['missing'][k]).name} not found (same name and size).",
+                                      type="warning")
+                            return
+                        autosave(service.relink_files, p, {k: found[0]})
+                        files[k] = p.file(k)
+                        left.pop(k, None)
+                        ui.notify(f"{k} relinked to {found[0]}", type="positive")
+                        rows.refresh()
+                    relocate = stable(relocate)
+                    with ui.row().classes("w-full justify-end"):
+                        ui.button("Cancel", on_click=lambda: (dlg.close(), done.done() or done.set_result(None))) \
+                            .props("flat").mark("rm_cancel")
+                        ui.button("Replay (skip the missing ones)", icon="replay",
+                                  on_click=lambda: (dlg.close(), done.done() or done.set_result(set(left)))) \
+                            .mark("rm_go")
+                dlg.open()
+                return await done
+
             async def do_replay():
+                map_id = mid if scope.value == "map" and mid else None
+                plan = service.replay_plan(p, map_id, stale.value)
+                skip: set[str] = set()
+                if plan["missing"]:
+                    skip = await ask_missing(plan)
+                    if skip is None:
+                        return
+                what = f"map {map_id}" if map_id else "the whole project"
                 rep = await run_with_progress(
-                    "Replaying the recipe in a scratch copy",
-                    lambda on_step, stop: service.replay(p, be.value or None, None, stale.value, None, on_step, stop))
+                    f"Replaying {what} in a scratch copy",
+                    lambda on_step, stop: service.replay(p, be.value or None, None, stale.value, None, on_step, stop,
+                                                         map_id=map_id, skip_maps=skip))
                 if rep is None:
                     return
                 rep_out.clear()
@@ -277,9 +354,14 @@ def history_section(p: Project, run_step, current_map=None, current_tab=None, on
                     head = ("Replay cancelled" if rep.cancelled else
                             "Replay reproduced all outputs" if rep.ok and not other else
                             "Replay finished" if rep.ok else "Replay found differences")
-                    ui.label(f"{head}: {_report_text(rep)}") \
+                    ui.label(f"{head} ({what}): {_report_text(rep)}") \
                         .classes("font-semibold " + ("text-green-800" if rep.ok and not rep.cancelled
                                                      else "text-amber-800")).mark("replay_result")
+                    if rep.skipped_missing:
+                        gone = sorted(set(rep.missing_maps) | set(skip))
+                        ui.label(f"Not replayed: {len(rep.skipped_missing)} step(s) of {', '.join(gone)} (map file "
+                                 "missing or skipped). Relink it with 'Find missing…' on the Files tab.") \
+                            .classes("text-xs text-amber-800").mark("replay_skipped")
                     if other:
                         ui.label(f"{other} output(s) come from another backend than recorded: not compared value by "
                                  "value (backends agree only within the conformance tolerances).") \

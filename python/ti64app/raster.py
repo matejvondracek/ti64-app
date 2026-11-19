@@ -213,6 +213,91 @@ def hexagon_image(x: np.ndarray, y: np.ndarray, colors: np.ndarray, g: PixelGrid
     return colour_image(L, g, colors, background, hexagons=True)
 
 
+def hex_crop_x(L: CellLayout) -> tuple[float, float] | None:
+    """Clean left / right edges of a hex map (phase 6.7 fix 2, report 1915): the x range that EVERY row covers. The
+    short rows of a hex grid (one measurement fewer, shifted by half a step) leave a half-cell saw-tooth at both borders
+    (brick layout) or half hexagons (true-hexagon exports); cutting dx/2 at each side leaves straight edges. Computed
+    from the cell table, so it does not matter which rows are the short ones. None for square grids."""
+    if not L.hex:
+        return None
+    rows = (L.lut >= 0).any(axis=1)
+    if not rows.any():
+        return None
+    filled = L.lut[rows] >= 0
+    first = filled.argmax(axis=1)
+    last = filled.shape[1] - 1 - filled[:, ::-1].argmax(axis=1)
+    c0, c1 = int(first.max()), int(last.min())
+    if c1 < c0:
+        return None
+    return L.x0 + c0 * L.cw, L.x0 + (c1 + 1) * L.cw
+
+
+def trim_jagged(L: CellLayout, g: PixelGrid, hexagons: bool = False) -> tuple[PixelGrid, int, int]:
+    """Pixel-exact exports of a hex map with 'crop jagged hex edges': drop the pixel columns at the left and right
+    border that are not filled in every row (the half cells of the short rows: one pixel on the right at 1x, where the
+    shifted rows are drawn dx/2 left; half a cell on each side at 2x; the half hexagons at 4x / 8x). Rows within one
+    row height of the top / bottom are not checked (hexagon points). Returns (grid, columns cut left, right)."""
+    if not L.hex:
+        return g, 0, 0
+    xc, yc = g.centres()
+    _x0, _x1, y0, y1 = L.extent
+    inner = (yc > y0 + L.dy) & (yc < y1 - L.dy)
+    if not inner.any():
+        return g, 0, 0
+    ys = yc[inner][:: max(1, int(inner.sum()) // 400)]          # a few hundred rows are enough
+    n = min(g.W, int(math.ceil(L.dx / g.px)) + 2)               # the jagged part is < one cell wide
+    full = []
+    for cols in (np.arange(n), np.arange(g.W - n, g.W)):
+        idx = L.sample(xc[cols][None, :], ys[:, None], hexagons=hexagons)
+        full.append((idx >= 0).all(axis=0))
+    left = int(np.argmax(full[0])) if full[0].any() else 0
+    right = int(np.argmax(full[1][::-1])) if full[1].any() else 0
+    if left + right >= g.W:
+        return g, 0, 0
+    out = PixelGrid(g.x0 + left * g.px, g.y0, g.px, g.py, g.W - left - right, g.H, list(g.notes))
+    out.notes.append(f"jagged hex edges cut: {left} px left, {right} px right")
+    return out, left, right
+
+
+def crop_region(L: CellLayout, roi: tuple[float, float, float, float] | None,
+                crop_hex_edges: bool) -> tuple[float, float, float, float] | None:
+    """The export region (x0, y0, x1, y1) after cutting the jagged hex edges (None = whole map, nothing to cut)."""
+    cx = hex_crop_x(L) if crop_hex_edges else None
+    if cx is None:
+        return roi
+    x0, x1, y0, y1 = L.extent
+    r = roi or (x0, y0, x1, y1)
+    rx0, rx1 = sorted((r[0], r[2]))
+    ry0, ry1 = sorted((r[1], r[3]))
+    nx0, nx1 = max(rx0, cx[0]), min(rx1, cx[1])
+    if nx1 <= nx0:
+        return roi
+    return nx0, ry0, nx1, ry1
+
+
+def edge_preview(L: CellLayout, colors: np.ndarray, side: str, crop_hex_edges: bool, hexagons: bool = False,
+                 cells: float = 7.0, rows: float = 6.0, px_per_cell: int = 18) -> np.ndarray:
+    """Magnified top-left ('left') or top-right ('right') corner of a map for the export dialog (fix 6.7.2): the cells
+    as the export draws them, the cut part greyed out and the crop line in red. (H, W, 4) uint8."""
+    x0, x1, y0, _y1 = L.extent
+    w_um, h_um = cells * L.dx, rows * L.dy
+    p = L.dx / px_per_cell
+    gx0 = x0 - 0.5 * L.dx if side == "left" else x1 - w_um + 0.5 * L.dx
+    g = PixelGrid(gx0, y0 - 0.25 * L.dy, p, p, int(round(w_um / p)), int(round(h_um / p)))
+    img = colour_image(L, g, colors, (236, 236, 236, 255), hexagons=hexagons)
+    cx = hex_crop_x(L) if crop_hex_edges else None
+    if cx is not None:
+        xc = g.x0 + (np.arange(g.W) + 0.5) * g.px
+        cut = (xc < cx[0]) | (xc > cx[1])
+        img[:, cut, :3] = (img[:, cut, :3].astype(np.float32) * 0.35 + 255 * 0.65).astype(np.uint8)
+        for xe in cx:
+            j = int(round((xe - g.x0) / g.px))
+            for jj in (j - 1, j):
+                if 0 <= jj < g.W:
+                    img[(np.arange(g.H) // 4) % 2 == 0, jj] = (220, 30, 30, 255)
+    return img
+
+
 def width_grid(L: CellLayout, width_px: int, roi: tuple[float, float, float, float] | None = None) -> PixelGrid:
     """Square pixels, `width_px` pixels across the map (or ROI); nearest-neighbour resampling."""
     bx0, bx1, by0, by1 = _roi_box(L, roi)

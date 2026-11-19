@@ -183,6 +183,29 @@ def _thumb(token: str) -> Response:
     return Response(_cached(("T", token), make), media_type="image/png", headers=HEADERS)
 
 
+@app.get("/api/ti64/scalebar.png")
+def _scalebar(w_um: float, style: str = "app", length: float | None = None, op: float | None = None,
+              ax: str = "", px: int = 600) -> Response:
+    """The scale bar legend as the viewer shows it: the SAME picture as in exports (legends.scale_bar_image) for a box
+    w_um wide, drawn px pixels wide and scaled in the browser (phase 6.7 fix 2: one renderer for screen and files)."""
+    from ..legends import scale_bar_image  # noqa: PLC0415
+
+    px = int(min(max(px, 60), 1600))
+    if not (w_um > 0):
+        return Response(status_code=404)
+    axes = [a for a in ax.split(",") if a][:3] or None
+
+    def make() -> bytes:
+        import io  # noqa: PLC0415
+
+        im = scale_bar_image(px, w_um / px, style, length, op, axes)
+        buf = io.BytesIO()
+        im.save(buf, "PNG")
+        return buf.getvalue()
+    key = ("SB", round(w_um, 6), style, length, op, ax, px)
+    return Response(_cached(key, make), media_type="image/png", headers=HEADERS)
+
+
 @app.get("/api/ti64/tiles/{token}/{z}/{x}/{y}.png")
 def _tile(token: str, z: float, x: int, y: int) -> Response:
     kind, obj = _TOKENS.get(token, (None, None))

@@ -997,3 +997,88 @@
   - The log-normal numbers in the grain-size summary on Results are shown only when the box is ticked. The CSV / XLSX
     tables always keep them.
   - The OIM grain-file comparison keeps its fit.
+
+## D37 (2026-11-19) Phase 6.7 fix 2: files and replay, MATLAB crash, hex-edge crop, scale bar styles, rename
+
+- **Remove did nothing (report 1925).**
+  - `gui/state.stable()` returned a coroutine function. In `lambda: (select(..), remove_selected())` (right-click menu),
+    in the drop handler and in the Delete key the coroutine was never awaited, so the click did nothing and showed no
+    error.
+  - `stable()` now starts the handler as a task when it is called from the event loop, so it runs whether or not the
+    caller awaits it (test `test_stable_runs_without_await`).
+  - Removing asks once and lists the recipe steps that use the file (`service.steps_using_file`: the map's steps and
+    their dependents). They are kept and marked stale, or deleted (`service.remove_file`), in ONE undo entry.
+  - Undo is the "Undo" bar above the file tree or Ctrl+Z on the Files tab. It works for missing files too.
+- **Find missing (item 2).**
+  - `Project.data_folders()` = the folders of the linked files (or their nearest existing parent) and one level
+    above, without drive roots or the home folder. They are searched at once, with no folder dialog;
+    "Search another folder…" picks one.
+  - A file matches by name + recorded size. When a name occurs more than once, the first MB is compared with
+    `MapInfo.head_hash` (recorded on linking / use) or, for older projects, with the recipe's edge fingerprint.
+  - `service.relink_files` relinks everything in one undo entry. The SAME file (same size and first MB) keeps the
+    map's results; before this fix a relink went through `update_file` (map file changed) and made every step of the
+    map stale. A different file still marks them stale.
+  - On the Article 1 project the four JU04 maps are found in data/JU04/EBSD/ (name + size; the MVH1_… files of the
+    same scans have other names and sizes).
+- **Replay (report 1919, item 3).**
+  - The GUI replays the chain of the map shown (`service.chain_steps`: the map's steps + every step they use);
+    "whole project" is an option (MCP `replay_project(map_id=…)`).
+  - Recorded paths of relinked files are mapped to their current place (`Project.relink_paths`, also for side files
+    such as `<map>_prias.txt` in the old folder).
+  - A missing map file never aborts: `replay_plan` lists the missing maps first (GUI: Relocate / Skip), and
+    `run_recipe` skips their steps and every step that uses them (`missing_maps`, `skipped_missing` in the report).
+  - A missing optional side file (PRIAS export) is only reported in `input_changes`.
+- **MATLAB crash in ti64.renderKey (report 1922, item 4).**
+  - Stack of the dump: hg `SceneNode::setParentImpl` → `UIParentable` → `webwindow::webwindow` →
+    `webwindow_extprocess::init` → `Session::launchServer` threw, and MATLAB asserted in `Session::~Session`
+    (`TransportState::Closed == monitor_->state()`).
+  - Cause: MTEX's `mtexFigure` sets the figure's Visible to the root `DefaultFigureVisible` ('on' by default). So
+    `plot(key)` turned the invisible key figure VISIBLE (checked in the engine: `f.Visible` was 'on' after
+    `plot(key)`). A visible figure in the -nodesktop engine has to start a MATLAB window process (CEF), and when that
+    start failed (in the report, with a 2.6 M-point map and an 80 s reconstruction in memory) MATLAB died.
+    `renderTexture` / `renderElastic` (MTEX plots) had the same flaw.
+  - Fix: `ti64.setupMtex` calls `ti64.plot.headless` (root `DefaultFigureVisible` 'off'). `ti64.plot.saveFigure`
+    refuses a figure that became visible (`ti64:plot:visible`). The app never uses the clipboard or copygraphics.
+  - Tests: SetupTest/keyFigureStaysInvisible (matlab.unittest) and `test_matlab_ipf_key_and_texture_figures_stay_hidden`.
+  - Before the fix, 45 + 25 + 15 key / map renders in fresh engines did not reproduce the crash (it needs the window
+    start to fail). After the fix no figure becomes visible, so that start never happens.
+  - `-softwareopengl` was tested too (same renders, no crash, same speed). It is a setting (Settings > Analysis
+    backend, off by default) for a machine where drawing still fails.
+  - No silent fallback: if MATLAB dies, the step says it could not draw and why.
+  - On every engine crash `crashlogs.collect` copies the dump and the engine log to `<repo>/logs/matlab/` (git-ignored).
+    User name, home paths, host name, entitlement / licence number and session key are removed. The dump's assertion
+    line and stack frames go into the report's error list.
+- **Crop jagged hex edges (report 1915, item 5).**
+  - On a hex map every other row is one measurement shorter and shifted by dx/2, which leaves half cells at the left
+    and right border.
+  - Figures (width mode) export the x range that every row covers (`raster.hex_crop_x`, from the cell table: half a
+    cell less on each side).
+  - Pixel-exact exports cut the edge columns that are not filled in every row (`raster.trim_jagged`): one pixel on the
+    right at native (odd rows are drawn dx/2 left there), half a cell on each side at 2×, the half hexagons at 4× and
+    8×. The cut is recorded in the sidecar (`hex_edge_cut_px`, `cropped_extent_um`).
+  - Legends are placed inside the cropped image.
+  - The export dialog shows the exported extent and magnified top-left / top-right corners (the cut part greyed, the
+    new edge in red).
+  - The op default is off, so "Export again" of older entries reproduces them; the GUI (remembered) and MCP
+    `export_map` default to on.
+- **Scale bar styles (report 1925_idea, item 6).**
+  - Styles app / MTEX simple / MTEX with axes, plus bar length (typed or automatic), corner, size and box opacity per
+    scale bar (Legend layout menu); the default for new ones is Settings > Scale bar.
+  - ONE renderer, `legends.scale_bar_image` (PIL), draws the bar in the viewer (`/api/ti64/scalebar.png`, scaled in the
+    browser) and in every map export of both backends. Map figures without GUI legends (MCP / CLI `scale_bar`) use it
+    too instead of each backend's own bar. So screen, PNG / TIFF / SVG / PDF and pymtex / MATLAB show the same picture
+    at every resolution (`tests/conformance/test_fix672.py`: pixel-identical opaque boxes at 150 / 400 DPI).
+  - Geometry was measured on the two MTEX examples, in units of the box width. Times New Roman bold with an italic µ
+    (MTEX's TeX label), DejaVu Serif where Times is missing. Axes: x arrow right, y arrow down, z a circled cross
+    (into the page: map frame x right / y down); labels from the map sheet's axes (default x y z).
+  - The box keeps the legend's width (so it snaps / resizes like the other legends). A typed length that does not fit
+    widens it.
+  - Results-tab figures that the backends draw whole (reconstruction figures, colony maps, sweep thumbnails) keep
+    MTEX's own micronbar: the map axes sit inside a decorated figure there.
+  - Also fixed: PDF exports with legends failed with pypdf 7 (`compose_pdf` now merges on a writer page).
+- **Rename project (report 1905, item 7).**
+  - "Rename…" in the project-name menu. The display name always changes; the folder is renamed only if the user
+    chooses "rename the folder too".
+  - Everything inside a project is relative to its root. Links to files inside the project (crops in maps/) are
+    rewritten, the recent-projects list and the window lock follow, and backend objects in memory are re-keyed.
+  - Undo of a step keeps the current name (a rename is not an undoable action).

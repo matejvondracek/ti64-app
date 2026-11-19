@@ -4,6 +4,13 @@ function saveFigure(f, out, dpi)
 %   .svg  vector (print -dsvg, text kept as text)
 %   .pdf  vector (exportgraphics ContentType vector)
 %   else  raster with exportgraphics at dpi (png, tif, jpg)
+% figures of the engine are never shown (ti64.plot.headless, report 1922): a drawing that turned its figure visible
+% is an error here (regression test), not a window on the user's screen
+if strcmp(get(f, 'Visible'), 'on')
+  set(f, 'Visible', 'off');
+  error('ti64:plot:visible', ['A figure became visible while drawing %s (MATLAB without desktop must draw ' ...
+    'invisibly); ti64.plot.headless was not applied.'], char(out));
+end
 [~, ~, ext] = fileparts(char(out));
 switch lower(ext)
   case '.fig'

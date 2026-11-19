@@ -102,6 +102,75 @@ def files_page(sel: str | None = None) -> None:
         if unassigned and target is None:
             ui.notify("Tip: Auto-assign suggests the sample of each file from its name.", type="info")
 
+    def removed(text: str) -> None:
+        """After a removal: the Undo bar above the file tree (stays until the next removal / undo / page change)."""
+        st.update(sel=None, undo_text=text)
+        gs.set("files_sel", None)
+        tree.refresh()
+        props.refresh()
+        undo_bar.refresh()
+        ui.notify(text + " 'Undo' above the file tree (or Ctrl+Z) brings it back.", type="positive", multi_line=True)
+
+    def remove_file_dialog(m: MapInfo):
+        """Remove a file (also a missing one, report 1925). Asked once; lists the recipe steps that use the file:
+        keep them marked stale, or delete them. One undo entry (service.remove_file)."""
+        from .history_panel import OP_LABEL  # noqa: PLC0415
+
+        from .. import service  # noqa: PLC0415
+
+        used = service.steps_using_file(p, m.id)
+        name = Path(m.file).name
+        with ui.dialog() as dlg, ui.card().classes("w-[34rem] max-w-full gap-2").mark("remove_dialog"):
+            ui.label(f"Remove {name} from the project?").classes("text-lg font-semibold")
+            ui.label("The file stays on disk" + (" (it is missing at the moment)" if Project.file_status(m) == "missing"
+                                                  else "") + "; only the link and its map sheet are removed.") \
+                .classes("text-sm")
+            choice = None
+            if used:
+                ui.label(f"{len(used)} recipe step(s) use this file:").classes("text-sm font-semibold mt-1")
+                with ui.column().classes("w-full gap-0 no-wrap").style("max-height: 12rem; overflow-y: auto") \
+                        .mark("remove_steps"):
+                    for s in used:
+                        ui.label(f"{OP_LABEL.get(s.op, s.op)} · {s.params.get('map_id') or ''} · {s.id}"
+                                 + (" (stale already)" if s.stale else "")).classes("text-xs")
+                choice = ui.radio({"stale": "Keep them in the recipe, marked stale (not replayed)",
+                                   "delete": "Delete them from the recipe"}, value="stale") \
+                    .props("dense").classes("text-sm").mark("remove_steps_choice")
+            else:
+                ui.label("No recipe step uses it.").classes("text-sm ti-muted")
+            ui.label("'Undo' above the file tree (or Ctrl+Z on this tab) brings the file and its steps back.") \
+                .classes("text-xs ti-muted")
+
+            def go():
+                dlg.close()
+                try:
+                    res = autosave(service.remove_file, p, m.id, choice.value if choice else "stale")
+                except Exception as e:  # noqa: BLE001
+                    error(e, "Could not remove the file")
+                    return
+                n = len(res["steps"])
+                removed(f"{name} removed from the project"
+                        + (f"; {n} step(s) {'deleted' if res['action'] == 'delete' else 'marked stale'}." if n
+                           else "."))
+                if not dlg.is_deleted:
+                    dlg.delete()
+            with ui.row().classes("w-full justify-end"):
+                ui.button("Cancel", on_click=dlg.close).props("flat").mark("confirm_cancel")
+                ui.button("Remove from project", icon="link_off", on_click=go).props("color=negative") \
+                    .mark("confirm_ok")
+        dlg.on("hide", lambda: dlg.delete())          # closed: removed from the page (no stale buttons left)
+        dlg.open()
+
+    def undo_last():
+        from .. import service  # noqa: PLC0415
+
+        lab = service.undo(p)
+        st["undo_text"] = None
+        ui.notify(f"undone: {lab}" if lab else "nothing to undo", type="positive" if lab else "warning")
+        tree.refresh()
+        props.refresh()
+        undo_bar.refresh()
+
     def remove_selected():
         sel = st["sel"]
         if not sel:
@@ -111,11 +180,7 @@ def files_page(sel: str | None = None) -> None:
             m = p.file(sel[1])
             if m is None:
                 return
-            confirm(f"Remove {Path(m.file).name} from the project?",
-                    "The file stays on disk; only the link and its map sheet are removed. Results already "
-                    "computed from it stay in the recipe.",
-                    lambda: (autosave(p.remove_file, m.id), st.update(sel=None), gs.set("files_sel", None),
-                             tree.refresh(), props.refresh()), "Remove from project")
+            remove_file_dialog(m)
         else:
             n = sum(1 for m in p.files() if m.sample_id == sel[1])
             confirm(f"Delete sample {sel[1]}?", f"Its {n} file(s) move to Unassigned (nothing is deleted from disk).",
@@ -201,18 +266,24 @@ def files_page(sel: str | None = None) -> None:
                 ui.button("Assign checked files", icon="done_all", on_click=go).mark("aa_confirm")
         dlg.open()
 
-    async def relocate(m: MapInfo | None = None):
-        """Choose a folder; it is searched recursively by file name (and size) for ALL missing files, the matches
-        are shown and relinked at once."""
-        start = str(Path(m.file).parent) if m else (gs.get("last_folder") or "")
-        while start and not Path(start).is_dir():
-            start = str(Path(start).parent) if Path(start).parent != Path(start) else ""
-        folder = await dialogs.pick_folder("Folder to search for the missing files (subfolders included)", start)
-        if not folder:
-            return
-        n = ui.notification(f"Searching {folder}…", spinner=True, timeout=None)
+    async def relocate(m: MapInfo | None = None, folder: str | None = None):
+        """Find missing files (phase 6.7 fix 2): the project's data folders (the folders of the linked files and one
+        level above, Project.data_folders) are searched recursively at once, without asking; 'Search another
+        folder…' in the result picks one. Match: file name + size (+ first MB when a name repeats). The proposed new
+        paths are shown and relinked with one click."""
+        if folder is None and m is not None and not p.data_folders():
+            folder = ""                                   # nothing to search automatically: ask for a folder
+        if folder is not None:
+            start = folder or (str(Path(m.file).parent) if m else (gs.get("last_folder") or ""))
+            while start and not Path(start).is_dir():
+                start = str(Path(start).parent) if Path(start).parent != Path(start) else ""
+            folder = await dialogs.pick_folder("Folder to search for the missing files (subfolders included)", start)
+            if not folder:
+                return
+        where = folder or ", ".join(str(f) for f in p.data_folders()) or "the project's data folders"
+        n = ui.notification(f"Searching {where}…", spinner=True, timeout=None)
         try:
-            found = await ng_run.io_bound(p.find_missing, folder)
+            found = await ng_run.io_bound(p.find_missing, folder or None)
         except Exception as e:  # noqa: BLE001
             error(e, "Search failed")
             return
@@ -220,13 +291,17 @@ def files_page(sel: str | None = None) -> None:
             n.dismiss()
         relocate_result(folder, found)
 
-    def relocate_result(folder: str, found: dict[str, list[str]]):
+    def relocate_result(folder: str | None, found: dict[str, list[str]]):
         files = {m.id: m for m in p.files()}
-        with ui.dialog() as dlg, ui.card().classes("w-[46rem] max-w-full gap-2").mark("relocate_dialog"):
+        roots = [str(f) for f in p.data_folders()] if folder is None else [folder]
+        with ui.dialog() as dlg, ui.card().classes("w-[50rem] max-w-full gap-2").mark("relocate_dialog"):
             ok = {k: v for k, v in found.items() if v}
-            ui.label(f"Missing files found in {folder}: {len(ok)} of {len(found)}").classes("text-lg font-semibold")
-            ui.label("Searched by file name in the folder and all its subfolders; when a name occurs more than once, "
-                     "the file with the recorded size is proposed.").classes("text-sm ti-muted")
+            ui.label(f"Missing files found: {len(ok)} of {len(found)}").classes("text-lg font-semibold")
+            ui.label(("Searched (with all subfolders): " if folder is None else "Searched: ") + "; ".join(roots)) \
+                .classes("text-xs ti-muted").mark("reloc_roots")
+            ui.label("A file matches by name and size; when a name occurs more than once, the first MB is compared "
+                     "too. The same file keeps the map's results; a different file marks them stale.") \
+                .classes("text-sm ti-muted")
             choice: dict = {}
             with ui.column().classes("w-full gap-1 no-wrap").style("max-height: min(50vh, 380px); overflow-y: auto; "
                                                                    "overflow-x: hidden"):
@@ -239,28 +314,38 @@ def files_page(sel: str | None = None) -> None:
                         ui.label(Path(m.file).name).classes("truncate shrink-0").style("width: 13rem") \
                             .tooltip(f"was: {m.file}")
                         if cands:
-                            # shown relative to the searched folder: the subfolder tells the candidates apart
-                            choice[mid] = ui.select({c: _short(c, folder) for c in cands}, value=cands[0]) \
+                            # the full new path: the folder it moved to is what the user checks
+                            choice[mid] = ui.select({c: _short(c, roots) for c in cands}, value=cands[0]) \
                                 .classes("min-w-0").style("flex: 1 1 0").props("dense options-dense") \
                                 .tooltip(cands[0]).mark(f"reloc_{mid}")
                         else:
-                            ui.label("not found in this folder").classes("text-sm ti-muted grow")
+                            ui.label("not found (same name and size)").classes("text-sm ti-muted grow")
 
             def go():
-                done = 0
+                from .. import service  # noqa: PLC0415
+
+                dlg.close()
                 try:
-                    for mid, w in choice.items():
-                        autosave(p.relocate, mid, w.value)
-                        done += 1
+                    res = autosave(service.relink_files, p, {mid: w.value for mid, w in choice.items()})
                 except Exception as e:  # noqa: BLE001
                     error(e, "Could not relink")
-                dlg.close()
-                ui.notify(f"{done} file(s) relinked", type="positive" if done else "warning")
+                    return
+                n, stale = len(res["relinked"]), res["stale"]
+                ui.notify(f"{n} file(s) relinked" + (f"; {stale} step(s) stale (a different file)" if stale else
+                                                     "; their results are kept (same files)"),
+                          type="positive" if n else "warning")
                 tree.refresh()
                 props.refresh()
-            with ui.row().classes("w-full justify-end"):
+
+            async def other():
+                dlg.close()
+                await relocate(None, folder or (roots[0] if roots else ""))
+            with ui.row().classes("w-full justify-end items-center"):
+                ui.button("Search another folder…", icon="folder_open", on_click=other).props("flat") \
+                    .mark("reloc_other")
+                ui.element("div").classes("grow")
                 ui.button("Cancel", on_click=dlg.close).props("flat")
-                ui.button(f"Relink {len(choice)} file(s)", icon="link", on_click=go) \
+                ui.button(f"Relink all {len(choice)} file(s)", icon="link", on_click=go) \
                     .props("" if choice else "disable").mark("reloc_go")
         dlg.open()
 
@@ -284,11 +369,13 @@ def files_page(sel: str | None = None) -> None:
                 .classes("w-full").mark("auto_assign").tooltip("Suggest each file's sample from its name or folder")
             reloc_all = ui.button("Find missing…", icon="travel_explore", on_click=lambda: relocate()) \
                 .props("outline color=negative").classes("w-full").mark("relocate_all") \
-                .tooltip("Choose a folder: it is searched (with subfolders) for every missing file, by name and size")
+                .tooltip("Searches the project's data folders (with subfolders) for every missing file, by name "
+                         "and size, and proposes the new paths")
             ui.label("Drag files onto a sample, or right-click a file to move it. Click a sample's name to fold its "
                      "files.").classes("text-xs ti-muted mt-2")
         with ui.column().classes("ti-card grow p-2 gap-0 overflow-auto").style("flex: 1 1 40%; min-width: 300px") \
                 .mark("file_tree"):
+            undo_box = ui.column().classes("w-full gap-0")
             tree_box = ui.column().classes("w-full gap-0")
         with ui.column().classes("ti-card p-3 gap-2 overflow-auto").style("flex: 1 1 52%; min-width: 360px") \
                 .mark("props_panel"):
@@ -349,7 +436,8 @@ def files_page(sel: str | None = None) -> None:
                         ui.menu_item(("✓ " if (m.indexing or "") == v else "    ") + lab,
                                      on_click=lambda m=m, v=v: set_indexing(m, v)).mark(f"indexing_{v or 'none'}_{m.id}")
                 ui.separator()
-                ui.menu_item("Remove from project", on_click=lambda m=m: (select("file", m.id), remove_selected()))
+                ui.menu_item("Remove from project…", on_click=lambda m=m: remove_file_of(m)) \
+                    .mark(f"remove_{m.id}")
         # clicks on a button inside the row (Relocate) do not select the row: selecting redraws the list
         rows[("file", m.id)] = row
         row.on("click", lambda m=m: select("file", m.id, redraw=False),
@@ -357,7 +445,7 @@ def files_page(sel: str | None = None) -> None:
         row.on("dblclick", lambda m=m: open_in_tool(p, gs, m))
         row.on("keydown.enter", lambda m=m: open_in_tool(p, gs, m))
         row.on("keydown.space.prevent", lambda m=m: select("file", m.id, redraw=False))
-        row.on("keydown.delete", lambda m=m: (select("file", m.id), remove_selected()))
+        row.on("keydown.delete", lambda m=m: remove_file_of(m))
         row.on("dragstart", lambda m=m: st.update(drag=m.id))
 
     def set_indexing(m: MapInfo, v: str) -> None:
@@ -466,6 +554,32 @@ def files_page(sel: str | None = None) -> None:
                 map_sheet(p, gs, m, on_saved=tree.refresh, open_tool=lambda: open_in_tool(p, gs, m),
                           relocate=lambda: relocate(m))
 
+    def remove_file_of(m: MapInfo) -> None:
+        """Right-click 'Remove from project…' / Delete key: select the file and ask (a plain call, no coroutine
+        dropped inside a lambda tuple: report 1925)."""
+        select("file", m.id)
+        remove_file_dialog(m)
+    remove_file_of = stable(remove_file_of)       # the row (and its menu) is redrawn by select(): page root slot
+
+    @ui.refreshable
+    def undo_bar():
+        if not st.get("undo_text"):
+            return
+        with ui.row().classes("w-full items-center no-wrap gap-2 px-2 py-1 mb-1 rounded bg-green-50") \
+                .mark("undo_bar"):
+            ui.icon("check_circle", color="positive")
+            ui.label(st["undo_text"]).classes("text-sm grow")
+            ui.button("Undo", icon="undo", on_click=undo_last).props("flat dense color=primary").mark("undo_remove")
+            ui.button(icon="close", on_click=lambda: (st.update(undo_text=None), undo_bar.refresh())) \
+                .props("flat round dense size=sm").tooltip("Hide")
+
+    async def undo_key(e):
+        if e.action.keydown and e.modifiers.ctrl and e.key.name == "z" and not e.modifiers.shift:
+            undo_last()
+    ui.keyboard(on_key=undo_key, ignore=["input", "select", "button", "textarea"])
+
+    with undo_box:
+        undo_bar()
     with tree_box:
         tree()
     with props_box:
@@ -474,12 +588,14 @@ def files_page(sel: str | None = None) -> None:
     ui.timer(0.3, lambda: indexing.ask_pending(p, on_done=lambda: (tree.refresh(), props.refresh())), once=True)
 
 
-def _short(path: str, folder: str) -> str:
-    """A found file relative to the searched folder (…\\sub\\name.bmp)."""
-    try:
-        return "…\\" + str(Path(path).relative_to(folder))
-    except ValueError:
-        return path
+def _short(path: str, folders: str | list[str]) -> str:
+    """A found file relative to the searched folder it is in (<folder name>\\sub\\name.ang)."""
+    for folder in [folders] if isinstance(folders, str) else folders:
+        try:
+            return str(Path(Path(folder).name) / Path(path).relative_to(folder))
+        except ValueError:
+            continue
+    return path
 
 
 def confirm(title: str, text: str, action, ok_label: str = "OK") -> None:
