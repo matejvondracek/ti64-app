@@ -88,6 +88,10 @@ def build() -> None:
                      ("/settings", "/files")):
         ui.page(old)(lambda new=new: ui.navigate.to(new))     # phase 5 / 6 bookmarks
 
+    from .claude_panel import stop_all  # noqa: PLC0415
+
+    ng_app.on_shutdown(stop_all)          # Claude Code processes of the Claude panel end with the app (phase 6.8)
+
     @ng_app.post("/api/ti64/open_log")
     def _open_log() -> Response:
         f = logs_dir() / "ti64-gui.log"

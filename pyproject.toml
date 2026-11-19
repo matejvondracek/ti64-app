@@ -28,7 +28,8 @@ dependencies = [
 [project.optional-dependencies]
 matlab = ["matlabengine==25.2.*"]          # MATLAB R2025b + MTEX 7.2
 patterns = ["pyebsdindex>=0.3.10", "kikuchipy>=0.13"]
-gui = ["nicegui>=3.18", "pywebview>=6.2"]          # desktop window (Edge WebView2 on Windows)
+gui = ["nicegui>=3.18", "pywebview>=6.2",          # desktop window (Edge WebView2 on Windows)
+       "pywinpty==3.1.2; sys_platform == 'win32'"]  # Claude panel: Claude Code in a pseudo-terminal (phase 6.8)
 mcp = ["mcp>=2.3"]
 dev = ["pytest>=9.2", "anyio>=4.15", "httpx>=0.28", "playwright>=1.64"]
 

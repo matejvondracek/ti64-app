@@ -15,6 +15,7 @@ the steps it depends on, without recording them again.
 from __future__ import annotations
 
 import json
+import os
 import logging
 import shutil
 import time
@@ -96,6 +97,11 @@ SESSION: dict[tuple[str, str, str], Any] = {}
 # plain-language notices for the GUI (e.g. "MATLAB stopped unexpectedly and was restarted"), taken by pop_notices()
 NOTICES: list[str] = []
 log = logging.getLogger("ti64app.service")
+
+
+# Who runs the steps of this process (phase 6.8): the ti64 MCP server started by the Claude panel gets TI64_ACTOR=claude,
+# so its steps are tagged "by Claude" in the recipe and the History (and undoable like any other step).
+ACTOR: str | None = os.environ.get("TI64_ACTOR") or None
 
 
 def pop_notices() -> list[str]:
@@ -355,7 +361,7 @@ def run(project: Project, op_name: str, params: dict[str, Any] | BaseModel,
         record_sheet(project, params["map_id"])
     be = _backend(project, spec, backend)
     step = RecipeStep(op=op_name, params=params, backend=be.name if be else None,
-                      versions=be.versions() if be else {"app": __version__})
+                      versions=be.versions() if be else {"app": __version__}, actor=ACTOR)
     if step_id:
         step.id = step_id
     step.sample_id = step_sample(project, op_name, params)
@@ -411,7 +417,8 @@ def run(project: Project, op_name: str, params: dict[str, Any] | BaseModel,
             r.steps[old] = step
         project.save_recipe(r)
         history.commit(project, f"{op_name} {step.params.get('map_id', '')} ({step.id})".replace("  ", " ")
-                       + (f", replaces {replace}" if old is not None else ""), before)
+                       + (f", replaces {replace}" if old is not None else "")
+                       + (" by Claude" if ACTOR == "claude" else ""), before)
         if old is not None:
             _release_steps(project, [replace])
         if step_id is None:

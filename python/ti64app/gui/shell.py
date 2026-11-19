@@ -194,7 +194,10 @@ def header(active: str | None = None) -> Project | None:
                     st.text = SAVE.text
                     st.classes(replace="text-sm truncate " + ("text-amber-300" if SAVE.error else "text-white/90"))
             ui.timer(0.3, upd_status)
-            right_tools()
+            right_tools(p)
+    from .claude_panel import claude_drawer  # noqa: PLC0415
+
+    claude_drawer(p)                        # the Claude panel (phase 6.8): a right drawer, the page shifts left
     return p
 
 
@@ -236,8 +239,9 @@ async def hide_tooltips() -> None:
     await asyncio.sleep(0.15)
 
 
-def right_tools() -> None:
-    """Memory use (fix 3.1), Feedback (fix 3.2) and the Settings gear, right end of the top bar."""
+def right_tools(p: Project | None = None) -> None:
+    """Memory use (fix 3.1), Claude (phase 6.8, with a project open), Feedback (fix 3.2) and the Settings gear, right
+    end of the top bar."""
     ui.add_body_html(f"<script>{TOOLTIP_JS}</script>")
     mem_lab = ui.label("").classes("text-xs text-white/90 whitespace-nowrap px-2 py-1 rounded cursor-help") \
         .mark("mem_use")
@@ -269,6 +273,10 @@ def right_tools() -> None:
             ui.separator()
             ui.menu_item("Open the reports folder", on_click=_open_reports).mark("help_reports_folder")
             ui.menu_item("Open the log folder", on_click=lambda: _startfile(logs_dir())).mark("help_logs")
+    if p is not None:
+        from .claude_panel import claude_button  # noqa: PLC0415
+
+        claude_button(p)
     ui.button("Feedback", icon="feedback", on_click=feedback_dialog).props("flat dense no-caps color=white") \
         .mark("feedback_btn").tooltip("Report a bug, an idea or a question: GitHub issue, or a detailed report for "
                                       "Claude saved on this PC")
@@ -718,6 +726,42 @@ def _elastic_settings(s, save) -> None:
                                            "Rossin 2023, Wielewski 2017; Ti15Mo (default β) and LCB (Olejňák 2023)")
 
 
+CLAUDE_MODELS = {"": "Claude Code's default", "opus": "Opus (newest)", "sonnet": "Sonnet (newest)",
+                 "haiku": "Haiku (newest, fastest)", "fable": "Fable (newest, most capable)"}
+
+
+def _claude_settings(s, save) -> None:
+    """Settings > Claude panel (phase 6.8): the model Claude Code uses in the panel, where claude.exe is."""
+    with ui.column().classes("ti-card w-full p-3 gap-1").mark("settings_claude"):
+        ui.label("Claude panel").classes("font-semibold")
+        ui.label("The 'Claude' button in the top bar runs your own Claude Code next to the app, signed in with your "
+                 "Claude account; it shares your plan's usage limits with your other Claude Code sessions.") \
+            .classes("text-xs ti-muted")
+        opts = dict(CLAUDE_MODELS)
+        if s.claude.model and s.claude.model not in opts:
+            opts[s.claude.model] = s.claude.model
+        with ui.row().classes("w-full items-end gap-2 no-wrap"):
+            model = ui.select(opts, value=s.claude.model, label="model", new_value_mode="add-unique") \
+                .classes("w-64").props("dense").mark("claude_model") \
+                .tooltip("An alias picks the newest model of that family; you can also type a full model name. "
+                         "Takes effect when Claude starts again ('Restart' in the panel header).")
+            path = ui.input("claude.exe (empty = found on PATH)", value=s.claude.claude_path).classes("grow") \
+                .props("dense").mark("claude_path")
+
+        def upd(_=None):
+            s.claude.model = (model.value or "").strip()
+            s.claude.claude_path = (path.value or "").strip()
+            save("Claude panel: the change applies when Claude starts again ('Restart' in the panel header).")
+        model.on_value_change(upd)
+        path.on("blur", upd)
+
+        def guide_again():
+            s.claude.guide_done = False
+            save("The first-use guide shows the next time the Claude panel opens.")
+        ui.button("Show the first-use guide again", icon="help_outline", on_click=guide_again) \
+            .props("flat dense no-caps").mark("claude_guide_again")
+
+
 def _scale_bar_settings(s, save) -> None:
     """Settings > Scale bar (phase 6.7 fix 2, report 1925_idea): the default of every NEW scale bar on a map or image
     (style, bar length, corner, size, opacity), with a preview drawn by the same code as the map and the exports.
@@ -900,6 +944,7 @@ def _settings_body(s, status, p: Project | None) -> None:
         ui.label("parula is a MATLAB colour map; pymtex draws viridis instead.").classes("text-xs ti-muted")
 
     _scale_bar_settings(s, save)
+    _claude_settings(s, save)
 
     with ui.column().classes("ti-card w-full p-3 gap-1").mark("settings_paths"):
         ui.label("Paths (this machine)").classes("font-semibold")

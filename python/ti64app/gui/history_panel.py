@@ -203,8 +203,14 @@ def history_section(p: Project, run_step, current_map=None, current_tab=None, on
                         summ = step_summary(p, s)
                         if summ:
                             lab.tooltip(summ)
-                        ui.label(f"{s.id} · {s.backend or 'no backend'} · {_local(s.timestamp)}") \
-                            .classes("text-xs ti-muted truncate")
+                        with ui.row().classes("items-center gap-1 no-wrap min-w-0"):
+                            ui.label(f"{s.id} · {s.backend or 'no backend'} · {_local(s.timestamp)}") \
+                                .classes("text-xs ti-muted truncate")
+                            if s.actor == "claude":
+                                ui.label("by Claude").classes("text-xs px-1 rounded bg-orange-100 text-orange-900 "
+                                                              "whitespace-nowrap shrink-0") \
+                                    .mark(f"by_claude_{s.id}").tooltip("Run by Claude from the Claude panel; undo "
+                                                                       "takes it back like any other step")
                     with ui.context_menu().mark(f"hist_menu_{s.id}"):       # right-click (fix 3.13)
                         ui.menu_item("Show parameters", on_click=lambda s=s: select(s.id))
                         ui.separator()
@@ -598,9 +604,41 @@ def history_section(p: Project, run_step, current_map=None, current_tab=None, on
         if lab:
             ui.navigate.reload()
 
+    # steps run by Claude (the ti64 MCP server of the Claude panel is another process): show them as they arrive
+    seen = {"ids": {s.id for s in p.recipe().steps}, "mtime": _mtime(p.recipe_path)}
+
+    async def watch():
+        mt = _mtime(p.recipe_path)
+        if mt == seen["mtime"]:
+            return
+        seen["mtime"] = mt
+        try:
+            steps = p.recipe().steps
+        except Exception:  # noqa: BLE001  (being written)
+            return
+        new = [s for s in steps if s.id not in seen["ids"]]
+        seen["ids"] = {s.id for s in steps}
+        if any(s.actor == "claude" for s in new):
+            body.refresh()
+            ui.notify("Claude: " + ", ".join(f"{OP_LABEL.get(s.op, s.op)} {s.params.get('map_id', '')}".strip()
+                                             for s in new if s.actor == "claude") + " (History, 'by Claude')",
+                      type="info")
+            if on_changed:
+                r = on_changed()
+                if hasattr(r, "__await__"):
+                    await r
+    ui.timer(2.0, watch)
+
     with box:
         body()
     return body.refresh
+
+
+def _mtime(f: Path) -> float:
+    try:
+        return f.stat().st_mtime
+    except OSError:
+        return 0.0
 
 
 def _reveal(f: Path) -> None:

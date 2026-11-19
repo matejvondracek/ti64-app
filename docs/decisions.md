@@ -1082,3 +1082,54 @@
   - Everything inside a project is relative to its root. Links to files inside the project (crops in maps/) are
     rewritten, the recent-projects list and the window lock follow, and backend objects in memory are re-keyed.
   - Undo of a step keeps the current name (a rename is not an undoable action).
+
+## D38 (2026-11-20) Phase 6.8: Claude panel (your Claude Code in a terminal inside the app)
+
+- **Why a terminal and not the Agent SDK.**
+  - The request was a chat built on the Claude Agent SDK (`claude-agent-sdk`, current 0.2.185) running on the user's
+    Claude plan login.
+  - The Agent SDK docs (overview and quickstart) say: "Unless previously approved, Anthropic does not allow third party
+    developers to offer claude.ai login or rate limits for their products, including agents built on the Claude Agent
+    SDK." The supported sign-ins there are an API key or Bedrock / Claude Platform on AWS / Vertex / Foundry, all
+    billed per token. Running `claude -p` from the app is the same agent loop (the same note applies).
+  - Decision (with the user, 2026-11-20): the panel hosts an interactive terminal (xterm.js via NiceGUI `ui.xterm` +
+    pywinpty / ConPTY) in which the user's OWN installed Claude Code runs, signed in by the user, as in any other
+    terminal. The app never calls the Claude API, never reads or stores credentials, and works without Claude Code.
+  - The SDK is not used, so nothing is pinned for it. New dependency: `pywinpty==3.1.2` (gui extra, Windows).
+- **What Claude Code gets** (`claude_chat.launch`).
+  - No built-in tools (`--tools ""`) and only the app's ti64 MCP server (`--strict-mcp-config --mcp-config
+    chat/mcp.json`).
+  - Of its tools only TOOLS_ALLOWED: read results, load, cleanup, grains / KAM, reconstruction (+ figure, sweep),
+    grain size, texture, elastic, figures, exports, undo / redo. Every other ti64 tool is `--disallowedTools`
+    (linking / removing files, renaming, settings, replay, stitching, cropping, run_operation, ...).
+  - None of the user's settings files (`--setting-sources ""`), no CLAUDE.md or memory files
+    (`CLAUDE_CODE_DISABLE_CLAUDE_MDS`, `..._AUTO_MEMORY`), no git instructions, and no API key from the environment
+    (plan login only).
+  - Model from Settings > Claude panel (`--model`, alias or full name).
+- **Steps by Claude.**
+  - The ti64 server of the panel runs with `TI64_ACTOR=claude`: its steps carry `RecipeStep.actor = "claude"`, the
+    undo label ends "by Claude", and History shows a "by Claude" tag. They undo like any other step.
+  - It is a separate process (as for Claude Code in a terminal), so a map Claude loads is a second copy in RAM.
+    History polls recipe.json (2 s) and shows Claude's new steps with a notification.
+- **Asking first** (PreToolUse hook → `claude_chat.gate`).
+  - Undo / redo ask, and so do exports that would overwrite an existing file. A call to a tool outside TOOLS_ALLOWED
+    is denied.
+  - A run expected to take ≥ 60 s asks. The estimate is the longest earlier run of the same step on the same map, else
+    SECONDS_PER_MPT × the map size (from its file size), MATLAB × 1.5. The hook cannot measure a run, only predict it.
+  - Claude Code shows the question in the terminal with the reason; the user answers there.
+- **Context of each turn.** The UserPromptSubmit hook adds the project (with the folder name to pass as `project`),
+  the tab, map, sample, map tab / map type shown (from gui_state.json, which the GUI writes as the user moves) and a
+  short recipe summary.
+- **Sessions.**
+  - One Claude Code session per project. Its id is in `<project>/chat/session.json`; it is started with `--session-id`
+    and resumed with `--resume` when the panel opens again. "New chat" starts a new id.
+  - The transcript stays where Claude Code keeps it (`~/.claude/projects/<encoded chat folder>/`, this machine only;
+    moving it with CLAUDE_CONFIG_DIR would also move the login). A readable copy `chat/conversation_<id>.md` is
+    updated from it.
+  - Claude Code compacts long chats itself.
+- **Token use.** Summed from the transcript (each answer once: uncached input, cache read / write, output) and shown
+  in the panel header. Claude Code's own `/usage` and `/context` work in the terminal.
+- **First use.** A guide checks `claude --version` and `claude auth status --json` (no usage), offers "Test connection"
+  (one tiny Haiku request), and says that the panel shares the plan's usage limits with other Claude Code sessions.
+  Claude Code asks once per chat folder whether to trust it; the guide says to answer "Yes". Missing / signed-out
+  Claude Code: the panel says how to fix it.

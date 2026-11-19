@@ -46,6 +46,7 @@ class RecipeStep(BaseModel):
     versions: dict[str, str] = Field(default_factory=dict)
     metrics: dict[str, float] = Field(default_factory=dict)
     stale: bool = False
+    actor: str | None = None         # who ran it: None = the user (GUI / CLI), "claude" = the Claude panel (phase 6.8)
 
 
 def references(step: RecipeStep, known: set[str]) -> set[str]:
