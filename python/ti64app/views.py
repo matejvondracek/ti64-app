@@ -16,7 +16,9 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-VIEW_OPS = ("grainsize.figure",)
+# fix 6.8.1 item 3: every figure drawn FROM results is display (map figures, IPF keys, reconstruction figures,
+# grain-size histograms); recorded figure steps of older recipes move here when the project opens
+VIEW_OPS = ("grainsize.figure", "figure", "recon.figure")
 FILE = "views.json"
 SETTING_SKIP = ("map_id", "grainsize")          # per-map settings: what the user chose, not which step was drawn
 
@@ -48,7 +50,8 @@ def remember(root: Path, step, settings: bool = True) -> None:
     d["figures"][step.id] = {"op": step.op, "params": step.params, "backend": step.backend,
                              "versions": step.versions, "sample_id": step.sample_id,
                              "outputs": {k: v.model_dump(mode="json") for k, v in step.outputs.items()},
-                             "date": datetime.now().isoformat(timespec="seconds")}
+                             "date": datetime.now().astimezone().isoformat(timespec="seconds"),
+                             "actor": getattr(step, "actor", None)}       # "claude" = drawn by the Claude panel
     mid = step.params.get("map_id")
     if settings and mid:
         d["settings"].setdefault(mid, {})[step.op] = {k: v for k, v in step.params.items() if k not in SETTING_SKIP}
@@ -77,6 +80,46 @@ def step(root: Path, fid: str):
                       sample_id=e.get("sample_id"), outputs=e.get("outputs") or {})
 
 
+def figures(root: Path, map_id: str | None = None) -> list[dict]:
+    """Saved view figures (of one map), oldest first: [{id, op, params, backend, actor, date, outputs, ...}] whose
+    PNG is still on disk."""
+    root = Path(root)
+    out = []
+    for fid, e in load(root)["figures"].items():
+        if map_id is not None and (e.get("params") or {}).get("map_id") != map_id:
+            continue
+        f = (e.get("outputs") or {}).get("figure")
+        if not f or not (root / f["path"]).is_file():
+            continue
+        out.append({"id": fid, **e})
+    return sorted(out, key=lambda e: _aware(e.get("date", "")))
+
+
+def _aware(ts: str):
+    """A stored date (local without zone in old entries, UTC from recipe steps) as an aware datetime for sorting."""
+    try:
+        t = datetime.fromisoformat(ts)
+    except (TypeError, ValueError):
+        return datetime.min.replace(tzinfo=datetime.now().astimezone().tzinfo)
+    return t if t.tzinfo else t.astimezone()
+
+
+def forget(root: Path, fid: str) -> bool:
+    """Delete a saved view figure: its entry and its files under views/<id>/ (a figure migrated from an old recipe
+    keeps its files in outputs/). Returns False if there was no such figure."""
+    import shutil  # noqa: PLC0415
+
+    root = Path(root)
+    d = load(root)
+    if d["figures"].pop(fid, None) is None:
+        return False
+    save(root, d)
+    vd = root / "views" / fid
+    if vd.is_dir():
+        shutil.rmtree(vd, ignore_errors=True)
+    return True
+
+
 def migrate_recipe(root: Path) -> int:
     """Move view-figure steps of recipe.json (and of the undo snapshots) to views.json. Returns how many moved."""
     from .project import write_json  # noqa: PLC0415
@@ -84,8 +127,11 @@ def migrate_recipe(root: Path) -> int:
     root = Path(root)
     n = 0
     f = root / "recipe.json"
-    if f.is_file():
-        data = json.loads(f.read_text(encoding="utf-8"))
+    try:                                       # being replaced by another process right now: next open migrates
+        data = json.loads(f.read_text(encoding="utf-8")) if f.is_file() else None
+    except (OSError, ValueError):
+        data = None
+    if data is not None:
         steps = data.get("steps") or []
         moved = [s for s in steps if s.get("op") in VIEW_OPS]
         if moved:
@@ -94,7 +140,8 @@ def migrate_recipe(root: Path) -> int:
                 d["figures"].setdefault(s["id"], {"op": s["op"], "params": s.get("params") or {},
                                                   "backend": s.get("backend"), "versions": s.get("versions") or {},
                                                   "sample_id": s.get("sample_id"), "outputs": s.get("outputs") or {},
-                                                  "date": s.get("timestamp", ""), "migrated": True})
+                                                  "date": s.get("timestamp", ""), "migrated": True,
+                                                  "actor": s.get("actor")})
                 mid = (s.get("params") or {}).get("map_id")
                 if mid:
                     d["settings"].setdefault(mid, {})[s["op"]] = {

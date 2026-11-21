@@ -114,9 +114,23 @@ def render(ebsd, spec: RenderSpec, out_png: Path, keep: np.ndarray, perm: np.nda
         view_w = abs(spec.xlim[1] - spec.xlim[0]) if spec.xlim else (xs.max() - xs.min())
         out_px = spec.width_cm / 2.54 * spec.dpi * (xs.max() - xs.min()) / max(view_w, 1e-9)
         kw.update(backend="raster", maxPixels=int(min(64e6, 1.5 * out_px ** 2 * max(aspect, 0.05))))
-    if spec.rgb is not None:
-        rgb = np.where(np.isnan(spec.rgb), 1.0, np.clip(spec.rgb, 0, 1))
+    ni = spec.ni_mask if spec.ni_mask is not None and np.any(spec.ni_mask) else None
+    if spec.rgb is not None or ni is not None:
+        if spec.rgb is not None:
+            rgb = np.array(spec.rgb, float, copy=True)
+        else:                                 # values with a not-indexed colour: the same colours as the viewer
+            rgba, _ci = measurement_colors(spec)
+            rgb = np.where(rgba[:, 3:4] > 0, rgba[:, :3] / 255.0, np.nan)
+        if ni is not None and ni.size == rgb.shape[0]:
+            rgb[ni] = np.nan if spec.ni_transparent or spec.ni_rgb is None else np.asarray(spec.ni_rgb, float)
+        rgb = np.where(np.isnan(rgb), 1.0, np.clip(rgb, 0, 1))
         ebsd.plot(grid_from_file_order(ebsd, rgb, perm, keep, fill=1.0), **kw)
+        if spec.rgb is None and spec.colorbar_label:
+            import matplotlib as mpl  # noqa: PLC0415
+
+            lo, hi = value_clim(np.asarray(spec.values, float), spec.clim)
+            sm = mpl.cm.ScalarMappable(norm=mpl.colors.Normalize(lo, hi), cmap=_cmap(spec.cmap))
+            plt.gcf().colorbar(sm, ax=plt.gca())
     else:
         vals = grid_from_file_order(ebsd, spec.values.astype(float), perm, keep)
         ebsd.plot(vals, colormap=MATLAB_CMAPS.get(spec.cmap, spec.cmap), colorRange=spec.clim,

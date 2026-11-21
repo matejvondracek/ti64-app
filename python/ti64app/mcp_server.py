@@ -13,7 +13,8 @@ import json
 from pathlib import Path
 from typing import Any, Literal
 
-from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver import Image, MCPServer
+from mcp.types import TextContent
 from pydantic import BaseModel, create_model
 
 from . import __version__, service
@@ -28,6 +29,7 @@ from .project import Project, list_projects, projects_dir
 from .sample import (BuildDirection, FourPointBending, MapPosition, SampleSheet, map_id_from_file,
                      suggest_input_state)
 from .settings import FigureStyle, load_settings, save_preferences
+from .viewstate import LegendPatch
 
 Backend = Literal["pymtex", "matlab"]
 
@@ -37,10 +39,10 @@ server = MCPServer(
     instructions=(
         "EBSD/BSE analysis of EBM Ti-6Al-4V (alpha + retained beta) with two interchangeable backends "
         "(pymtex = MTEX for Python, default; matlab = MATLAB + MTEX 7.2). Work inside a project (create_project / "
-        "projects). Link a map with set_sample_sheet (map file + input state raw / OIM-cleaned are enough to load "
-        "it). The build direction, the specimen and any 4PB geometry must come from the user, never guessed; they are "
+        "projects). Link a map with link_map (map file + input state raw / OIM-cleaned are enough to load "
+        "it); change single sheet fields with set_map_sheet / set_sample_sheet. The build direction, the specimen and any 4PB geometry must come from the user, never guessed; they are "
         "only needed by the steps that use them (IPF along the build direction, prior-beta length / width along BD, "
-        "4PB), which say so when they are missing. Typical chain: set_sample_sheet -> load_map -> cleanup_map -> calc_grains -> reconstruct_beta -> "
+        "4PB), which say so when they are missing. Typical chain: link_map -> load_map -> cleanup_map -> calc_grains -> reconstruct_beta -> "
         "grain_size -> export_map. Every analysis action is a recipe step (resource ti64://projects/{project}/recipe), "
         "undoable and replayable; exports are not recipe steps but go to an export log (export_log, export_again). compare_backends runs one step on both backends and shows numbers + both figures. "
         "Map frame: x right, y down (EDAX setting 2); build-direction angle from +x toward +y. Units: um, deg, MPa; "
@@ -61,6 +63,13 @@ def _project(name: str, create: bool = False) -> Project:
 def _step_summary(step) -> dict[str, Any]:
     return {"step_id": step.id, "op": step.op, "backend": step.backend, "versions": step.versions,
             "metrics": step.metrics, "outputs": {k: v.path for k, v in step.outputs.items()}}
+
+
+def _view_summary(p: Project, step) -> dict[str, Any]:
+    """A drawn figure: display, not a recipe step (fix 6.8.1 item 3). Shown on the app's Results tab ('by Claude')."""
+    return {"recorded": False, "view_id": step.id, "op": step.op, "backend": step.backend,
+            "png": _path(p, step, "figure"),
+            "note": "figure (view), not a recipe step: shown on the Results tab of the EBSD tab; not in History"}
 
 
 def _json_out(p: Project, step, name: str) -> Any:
@@ -111,12 +120,13 @@ CleanupOverrides = _partial(CleanupParams, "CleanupOverrides",
                             "Cleanup fields to change from the input-state preset (deg, px, CI 0-1).")
 GrainSizeOptions = _options(GrainSizeParams, "GrainSizeOptions", {"map_id"},
                             "Grain-size parameters (um, deg, px); defaults as listed.")
+# legends / overlay styles are not export options: export_map takes them from the view (set_view changes them)
 ExportOptions = _options(ExportParams, "ExportOptions",
-                         {"map_id", "layer", "overlays", "mode", "scale", "width_mm", "dpi", "format", "roi", "roi_id"},
-                         "Further export options: annotations, roi_outlines, scale_bar, title, colorbar, legend, "
-                         "line_px, background, name, crop_hex_edges (default true in export_map: cut the half cell "
-                         "at the left / right border of hex maps), legends (scale bar style: app / mtex / "
-                         "mtex_axes, length_um, opacity).")
+                         {"map_id", "layer", "overlays", "mode", "scale", "width_mm", "dpi", "format", "roi", "roi_id",
+                          "legends", "overlay_style"},
+                         "Further export options: annotations, roi_outlines, scale_bar / title / colorbar / legend "
+                         "(only without a view layout), line_px, background, name, crop_hex_edges (cut the half cell "
+                         "at the left / right border of hex maps).")
 FigurePatch = _partial(FigureStyle, "FigurePatch", "Figure settings to change (None = keep).")
 StitchOptions = _options(StitchParams, "StitchOptions",
                          {"folder", "files", "detector", "se_layout", "info_strip", "blend", "exclude", "nudge",
@@ -128,14 +138,14 @@ StitchOptions = _options(StitchParams, "StitchOptions",
 
 # every service operation and the tool that runs it (tests check that this covers service.OPS)
 TOOL_FOR_OP = {
-    "sample.set": "set_sample_sheet", "ebsd.load": "load_map", "up2.header": "read_up2_header",
+    "sample.set": "link_map", "ebsd.load": "load_map", "up2.header": "read_up2_header",
     "bse.load": "load_bse", "ebsd.cleanup": "cleanup_map", "ebsd.clean": "clean_map_step", "grains.calc": "calc_grains",
     "map.compute": "compute_map", "figure": "make_figure", "compare.oim": "compare_with_oim",
     "recon.run": "reconstruct_beta", "recon.figure": "recon_figure", "recon.sweep": "recon_sweep",
     "grainsize.run": "grain_size", "grainsize.figure": "grain_size_figure",
     "grainsize.compare_oim": "compare_oim_grain_size", "annotations.set": "set_annotations",
     "ebsd.crop": "crop_map", "export.map": "export_map", "compare.backends": "compare_backends",
-    "sem.stitch": "stitch_images", "sem.export": "export_mosaic", "texture.run": "texture",
+    "sem.stitch": "stitch", "sem.export": "export_stitch", "texture.run": "texture",
     "texture.export_odf": "export_odf", "elastic.run": "elastic_properties",
 }
 
@@ -166,7 +176,8 @@ def set_figure_settings(figure: FigurePatch) -> dict[str, Any]:  # type: ignore[
 
 @server.tool()
 def set_backend(backend: Backend, project: str | None = None) -> dict[str, Any]:
-    """Set the default backend; with `project`, also switch that project (marks its results stale)."""
+    """Set the default backend; with `project`, also switch that project for new steps (existing steps keep their
+    backend and stay current)."""
     reason = get_backend(backend).unavailable_reason()
     if reason:
         return {"ok": False, "error": f"{backend} unavailable: {reason}"}
@@ -216,9 +227,21 @@ def project_summary(project: str) -> dict[str, Any]:
 
 @server.tool()
 def get_step(project: str, step_id: str) -> dict[str, Any]:
-    """One recipe step: params, inputs, outputs (absolute paths), versions, metrics; small JSON outputs inline."""
+    """One recipe step: params, inputs, outputs (absolute paths), versions, metrics; small JSON outputs inline. A
+    figure id (view_id, 'v...') returns the figure with a note that it is a view, not a step."""
+    from . import views  # noqa: PLC0415
+
     p = _project(project)
-    s = p.recipe().step(step_id)
+    try:
+        s = p.recipe().step(step_id)
+    except KeyError:
+        v = views.step(p.root, step_id)
+        if v is None:
+            raise ValueError(f"{step_id!r} is neither a recipe step nor a figure of project {project!r} (recipe_history "
+                             "lists the steps)") from None
+        return {"view_id": v.id, "recorded": False, "message": "this is a figure (view), not a recipe step",
+                "op": v.op, "params": v.params, "backend": v.backend,
+                "files": {k: str(p.root / r.path) for k, r in v.outputs.items()}}
     out = s.model_dump(mode="json")
     out["files"] = {k: str(p.root / r.path) for k, r in s.outputs.items()}
     out["json"] = {k: json.loads((p.root / r.path).read_text(encoding="utf-8")) for k, r in s.outputs.items()
@@ -257,7 +280,7 @@ def map_directions(project: str, map_id: str) -> dict[str, Any]:
 
 
 @server.tool()
-def set_sample_sheet(
+def link_map(
     project: str,
     map_file: str,
     input_state: Literal["raw", "oim_cleaned"],
@@ -281,8 +304,8 @@ def set_sample_sheet(
     axis_labels: list[str] | None = None,
     build_axis: Literal["x", "y", "z"] | None = None,
 ) -> dict[str, Any]:
-    """Enter the sample sheet of one map (creates the project if needed). Only map_file and input_state are needed
-    to load the map. The build direction (angle in deg from map +x toward +y, or a 3-vector in map coordinates) and
+    """Link a map file with its full map sheet (creates the project if needed; replaces the sheet). Only map_file and
+    input_state are needed to load the map; to change single fields of a linked map use set_map_sheet. The build direction (angle in deg from map +x toward +y, or a 3-vector in map coordinates) and
     the specimen must be given by the user, never guessed; leave them out until known (steps that need them say so). 4PB: give all
     four geometry values (mm) or none; load in N. Position: map origin in the sample frame (mm) and the sample
     axes along map +x / +y. A relative map_file is resolved against the server's working directory.
@@ -347,7 +370,7 @@ def set_indexing_label(project: str, map_id: str, indexing: Literal["hough", "sp
 @server.tool()
 def load_map(project: str, map_id: str, backend: Backend | None = None) -> dict[str, Any]:
     """Load a map's .ang (EDAX setting 2) with the project backend or `backend`. The map must be linked in the
-    project (set_sample_sheet with map_file + input_state); sample and build direction are not needed to load."""
+    project (link_map with map_file + input_state); sample and build direction are not needed to load."""
     p = _project(project)
     step = service.apply(p, "ebsd.load", {"map_id": map_id}, backend=backend)
     return {**_step_summary(step), "meta": _json_out(p, step, "meta"), "frame": _json_out(p, step, "frame")}
@@ -564,7 +587,7 @@ def make_figure(project: str, map_id: str,
         "map_id": map_id, "kind": kind, "overlays": overlays or [], "phases": phases, "direction": direction,
         "custom_vector": custom_vector, "key": key, "clim": clim, "source": source, "grains": grains,
         "values": values, "recon": recon}))
-    return {**_step_summary(step), "png": _path(p, step, "figure"), "meta": _json_out(p, step, "meta")}
+    return {**_view_summary(p, step), "meta": _json_out(p, step, "meta")}
 
 
 @server.tool()
@@ -613,7 +636,7 @@ def recon_figure(project: str, map_id: str,
     step = service.apply(p, "recon.figure", _clean({"map_id": map_id, "kind": kind, "recon": recon,
                                                   "direction": direction, "key": key, "clim": clim}),
                        backend=_backend_of(p, "recon.run", map_id, recon))
-    return {**_step_summary(step), "png": _path(p, step, "figure"), "meta": _json_out(p, step, "meta")}
+    return {**_view_summary(p, step), "meta": _json_out(p, step, "meta")}
 
 
 @server.tool()
@@ -662,7 +685,7 @@ def grain_size_figure(project: str, map_id: str,
                                                       "bin_width_um": bin_width_um, "min_um": min_um,
                                                       "max_um": max_um}),
                        backend=_backend_of(p, "grainsize.run", map_id, grainsize))
-    return {**_step_summary(step), "png": _path(p, step, "figure")}
+    return _view_summary(p, step)
 
 
 @server.tool()
@@ -801,28 +824,52 @@ def crop_map(project: str, map_id: str, new_map_id: str, roi: tuple[float, float
 
 
 @server.tool()
-def export_map(project: str, map_id: str, kind: str = "ipf",
+def export_map(project: str, map_id: str | None = None, tab: Literal["alpha", "beta"] | None = None,
+               use_view: bool = True, kind: str | None = None,
                overlays: list[Literal["hagb", "lagb", "interface", "burgers", "beta_gb", "crack"]] | None = None,
-               mode: Literal["native", "scale", "width"] = "native", scale: Literal[2, 4, 8] = 2,
-               width_mm: float = 120.0, dpi: int = 600, format: Literal["png", "tiff", "svg", "pdf"] = "png",
-               roi: tuple[float, float, float, float] | None = None, roi_id: str | None = None,
+               mode: Literal["native", "scale", "width"] | None = None, scale: Literal[2, 4, 8] | None = None,
+               width_mm: float | None = None, dpi: int | None = None,
+               format: Literal["png", "tiff", "svg", "pdf"] | None = None,
+               region: str | None = None, roi: tuple[float, float, float, float] | None = None,
                layer: LayerParams | None = None, options: ExportOptions | None = None,  # type: ignore[valid-type]
-               backend: Backend | None = None) -> dict[str, Any]:
-    """Export a map layer (kind: ipf, phase, ci, iq, kam, grod, gos, gnd, parent_ipf, recon_fit, variant, packet)
-    with overlays and the map's annotations. mode native = one pixel per measurement, scale = 2/4/8x nearest
-    neighbour (PNG / TIFF, pixel size in the file and the sidecar); width = figure width_mm wide at dpi drawn by
-    the backend (PNG / TIFF / SVG / PDF). roi x0, y0, x1, y1 in um. layer: source steps, direction, key, ipf_keys,
-    clim. Recon layers must use the backend that computed the reconstruction (pass backend). Returns the file,
-    the JSON sidecar and its content."""
+               file: str | None = None, backend: Backend | None = None) -> dict[str, Any]:
+    """Export a map. use_view (default): exactly what the EBSD tab's Export button gives for the map tab on screen:
+    the map kind, overlays, legends (scale bar position / size / style / length), not-indexed colour and the Export
+    dialog's last choices; any argument given replaces that one choice. use_view=False: kind (default ipf) and the
+    arguments only. mode native = 1 px per measurement, scale = 2/4/8x; width = width_mm at dpi drawn by the backend
+    (also svg / pdf). region 'map' | 'view' (zoom window) | ROI id; roi = x0, y0, x1, y1 um. file = also save there.
+    Logged in the export log; returns the file and its JSON sidecar."""
+    from . import viewstate  # noqa: PLC0415
+
     p = _project(project)
-    lay = {**_set(LayerParams, layer), "kind": kind}
-    params = {"map_id": map_id, "layer": lay, "overlays": overlays or [], "mode": mode, "scale": scale,
-              "width_mm": width_mm, "dpi": dpi, "format": format, "roi": roi, "roi_id": roi_id,
-              "crop_hex_edges": True,                 # as the GUI: straight left / right edges on hex maps
-              **_set(ExportOptions, options)}
-    step, e = service.export(p, "export.map", _clean(params), backend=backend)
+    if use_view:
+        res = ("width" if mode == "width" else (str(scale or 2) if mode == "scale" else mode))
+        params = viewstate.export_params(p, map_id, tab, format=format, res=res, width_mm=width_mm, dpi=dpi,
+                                         region=region)
+        if kind is not None:
+            params["layer"] = {**params["layer"], "kind": kind}
+            params["legends"] = viewstate.shown_legends(params["legends"], kind)
+        if layer is not None:
+            params["layer"] = {**params["layer"], **_set(LayerParams, layer)}
+        if overlays is not None:
+            params["overlays"] = list(overlays)
+        if roi is not None:
+            params.pop("roi_id", None)
+            params["roi"] = roi
+        params.update(_set(ExportOptions, options))
+    else:
+        if not map_id:
+            raise ValueError("map_id is needed with use_view=False")
+        lay = {**_set(LayerParams, layer), "kind": kind or "ipf"}
+        params = {"map_id": map_id, "layer": lay, "overlays": overlays or [], "mode": mode or "native",
+                  "scale": scale or 2, "width_mm": width_mm or 120.0, "dpi": dpi or 600, "format": format or "png",
+                  "roi": roi, "roi_id": region if region not in (None, "map", "view") else None,
+                  "crop_hex_edges": True,             # as the GUI: straight left / right edges on hex maps
+                  **_set(ExportOptions, options)}
+    step, e = service.export(p, "export.map", _clean(params), backend=backend, target=file)
     return {"export_id": e.id, "backend": step.backend, "seconds": step.metrics.get("seconds"),
-            "file": _path(p, step, "export"), "sidecar": _path(p, step, "sidecar"),
+            "file": e.file or _path(p, step, "export"), "sidecar": _path(p, step, "sidecar"),
+            "layout": "the on-screen view (Export button)" if use_view else "the arguments only",
             "meta": _json_out(p, step, "sidecar"),
             "note": "exports are not recipe steps; listed by export_log, repeatable with export_again"}
 
@@ -851,7 +898,7 @@ def scan_sem_images(folder: str | None = None, files: list[str] | None = None,
 
 
 @server.tool()
-def stitch_images(project: str, folder: str | None = None, files: list[str] | None = None,
+def stitch(project: str, sample: str | None = None, folder: str | None = None, files: list[str] | None = None,
                   detector: Literal["BSE", "SE", "both"] = "BSE", se_layout: Literal["own", "bse"] = "own",
                   info_strip: Literal["none", "keep", "generate"] = "none",
                   blend: Literal["seam", "feather", "none"] = "seam", exclude: list[str] | None = None,
@@ -867,8 +914,13 @@ def stitch_images(project: str, folder: str | None = None, files: list[str] | No
     use_stage=False ('Do not use stage positions', e.g. a faulty stage): placement only from image matching of all
     pairs (or manual_layout in options). exclude / nudge (dx, dy px)
     by file stem or image number. Returns per detector the TIFF, preview PNG, sidecar path, mosaic size, residuals,
-    weak pairs and tiles placed by the stage only."""
+    weak pairs and tiles placed by the stage only. sample = stitch the SEM images linked to that sample (Files tab)
+    instead of a folder / file list; same options as the Stitch tab."""
     p = _project(project)
+    if sample is not None and not files and not folder:
+        files = [m.file for m in p.files() if m.sample_id == sample and m.kind == "image"]
+        if not files:
+            raise ValueError(f"sample {sample!r} has no SEM images linked (Files tab); give folder or files")
     params = {"folder": folder, "files": files, "detector": detector, "se_layout": se_layout,
               "info_strip": info_strip, "blend": blend, "exclude": exclude or [], "nudge": nudge or {},
               "use_stage": use_stage, **_set(StitchOptions, options)}
@@ -890,21 +942,23 @@ def stitch_images(project: str, folder: str | None = None, files: list[str] | No
 
 
 @server.tool()
-def export_mosaic(project: str, stitch: str, detector: Literal["BSE", "SE"] = "BSE",
+def export_stitch(project: str, stitch: str, detector: Literal["BSE", "SE"] = "BSE",
                   format: Literal["png", "tiff", "svg", "pdf", "bigtiff"] = "png",
                   mode: Literal["native", "width", "scale"] = "native", scale: float = 1.0,
                   width_mm: float = 120.0, dpi: int = 600, scale_bar: bool = True, info_strip: bool = True,
-                  name: str = "") -> dict[str, Any]:
-    """Export a stitched mosaic (step id of stitch_images) as PNG / TIFF / SVG / PDF or a tiled BigTIFF with pyramid
+                  name: str = "", file: str | None = None) -> dict[str, Any]:
+    """Export a stitched mosaic (step id of stitch) as PNG / TIFF / SVG / PDF or a tiled BigTIFF with pyramid
     (any size): native pixels, a fraction of the original (mode 'scale', scale 0.5 / 0.25 / 0.125) or a width in mm
     at a DPI, with an optional scale bar (from the mosaic pixel size; left out when the info strip, which has its own,
     is included) and the mosaic's info strip. Sizes that do not fit in memory are refused with the alternatives. The
-    file stays in the project (path returned) with a JSON sidecar giving the pixel size of the exported image."""
+    file stays in the project (path returned) with a JSON sidecar giving the pixel size of the exported image; `file`
+    = also save it there (as the Stitch tab's Export). Logged in the export log."""
     p = _project(project)
     step, e = service.export(p, "sem.export", {"stitch": stitch, "detector": detector, "format": format,
                                                "mode": mode, "scale": scale, "width_mm": width_mm, "dpi": dpi,
-                                               "scale_bar": scale_bar, "info_strip": info_strip, "name": name})
-    return {"export_id": e.id, "seconds": step.metrics.get("seconds"), "file": _path(p, step, "export"),
+                                               "scale_bar": scale_bar, "info_strip": info_strip, "name": name},
+                             target=file)
+    return {"export_id": e.id, "seconds": step.metrics.get("seconds"), "file": e.file or _path(p, step, "export"),
             "sidecar": _json_out(p, step, "sidecar")}
 
 
@@ -967,6 +1021,226 @@ def viewer_layers(project: str, map_id: str) -> dict[str, Any]:
     return layers.available(_project(project), map_id)
 
 
+# ---- the map view, sheets, files, reports (fix 6.8.1 items 8-13) -----------------------------------------------
+def _png_image(data: bytes, max_px: int = 1568) -> Image:
+    """PNG bytes downscaled to at most max_px on the long side (keeps the panel's requests small)."""
+    import io  # noqa: PLC0415
+
+    from PIL import Image as PILImage  # noqa: PLC0415
+
+    im = PILImage.open(io.BytesIO(data))
+    if max(im.size) > max_px:
+        im.thumbnail((max_px, max_px))
+        buf = io.BytesIO()
+        im.save(buf, "PNG", optimize=True)
+        data = buf.getvalue()
+    return Image(data=data, format="png")
+
+
+@server.tool()
+def get_view(project: str, map_id: str | None = None, tab: Literal["alpha", "beta"] | None = None) -> dict[str, Any]:
+    """The EBSD map view as the user sees it (default: the shown map and map tab): map kind, overlays with style,
+    legends (scale bar: position, size, style, bar length, opacity; colour bar; IPF key), not-indexed colour, IPF
+    keys, colour limits, zoom window, map extent and the Export dialog's choices. Legend x / y / w are fractions of
+    the map extent, box_um the same in um."""
+    from . import viewstate  # noqa: PLC0415
+
+    return viewstate.get_view(_project(project), map_id, tab)
+
+
+@server.tool()
+def set_view(project: str, map_id: str | None = None, tab: Literal["alpha", "beta"] | None = None,
+             kind: str | None = None, overlays: list[str] | None = None,
+             legends: dict[Literal["scale_bar", "colorbar", "ipf_key"], LegendPatch] | None = None,
+             ni_color: str | None = None,
+             zoom_window_um: tuple[float, float, float, float] | None = None) -> dict[str, Any]:
+    """Change the EBSD map view (the open EBSD tab redraws): kind (viewer_layers lists them), overlays, legends
+    {scale_bar | colorbar | ipf_key: {visible, anchor tl/tc/tr/bl/bc/br, x, y, w (fractions of the map), style
+    app/mtex/mtex_axes, length_um (0 = automatic), opacity, margin}}, ni_color (black / white / grey / transparent /
+    #rrggbb / default), zoom_window_um (x0, x1, y0, y1). A scale bar box too small for its bar is widened (notes).
+    Display only, not a recipe step. Returns the new view."""
+    from . import viewstate  # noqa: PLC0415
+
+    return viewstate.set_view(_project(project), map_id, tab, kind, overlays, legends, ni_color, zoom_window_um)
+
+
+@server.tool()
+def view_screenshot(project: str, map_id: str | None = None, max_px: int = 1568) -> list[TextContent | Image]:
+    """PNG of the EBSD map view exactly as the user sees it (captured from the app window, legends included). When
+    the window does not show the map (other tab, browser mode), the view is drawn from its current layout as the
+    Export button would (the text says which)."""
+    from . import bridge, viewstate  # noqa: PLC0415
+
+    p = _project(project)
+    r = bridge.request(p.root, "map_screenshot", {"map_id": map_id}, timeout=15.0)
+    if r and r.get("png") and (map_id is None or r.get("map_id") == map_id):
+        data = Path(r["png"]).read_bytes()
+        Path(r["png"]).unlink(missing_ok=True)
+        return [TextContent(type="text", text=f"Screenshot of the app window's map view ({r.get('map_id')}), as the "
+                                              "user sees it."), _png_image(data, max_px)]
+    why = (r or {}).get("error") or "the app window did not answer"
+    import uuid  # noqa: PLC0415
+
+    params = viewstate.export_params(p, map_id, None, region="view", res="native", format="png")
+    vid = uuid.uuid4().hex[:8]
+    out_dir = p.root / "chat" / "view_render" / vid
+    step = service.run(p, "export.map", params, record=False, step_id=vid, out_dir=out_dir)
+    data = (p.root / step.outputs["export"].path).read_bytes()
+    import shutil  # noqa: PLC0415
+
+    shutil.rmtree(out_dir, ignore_errors=True)
+    return [TextContent(type="text", text=f"Not captured from the window ({why}): drawn from the current layout of "
+                                          f"{params['map_id']} (zoom window, legends, not-indexed colour) as the "
+                                          "Export button would draw it."), _png_image(data, max_px)]
+
+
+@server.tool()
+def export_result(project: str, result: str, format: Literal["png", "jpg", "tif", "svg", "pdf", "csv", "xlsx"] = "png",
+                  file: str | None = None, variant: Literal["pf", "ipf"] | None = None,
+                  table: str | None = None) -> dict[str, Any]:
+    """Export a result as the Results / Pole figures / Elastic tabs do: a figure (step or figure id: map figures,
+    reconstruction figures, histograms, pole figures (texture: variant pf / ipf), elastic E(direction)) as png / jpg /
+    tif / svg / pdf drawn again by its backend, or a table as csv / xlsx (grain-size tables: table = summary_table /
+    alpha_grains / colonies / prior_beta, xlsx = the workbook; elastic E table; texture / reconstruction / grains
+    summaries). file default: the Export folder of the GUI. Logged in the export log (export_again repeats it)."""
+    from . import panel_ops  # noqa: PLC0415
+    from .settings import pictures_dir  # noqa: PLC0415
+
+    p = _project(project)
+    s = service.find_step(p, result)
+    if file is None:
+        folder = Path((p.gui_state() or {}).get("export_folder") or pictures_dir())
+        mid = s.params.get("map_id") or "result"
+        file = str(folder / f"{mid}_{s.op.split('.')[0]}_{result}{('_' + (variant or table)) if (variant or table) else ''}"
+                            f".{format}")
+    if format in ("csv", "xlsx"):
+        e = panel_ops.export_table(p, result, format, file, table)
+    else:
+        e = service.export_result(p, result, format, file, variant)
+    return {"export_id": e.id, "file": e.file, "what": e.label(), "note": "logged in the export log"}
+
+
+@server.tool()
+def set_map_sheet(project: str, map_id: str, input_state: Literal["raw", "oim_cleaned"] | None = None,
+                  build_direction_angle_deg: float | None = None, build_direction_vector: list[float] | None = None,
+                  axes_mode: Literal["exact", "approximate"] | None = None, axis_labels: list[str] | None = None,
+                  build_axis: Literal["x", "y", "z"] | None = None,
+                  origin_X_mm: float | None = None, origin_Y_mm: float | None = None, origin_Z_mm: float | None = None,
+                  map_x_axis: Literal["+X", "-X", "+Y", "-Y", "+Z", "-Z"] | None = None,
+                  map_y_axis: Literal["+X", "-X", "+Y", "-Y", "+Z", "-Z"] | None = None,
+                  indexing: Literal["hough", "spherical", "none"] | None = None,
+                  role: Literal["tension", "middle", "compression"] | None = None,
+                  material: str | None = None, process: str | None = None, heat_treatment: str | None = None,
+                  notes: str | None = None,
+                  phase_map: dict[str, Literal["alpha", "beta", "other"]] | None = None) -> dict[str, Any]:
+    """Change single fields of a linked map's sheet (Files tab, Map sheet); only the fields given change, ONLY with
+    values the user stated (never guessed). Build direction: angle (deg from map +x toward +y) or 3-vector. Axes:
+    axis_labels = names of map x, y, z (e.g. ['L', 'S', 'T']), build_axis = which is the BD. Position: map origin in
+    the sample frame (mm), sample axes along map +x / +y. Changing what results depend on marks them stale. Undoable."""
+    from . import panel_ops  # noqa: PLC0415
+
+    ch: dict[str, Any] = _clean({"input_state": input_state, "indexing": indexing, "role": role, "material": material,
+                                 "process": process, "heat_treatment": heat_treatment, "notes": notes,
+                                 "phase_map": phase_map})
+    if build_direction_angle_deg is not None or build_direction_vector:
+        ch["build_direction"] = _clean({"angle_deg": build_direction_angle_deg,
+                                        "vector": tuple(build_direction_vector) if build_direction_vector else None})
+    pos = _clean({"origin_X_mm": origin_X_mm, "origin_Y_mm": origin_Y_mm, "origin_Z_mm": origin_Z_mm,
+                  "map_x_axis": map_x_axis, "map_y_axis": map_y_axis})
+    if pos:
+        ch["position"] = pos
+    ax = _clean({"mode": axes_mode, "build_axis": build_axis})
+    if axis_labels is not None:
+        if len(axis_labels) != 3:
+            raise ValueError("axis_labels: three names (map x, y, z)")
+        ax.update(x_label=axis_labels[0], y_label=axis_labels[1], z_label=axis_labels[2])
+    if ax:
+        ch["axes"] = ax
+    return panel_ops.edit_map_sheet(_project(project), map_id, ch)
+
+
+@server.tool()
+def set_sample_sheet(project: str, sample_id: str, material: str | None = None, process: str | None = None,
+                     heat_treatment: str | None = None, notes: str | None = None,
+                     build_direction_specimen: Literal["+X", "-X", "+Y", "-Y", "+Z", "-Z"] | None = None,
+                     tension_side: Literal["+Y", "-Y"] | None = None, outer_span_mm: float | None = None,
+                     inner_span_mm: float | None = None, width_mm: float | None = None,
+                     thickness_mm: float | None = None, load_N: float | None = None,
+                     new_id: str | None = None) -> dict[str, Any]:
+    """Change single fields of a sample (specimen) sheet, created if needed; ONLY values the user stated. Specimen
+    frame: X beam axis, Y thickness, Z width. 4PB geometry in mm, load in N (maps inherit it). new_id renames the
+    sample. Changing what results depend on marks them stale. Undoable."""
+    from . import panel_ops  # noqa: PLC0415
+
+    ch = _clean({"material": material, "process": process, "heat_treatment": heat_treatment, "notes": notes,
+                 "build_direction_specimen": build_direction_specimen, "tension_side": tension_side,
+                 "new_id": new_id})
+    bend = _clean({"outer_span_mm": outer_span_mm, "inner_span_mm": inner_span_mm, "width_mm": width_mm,
+                   "thickness_mm": thickness_mm, "load_N": load_N})
+    if bend:
+        ch["bending"] = bend
+    return panel_ops.edit_sample_sheet(_project(project), sample_id, ch)
+
+
+@server.tool()
+def open_file(project: str, name: str, max_px: int = 1568, max_chars: int = 20000,
+              sheet: str | None = None) -> list[TextContent | Image]:
+    """Read a file of the project: a linked file (map / file id, file name) or a file inside the project folder
+    (step outputs, exports, figures: paths from get_step / export_log). Images come back as images (downscaled to
+    max_px); CSV / XLSX (sheet) / TXT / JSON as text, truncated to max_chars with a note. Other files are refused."""
+    from . import panel_ops  # noqa: PLC0415
+
+    r = panel_ops.open_file(_project(project), name, max_px, max_chars, sheet)
+    if r["kind"] == "image":
+        return [TextContent(type="text", text=r["note"]), Image(data=r["png"], format="png")]
+    return [TextContent(type="text", text=f"{r['note']}\n\n{r['text']}")]
+
+
+@server.tool()
+def auto_assign_files(project: str, apply: bool = False, only_unassigned: bool = True,
+                      assignments: dict[str, str | None] | None = None) -> dict[str, Any]:
+    """The Files tab's Auto-assign: apply=False (first) returns the proposal (sample ID suggested from each file /
+    folder name) to show the user; apply=True assigns the proposal, or `assignments` {map_id: sample_id} as the user
+    corrected it. Missing samples are created. Undoable."""
+    from . import panel_ops  # noqa: PLC0415
+
+    p = _project(project)
+    prop = panel_ops.auto_assign_proposal(p, only_unassigned)
+    if not apply:
+        return {"proposal": prop, "next": "show this to the user; then auto_assign_files(apply=True) or with "
+                                          "assignments {map_id: sample_id}"}
+    a = assignments or {r["map_id"]: r["suggested_sample"] for r in prop if r["suggested_sample"]}
+    return panel_ops.assign_files(p, a)
+
+
+@server.tool()
+def assign_file(project: str, file: str, sample: str | None) -> dict[str, Any]:
+    """Assign one linked file (map / file id) to a sample (created if needed); None = Unassigned. Undoable."""
+    from . import panel_ops  # noqa: PLC0415
+
+    return panel_ops.assign_files(_project(project), {file: sample})
+
+
+@server.tool()
+def save_report(project: str, category: Literal["bug", "idea", "question"], description: str,
+                screenshot: bool = False) -> dict[str, Any]:
+    """Write a report to the app's reports/ folder, the same as the user's 'Save report for Claude' (app state, last UI
+    actions, recipe, errors, log; screenshot = the app window), marked 'written by the Claude panel'. Ask the user
+    before calling it and show them the description."""
+    from . import bridge, report  # noqa: PLC0415
+
+    p = _project(project)
+    r = bridge.request(p.root, "save_report", {"category": category, "description": description,
+                                               "screenshot": screenshot}, timeout=30.0)
+    if r and r.get("report"):
+        return {"report": r["report"], "screenshot": r.get("screenshot", False)}
+    desc = (description.strip() + "\n\n(written by the Claude panel with the save_report tool, after asking the user; "
+            "the app window did not answer, so UI actions and the screenshot are missing)")
+    md, _js = report.save_report(desc, category, {"written by": "the Claude panel"}, p)
+    return {"report": str(md), "screenshot": False,
+            "note": f"the app window did not answer ({(r or {}).get('error', 'not open')}): no UI actions / screenshot"}
+
+
 # ---- resources ------------------------------------------------------------------------------------
 def _dump(obj: Any) -> str:
     return json.dumps(obj, indent=1, ensure_ascii=False, default=str)
@@ -1024,6 +1298,42 @@ def res_step(project: str, step_id: str) -> str:
                  description="Sample sheet of one map (build direction, input state, 4PB geometry, position).")
 def res_sample(project: str, map_id: str) -> str:
     return _dump(get_sample_sheet(project, map_id))
+
+
+def _compact(schema: Any, default_none: bool = False) -> Any:
+    """A smaller JSON schema for the tool list (fix 6.8.1 item 14: every request of the Claude panel re-sends it):
+    no 'title' keys, 'X | None = None' advertised as X (leaving it out is the same as None). Arguments are still
+    validated against the full pydantic models."""
+    if isinstance(schema, list):
+        return [_compact(x) for x in schema]
+    if not isinstance(schema, dict):
+        return schema
+    out = {k: v for k, v in schema.items() if k != "title"}
+    if default_none and "default" in out and out["default"] is None and isinstance(out.get("anyOf"), list):
+        alts = [a for a in out["anyOf"] if a != {"type": "null"}]
+        if len(alts) == 1 and len(alts) < len(out["anyOf"]):
+            out.pop("anyOf")
+            out.pop("default")
+            out = {**alts[0], **out}
+    if isinstance(out.get("properties"), dict):
+        req = set(out.get("required") or [])
+        out["properties"] = {k: _compact(v, k not in req) for k, v in out["properties"].items()}
+    for k in ("$defs", "definitions"):
+        if isinstance(out.get(k), dict):
+            out[k] = {n: _compact(v) for n, v in out[k].items()}
+    for k in ("items", "anyOf", "allOf", "oneOf", "additionalProperties", "prefixItems"):
+        if k in out:
+            out[k] = _compact(out[k])
+    return out
+
+
+def compact_tool_list() -> None:
+    for t in server._tool_manager._tools.values():
+        t.parameters = _compact(t.parameters)
+        t.description = " ".join((t.description or "").split())
+
+
+compact_tool_list()
 
 
 def _private_wire() -> tuple[Any, Any]:

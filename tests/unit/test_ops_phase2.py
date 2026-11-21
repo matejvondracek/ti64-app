@@ -5,7 +5,7 @@ import numpy as np
 import pytest
 from PIL import Image
 
-from ti64app import mcp_server, service
+from ti64app import mcp_server, service, views
 from ti64app.ops_ebsd import DataUnavailable
 from ti64app.io.ang import PriasUnavailable
 from tests.conftest import sample_params
@@ -56,7 +56,9 @@ def test_chain_records_sources(chain):
 
 
 def test_figures_written(chain):
-    figs = [s for s in chain.recipe().steps if s.op == "figure"]
+    # figures are views (fix 6.8.1 item 3): drawn into views/<id>/, not recipe steps
+    assert not [s for s in chain.recipe().steps if s.op == "figure"]
+    figs = [views.step(chain.root, f["id"]) for f in views.figures(chain.root, "JU02_c300") if f["op"] == "figure"]
     assert len(figs) == len(FIGS)
     for s in figs:
         im = Image.open(chain.root / s.outputs["figure"].path)
@@ -88,12 +90,12 @@ def test_replay_reproduces_everything(chain):
     rep = service.replay(chain)
     assert rep.ok, [c for c in rep.checks if c.status != "identical"]
     assert {c.status for c in rep.checks} == {"identical"}           # incl. PNG pixels
-    assert len([c for c in rep.checks if c.output == "figure"]) == len(FIGS)
+    assert not [c for c in rep.checks if c.output == "figure"]        # figures are views, not replayed
 
 
 def test_mcp_phase2_tools(tmp_path, monkeypatch, crop300_ju02_mod):
     monkeypatch.setenv("TI64_PROJECTS_DIR", str(tmp_path))
-    mcp_server.set_sample_sheet(project="m", map_file=str(crop300_ju02_mod), specimen_id="EBMX-1",
+    mcp_server.link_map(project="m", map_file=str(crop300_ju02_mod), specimen_id="EBMX-1",
                                 input_state="raw", build_direction_angle_deg=270, map_id="J")
     mcp_server.load_map(project="m", map_id="J")
     c = mcp_server.cleanup_map(project="m", map_id="J", overrides={"spike_removal": True})

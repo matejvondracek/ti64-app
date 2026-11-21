@@ -463,6 +463,8 @@ class MatlabBackend:
                     f["rgb"] = np.asarray(spec.rgb, float)          # (n,3); MATLAB reads (3,n) -> transposes
                 else:
                     f["values"] = np.asarray(spec.values, float)
+                if spec.ni_mask is not None and np.any(spec.ni_mask):     # not-indexed colour (fix 6.8.1 item 5)
+                    f["ni"] = np.asarray(spec.ni_mask, np.uint8).ravel()
                 if spec.seg is not None and len(spec.seg["x1"]):
                     f["seg"] = np.stack([spec.seg[k] for k in ("x1", "y1", "x2", "y2")], 1).astype(float)
                     f["seg_rgb"] = np.asarray(spec.seg_rgb, float).reshape(-1, 3)
@@ -475,6 +477,8 @@ class MatlabBackend:
                  "legend_labels": [l for l, _ in spec.legend],
                  "legend_rgb": self._num([c for _, rgb in spec.legend for c in rgb]),
                  "exact": bool(spec.exact),
+                 "ni_rgb": self._num(list(spec.ni_rgb) if spec.ni_rgb is not None and not spec.ni_transparent
+                                     else [float("nan")] * 3),
                  "xlim": self._num(spec.xlim if spec.xlim else [float("nan")] * 2),
                  "ylim": self._num(spec.ylim if spec.ylim else [float("nan")] * 2),
                  "text_str": [t["text"] for t in texts] or [""],

@@ -5,7 +5,8 @@ function render(id, h5in, outPng, o)
 %   scale bar, exported with exportgraphics. Map convention: east = +x, y down (setting 2).
 %   h5in: /rgb (n x 3, file order, NaN = white) or /values (n, file order); optional /seg (m x 4:
 %   x1 y1 x2 y2), /seg_rgb (m x 3) and optional /seg_w (m, line widths). o: struct cmap, clim, colorbar_label, seg_width, title,
-%   width_cm, dpi, scale_bar, legend_labels (cell), legend_rgb (k x 3).
+%   width_cm, dpi, scale_bar, legend_labels (cell), legend_rgb (k x 3). Optional /ni (n, uint8 mask of the
+%   not-indexed measurements) drawn in o.ni_rgb (1 x 3, 0..1; NaN = transparent = background).
 %   Phase 5 (export): o.exact (figure exactly width_cm wide, printed at dpi; the map fills it when there is
 %   no title / colour bar / legend), o.xlim / o.ylim (ROI, um; NaN = whole map), annotation primitives in
 %   h5in: /pl_xy (polylines separated by NaN), /pl_style (k x 4: r g b width_pt), /pg_xy, /pg_rgb
@@ -34,6 +35,16 @@ else
   c = nan(numel(v), 3);
   ok = ~isnan(v);
   c(ok, :) = cm(k(ok), :);
+end
+if ismember('ni', names)                              % not-indexed colour (fix 6.8.1): /ni mask, o.ni_rgb (NaN = none)
+  m = h5read(h5in, '/ni'); m = m(:) ~= 0;
+  if numel(m) == size(c, 1)
+    if isfield(o, 'ni_rgb') && all(isfinite(double(o.ni_rgb)))
+      c(m, :) = repmat(double(o.ni_rgb(:)'), nnz(m), 1);
+    else
+      c(m, :) = NaN;                                  % transparent: the figure background
+    end
+  end
 end
 n = size(c, 1);
 ok = all(isfinite(c), 2);

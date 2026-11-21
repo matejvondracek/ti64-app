@@ -520,21 +520,23 @@ class Project:
 
     # -- backend ---------------------------------------------------------------------------------
     def set_backend(self, backend: str) -> int:
-        """Switch the project's backend; marks backend-dependent results stale. Returns how many."""
+        """Switch the project's backend for NEW steps. Existing steps are never made stale or hidden (fix 6.8.1
+        item 1, report 2210): each keeps its backend label and stays current; Replay uses the recorded backend.
+        Returns 0 (number of steps made stale, kept for the callers)."""
         info = self.info()
         if info.backend == backend:
             return 0
         info.backend = backend
         self.save_info(info)
-        r = self.recipe()
-        n = r.mark_stale(lambda s: s.backend is not None and s.backend != backend)
-        self.save_recipe(r)
-        return n
+        return 0
 
     def summary(self) -> dict:
         info = self.info()
+        from .recovery import recipe_counts  # noqa: PLC0415
+
         r = self.recipe()
         return {"name": info.name, "root": str(self.root), "backend": info.backend,
+                "counts": recipe_counts(r.steps),        # the same counting as History and the Claude panel
                 "maps": [s.map_id for s in self.samples()],
                 "samples": {s.id: [m.id for m in self.files() if m.sample_id == s.id] for s in self.sample_infos()},
                 "steps": [{"id": s.id, "op": s.op, "sample": s.sample_id, "backend": s.backend, "stale": s.stale}

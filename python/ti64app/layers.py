@@ -21,7 +21,7 @@ from pydantic import BaseModel
 
 from . import progress
 from .backends import get_backend
-from .backends.base import RenderSpec
+from .backends.base import RenderSpec, apply_not_indexed
 from .hashing import json_hash
 from .project import Project
 from .raster import CellLayout, SegmentIndex, cell_layout
@@ -57,9 +57,41 @@ class LayerParams(BaseModel):
     ipf_keys: dict[str, IpfKeySetting] | None = None   # per phase (viewer); key / direction above override all
     clim: tuple[float, float] | None = None
     highlight_ni: bool = False                # not-indexed points drawn magenta (cleanup panel toggle, fix 5)
+    ni_color: str | None = None               # not-indexed colour of this map (None = Settings default, fix 6.8.1)
 
 
 NI_RGBA = (255, 0, 255, 255)
+NI_CHOICES = {"black": (0.0, 0.0, 0.0), "white": (1.0, 1.0, 1.0), "grey": (0.6, 0.6, 0.6), "transparent": None}
+
+
+def ni_color_rgb(choice: str | None) -> tuple[str, tuple[float, float, float] | None]:
+    """('black' | 'white' | 'grey' | 'transparent' | '#rrggbb', rgb 0..1 or None = transparent) of a not-indexed
+    colour choice; None / unknown -> the Settings default."""
+    c = (choice or "").strip().lower()
+    if not c:
+        c = (load_settings().figure.not_indexed_color or "white").strip().lower()
+    if c in NI_CHOICES:
+        return c, NI_CHOICES[c]
+    if c.startswith("#") and len(c) == 7:
+        try:
+            return c, tuple(int(c[i:i + 2], 16) / 255.0 for i in (1, 3, 5))
+        except ValueError:
+            pass
+    return "white", NI_CHOICES["white"]
+
+
+def set_not_indexed(project: Project, src: str, spec, choice: str | None) -> None:
+    """Fill spec.ni_mask / ni_rgb / ni_transparent from the not-indexed measurements (phase 0) of step `src`."""
+    try:
+        s = project.recipe().step(src)
+        with np.load(project.root / s.outputs["ebsd"].path, allow_pickle=False) as z:
+            ni = np.asarray(z["phase"]).ravel() == 0
+    except (KeyError, OSError, ValueError):
+        return
+    name, rgb = ni_color_rgb(choice)
+    spec.ni_mask = ni
+    spec.ni_rgb = rgb
+    spec.ni_transparent = rgb is None
 
 
 def _highlight(project: Project, src: str, colors: np.ndarray) -> np.ndarray:
@@ -153,10 +185,12 @@ def layer_spec(ctx, map_id: str, lp: LayerParams):
     from .ops_ebsd import FigureParams, figure_spec  # noqa: PLC0415
 
     if lp.kind in RECON_KINDS:
-        return _recon_spec(ctx, map_id, lp)
+        spec, handle, meta, src = _recon_spec(ctx, map_id, lp)
+        set_not_indexed(ctx.project, src, spec, lp.ni_color)
+        return spec, handle, meta, src
     fp = FigureParams(map_id=map_id, kind=lp.kind, source=lp.source, grains=lp.grains, values=lp.values,
                       phases=lp.phases, key=lp.key, direction=lp.direction, custom_vector=lp.custom_vector,
-                      ipf_keys=lp.ipf_keys, clim=lp.clim, overlays=[])
+                      ipf_keys=lp.ipf_keys, clim=lp.clim, overlays=[], ni_color=lp.ni_color)
     spec, handle, meta = figure_spec(ctx, fp)
     return spec, handle, meta, meta["source"]
 
@@ -298,6 +332,7 @@ def get_layer(project: Project, map_id: str, lp: LayerParams, backend: str | Non
         spec, _h, meta, src = layer_spec(ctx, map_id, lp)
         progress.report("colouring map", 0.75)
         colors, cinfo = ctx.backend.measurement_colors(spec)
+        colors = apply_not_indexed(colors, spec)
         if lp.highlight_ni and lp.kind not in RECON_KINDS:
             colors = _highlight(project, src, colors)
             spec.legend = list(spec.legend) + [("not indexed", (1.0, 0.0, 1.0))]

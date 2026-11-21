@@ -15,13 +15,13 @@ def test_mcp_tools_registered():
     import asyncio
 
     names = {t.name for t in asyncio.run(mcp_server.server.list_tools())}
-    assert {"list_backends", "set_backend", "create_project", "set_sample_sheet", "get_sample_sheet",
+    assert {"list_backends", "set_backend", "create_project", "link_map", "set_map_sheet", "set_sample_sheet", "get_sample_sheet",
             "load_map", "read_up2_header", "load_bse", "replay_project", "cleanup_map", "calc_grains",
             "compute_map", "make_figure", "compare_with_oim"} <= names
 
 
 def test_mcp_sample_sheet_and_load(projects_dir, crop300_ju02):
-    out = mcp_server.set_sample_sheet(project="p", map_file=str(crop300_ju02), specimen_id="EBMX-1",
+    out = mcp_server.link_map(project="p", map_file=str(crop300_ju02), specimen_id="EBMX-1",
                                       input_state="oim_cleaned", build_direction_angle_deg=270,
                                       outer_span_mm=40, inner_span_mm=20, width_mm=5, thickness_mm=3,
                                       load_N=800, map_x_axis="+X", map_y_axis="-Y")
@@ -35,11 +35,11 @@ def test_mcp_sample_sheet_and_load(projects_dir, crop300_ju02):
 
 
 def test_mcp_build_direction_is_optional_until_needed(projects_dir, crop300_ju02):
-    out = mcp_server.set_sample_sheet(project="p", map_file=str(crop300_ju02), input_state="raw")
+    out = mcp_server.link_map(project="p", map_file=str(crop300_ju02), input_state="raw")
     assert out["build_direction_unit"] is None
     assert mcp_server.load_map(project="p", map_id=out["map_id"])["metrics"]["n_points"] == 90000
     with pytest.raises(ValueError, match="4PB"):
-        mcp_server.set_sample_sheet(project="p", map_file=str(crop300_ju02), specimen_id="x",
+        mcp_server.link_map(project="p", map_file=str(crop300_ju02), specimen_id="x",
                                     input_state="raw", build_direction_angle_deg=0, outer_span_mm=40)
 
 

@@ -7,7 +7,7 @@ import pytest
 from PIL import Image
 
 from tests.conftest import CROPS, sample_params
-from ti64app import mcp_server, service
+from ti64app import mcp_server, service, views
 from ti64app.backends.base import RECON_TRANSFORMED
 from ti64app.ops_recon import RECON_FIGURES
 
@@ -67,7 +67,8 @@ def test_recon_run_outputs(rchain):
 
 
 def test_recon_figures(rchain):
-    figs = [s for s in rchain.recipe().steps if s.op == "recon.figure"]
+    assert not [s for s in rchain.recipe().steps if s.op == "recon.figure"]     # views since fix 6.8.1
+    figs = [views.step(rchain.root, f["id"]) for f in views.figures(rchain.root) if f["op"] == "recon.figure"]
     assert [s.params["kind"] for s in figs] == list(RECON_FIGURES)
     for s in figs:
         im = Image.open(_out(rchain, s, "figure"))

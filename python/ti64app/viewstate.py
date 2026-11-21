@@ -1,0 +1,313 @@
+"""The map view as the user sees it, for the Claude panel / MCP (fix 6.8.1 items 8 and 9, report 0957).
+
+The EBSD tab keeps its view in gui_state.json (written as the user works): per map the map tab (alpha / prior beta),
+per map tab the map kind, overlays and legends (scale bar / colour bar / IPF key with position, size, style, bar
+length, opacity), the zoom window, the not-indexed colour; export choices of the Export dialog. This module reads that
+state (get_view), changes it (set_view: read-modify-write, then the open EBSD tab redraws, see gui/ebsd_tab.py
+watch_view) and builds the parameters of an export exactly as the Export button does (export_params).
+Positions: legend x / y / w are fractions of the map extent (frame 'map'); the result also gives them in um.
+"""
+from __future__ import annotations
+
+from typing import Any, Literal
+
+from pydantic import BaseModel, Field
+
+from .legends import AUTO_W, BAR_FILL, DEFAULT_OPACITY, LegendItem, bar_too_long, default_item, min_scale_bar_w
+from .project import Project
+
+IPF_KINDS = ("ipf", "parent_ipf")
+LEGEND_KINDS = ("scale_bar", "colorbar", "ipf_key")
+ANCHOR_NAMES = {"tl": "top left", "tc": "top centre", "tr": "top right", "bl": "bottom left", "bc": "bottom centre",
+                "br": "bottom right"}
+EXPORT_DEFAULTS = {"format": "png", "res": "native", "width_mm": 120.0, "dpi": 600, "region": "map",
+                   "crop_hex": True, "overlays": True, "annotations": True}
+
+
+def _gs(project: Project) -> dict:
+    return project.gui_state() or {}
+
+
+def _map_and_tab(project: Project, gs: dict, map_id: str | None, tab: str | None) -> tuple[str, str]:
+    mid = map_id or gs.get("selected_file")
+    if not mid:
+        maps = [m.id for m in project.files() if m.kind == "ang"]
+        if not maps:
+            raise ValueError("the project has no EBSD map")
+        mid = maps[0]
+    if project.file(mid) is None:
+        raise KeyError(f"no map {mid!r} in the project")
+    t = tab or (gs.get("mtab") or {}).get(mid) or "alpha"
+    return mid, ("beta" if t == "beta" else "alpha")
+
+
+def _get(d: dict, *keys, default=None):
+    for k in keys:
+        if not isinstance(d, dict) or k not in d:
+            return default
+        d = d[k]
+    return d
+
+
+def _extent(project: Project, map_id: str) -> tuple[float, float, float, float] | None:
+    try:
+        from . import layers as lay  # noqa: PLC0415
+        from .recipe import current_map_step  # noqa: PLC0415
+
+        cur = current_map_step(project.recipe().steps, map_id)
+        if cur is None:
+            return None
+        return tuple(float(v) for v in lay.layout_for(project, map_id, cur.id).extent)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def legends_of(gs: dict, map_id: str, tab: str) -> list[dict]:
+    items = _get(gs, "legends", map_id, tab)
+    if items is None:
+        items = [default_item("scale_bar").model_dump()]
+    return [dict(i) for i in items]
+
+
+def shown_legends(items: list[dict], kind: str) -> list[dict]:
+    """What is drawn on the map (as ebsd_tab.legend_items): IPF key only on IPF maps; an IPF key switched on is a
+    colour bar on a scalar map."""
+    ipf = kind in IPF_KINDS
+    items = list(items)
+    if not ipf and any(i["kind"] == "ipf_key" for i in items) and not any(i["kind"] == "colorbar" for i in items):
+        k = next(i for i in items if i["kind"] == "ipf_key")
+        items.append({**default_item("colorbar").model_dump(), "anchor": k.get("anchor"), "margin": k.get("margin"),
+                      "x": k["x"], "y": k["y"]})
+    return [i for i in items if not (i["kind"] == "ipf_key" and not ipf) and not (i["kind"] == "colorbar" and ipf)]
+
+
+def layer_params(project: Project, gs: dict, map_id: str, tab: str) -> dict:
+    """LayerParams of the view (as ebsd_tab.layer_params): kind, IPF keys of the 'Maps and IPF key' section,
+    colour limits, not-indexed colour, highlight."""
+    from .settings import load_settings  # noqa: PLC0415
+
+    kind = _get(gs, "layer", map_id, tab) or ("parent_ipf" if tab == "beta" else "ipf")
+    d: dict[str, Any] = {"kind": kind}
+    dr = _get(gs, "drafts", "ipf", default={}) or {}
+    if kind in IPF_KINDS:
+        s = load_settings().figure
+        keys = {}
+        for ph in ("Ti (alpha)", "Ti (beta)"):
+            short = ph[4:-1]
+            k = s.ipf.get(ph)
+            keys[ph] = {"key": dr.get(f"key_{short}", k.key if k else "ipfHKLKey"),
+                        "direction": dr.get(f"dir_{short}", k.direction if k else "Z"),
+                        "custom_vector": ([float(dr.get(f"cv_{c}", 0) or 0) for c in "xyz"]
+                                          if dr.get(f"dir_{short}") == "custom" else None)}
+        d["ipf_keys"] = keys
+    if dr.get("cmin") is not None and dr.get("cmax") is not None:
+        d["clim"] = (float(dr["cmin"]), float(dr["cmax"]))
+    if gs.get("highlight_ni"):
+        d["highlight_ni"] = True
+    ni = _get(gs, "ni_color", map_id)
+    if ni:
+        d["ni_color"] = ni
+    return d
+
+
+def get_view(project: Project, map_id: str | None = None, tab: str | None = None) -> dict:
+    """The map view of a map tab as the user sees it (the shown map / tab by default)."""
+    from . import layers as lay  # noqa: PLC0415
+    from .settings import load_settings  # noqa: PLC0415
+
+    gs = _gs(project)
+    mid, t = _map_and_tab(project, gs, map_id, tab)
+    lp = layer_params(project, gs, mid, t)
+    ext = _extent(project, mid)
+    W = (ext[1] - ext[0]) if ext else None
+    H = (ext[3] - ext[2]) if ext else None
+    legends = []
+    for it in shown_legends(legends_of(gs, mid, t), lp["kind"]):
+        e: dict[str, Any] = {"kind": it["kind"], "x": it.get("x"), "y": it.get("y"), "w": it.get("w"),
+                             "anchor": it.get("anchor"), "position": ANCHOR_NAMES.get(it.get("anchor") or "", "free"),
+                             "auto_size": bool(it.get("auto")), "margin": it.get("margin")}
+        if ext:
+            e["box_um"] = {"left": round(ext[0] + it.get("x", 0) * W, 2), "top": round(ext[2] + it.get("y", 0) * H, 2),
+                           "width": round(it.get("w", 0) * W, 2)}
+        if it["kind"] == "scale_bar":
+            style = it.get("style") or "app"
+            e.update(style=style, bar_length_um=it.get("length_um") or "automatic",
+                     box_opacity=it.get("opacity") if it.get("opacity") is not None else DEFAULT_OPACITY.get(style),
+                     min_w=round(min_scale_bar_w(style, it.get("length_um"), W), 4))
+        legends.append(e)
+    hidden = [k for k in LEGEND_KINDS if k not in {i["kind"] for i in legends}]
+    name, rgb = lay.ni_color_rgb(lp.get("ni_color"))
+    on = _get(gs, "overlays", mid, t)
+    overlays = list(on) if isinstance(on, list) else (["beta_gb"] if t == "beta" else [])
+    view = _get(gs, "view", mid)
+    return {"map_id": mid, "map_tab": "prior beta" if t == "beta" else "alpha (Map)", "tab": t,
+            "app_tab": {"/files": "Files", "/view": "View", "/ebsd": "EBSD", "/crack": "Crack",
+                        "/stitch": "Stitch"}.get(gs.get("tab") or "", gs.get("tab")),
+            "map_kind": lp["kind"], "map_kind_label": lay.LAYER_LABELS.get(lp["kind"], lp["kind"]),
+            "overlays": overlays, "overlay_style": {k: v for k, v in (gs.get("overlay_style") or {}).items()
+                                                    if k in overlays},
+            "legends": legends, "legends_hidden": hidden,
+            "not_indexed_color": {"choice": lp.get("ni_color") or "default", "colour": name,
+                                  "rgb": list(rgb) if rgb else None,
+                                  "settings_default": load_settings().figure.not_indexed_color},
+            "highlight_not_indexed": bool(gs.get("highlight_ni")),
+            "ipf_keys": lp.get("ipf_keys"), "clim": lp.get("clim"),
+            "map_extent_um": list(ext) if ext else None,
+            "zoom_window_um": view, "export_choices": {**EXPORT_DEFAULTS, **(_get(gs, "export", "map") or {})},
+            "notes": "legend x / y / w = fractions of the map extent (left, top, width); box_um = the same in um. "
+                     "Exports put the legends exactly there."}
+
+
+# ---- changing the view --------------------------------------------------------------------------------------------
+class LegendPatch(BaseModel):
+    """Changes of one legend (scale_bar, colorbar, ipf_key); None = keep."""
+    visible: bool | None = None
+    anchor: Literal["tl", "tc", "tr", "bl", "bc", "br"] | None = Field(
+        None, description="snap to a corner / edge centre: tl tc tr bl bc br")
+    x: float | None = Field(None, description="left edge, fraction of the map width (free position)")
+    y: float | None = Field(None, description="top edge, fraction of the map height (free position)")
+    w: float | None = Field(None, gt=0, le=1, description="box width, fraction of the map width")
+    style: Literal["app", "mtex", "mtex_axes"] | None = None
+    length_um: float | None = Field(None, ge=0, description="scale bar length um; 0 = automatic")
+    opacity: float | None = Field(None, ge=0, le=1)
+    margin: float | None = Field(None, ge=0, le=0.25)
+
+
+def _place(it: dict, anchor: str, ratio_hw: float) -> None:
+    """x / y of an anchored box (the viewer refines them when it draws the box)."""
+    m = it.get("margin") if it.get("margin") is not None else 0.02
+    w = float(it.get("w") or 0.2)
+    h = w * ratio_hw
+    it["x"] = {"l": m, "c": (1 - w) / 2, "r": 1 - w - m}[anchor[1]]
+    it["y"] = m if anchor[0] == "t" else max(0.0, 1 - h - m)
+
+
+def set_view(project: Project, map_id: str | None = None, tab: str | None = None, kind: str | None = None,
+             overlays: list[str] | None = None, legends: dict[str, LegendPatch | dict] | None = None,
+             ni_color: str | None = None, zoom_window_um: tuple[float, float, float, float] | None = None) -> dict:
+    """Change the view of a map tab (what get_view shows). Read-modify-write of gui_state.json; the EBSD tab, if open,
+    redraws. Returns {view: get_view(...), notes: [...]} (e.g. a scale bar box widened to fit its bar)."""
+    from . import layers as lay  # noqa: PLC0415
+
+    gs = _gs(project)
+    mid, t = _map_and_tab(project, gs, map_id, tab)
+    notes: list[str] = []
+    gs.setdefault("mtab", {})[mid] = t
+    gs["selected_file"] = mid
+    if kind is not None:
+        av = lay.available(project, mid)
+        ok = set(av["layers"]) | ({"kam", "grod", "gos", "gnd"} if t == "alpha" else set())
+        if kind not in ok:
+            raise ValueError(f"map kind {kind!r} is not available on this map tab; available: {sorted(ok)}")
+        gs.setdefault("layer", {}).setdefault(mid, {})
+        if not isinstance(gs["layer"][mid], dict):
+            gs["layer"][mid] = {}
+        gs["layer"][mid][t] = kind
+    if overlays is not None:
+        av = lay.available(project, mid, t)["overlays"]
+        bad = [o for o in overlays if o not in av]
+        if bad:
+            raise ValueError(f"overlays {bad} are not available here; available: {av}")
+        gs.setdefault("overlays", {}).setdefault(mid, {})
+        if not isinstance(gs["overlays"][mid], dict):
+            gs["overlays"][mid] = {}
+        gs["overlays"][mid][t] = list(overlays)
+    if ni_color is not None:
+        c = ni_color.strip().lower()
+        if c in ("", "default"):
+            gs.setdefault("ni_color", {}).pop(mid, None)
+        else:
+            if lay.ni_color_rgb(c)[0] != c:
+                raise ValueError("ni_color: black, white, grey, transparent, '#rrggbb' or 'default'")
+            gs.setdefault("ni_color", {})[mid] = c
+    if zoom_window_um is not None:
+        x0, x1, y0, y1 = (float(v) for v in zoom_window_um)
+        gs.setdefault("view", {})[mid] = {"x0": x0, "x1": x1, "y0": y0, "y1": y1}
+    if legends:
+        ext = _extent(project, mid)
+        W = (ext[1] - ext[0]) if ext else None
+        ratio = ((ext[1] - ext[0]) / max(ext[3] - ext[2], 1e-9)) if ext else 1.0
+        items = legends_of(gs, mid, t)
+        for k, patch in legends.items():
+            if k not in LEGEND_KINDS:
+                raise ValueError(f"legend {k!r}: use one of {LEGEND_KINDS}")
+            pd = (patch if isinstance(patch, LegendPatch) else LegendPatch.model_validate(patch)) \
+                .model_dump(exclude_none=True)
+            cur = next((i for i in items if i["kind"] == k), None)
+            if pd.pop("visible", True) is False:
+                items = [i for i in items if i["kind"] != k]
+                continue
+            if cur is None:
+                cur = default_item(k).model_dump()
+                items.append(cur)
+            if "length_um" in pd:
+                cur["length_um"] = pd.pop("length_um") or None
+            if "w" in pd:
+                cur["auto"] = False
+            if "x" in pd or "y" in pd:
+                cur["anchor"] = None
+            cur.update(pd)
+            if k == "scale_bar":
+                msg = bar_too_long(cur.get("style"), cur.get("length_um"), W)
+                if msg:
+                    raise ValueError(f"{mid}: {msg}")
+                lo = min_scale_bar_w(cur.get("style"), cur.get("length_um"), W)
+                if float(cur.get("w") or AUTO_W[k]) < lo - 1e-6:
+                    cur["w"], cur["auto"] = lo, False
+                    notes.append(f"scale bar box widened to {100 * lo:.1f} % of the map width: the smallest box that "
+                                 f"holds the {cur.get('length_um'):g} um bar (it fills at most "
+                                 f"{100 * BAR_FILL.get(cur.get('style') or 'app', 0.8):.0f} % of the box) and its "
+                                 "label")
+            if cur.get("anchor"):
+                hw = {"scale_bar": 0.3, "colorbar": 0.25, "ipf_key": 1.0}[k] * ratio
+                _place(cur, cur["anchor"], hw)
+            LegendItem.model_validate({**cur, "frame": "map"})
+        gs.setdefault("legends", {}).setdefault(mid, {})[t] = items
+    gs["view_rev"] = int(gs.get("view_rev") or 0) + 1        # the open EBSD tab reloads the view
+    project.save_gui_state(gs)
+    return {"view": get_view(project, mid, t), "notes": notes}
+
+
+# ---- export like the Export button ----------------------------------------------------------------------------------
+def export_params(project: Project, map_id: str | None = None, tab: str | None = None, **over) -> dict:
+    """export.map parameters exactly as the Export button of the EBSD tab builds them from the current view and the
+    Export dialog's last choices (format, resolution, region, crop hex edges, overlays, annotations). `over` changes
+    single choices: format, res ('native' | 2 | 4 | 8 | 'width'), width_mm, dpi, region ('map' | 'view' | ROI id),
+    crop_hex, overlays (bool), annotations (bool), name."""
+    gs = _gs(project)
+    mid, t = _map_and_tab(project, gs, map_id, tab)
+    c = {**EXPORT_DEFAULTS, **(_get(gs, "export", "map") or {}), **{k: v for k, v in over.items() if v is not None}}
+    lp = layer_params(project, gs, mid, t)
+    on = _get(gs, "overlays", mid, t)
+    overlays = list(on) if isinstance(on, list) else (["beta_gb"] if t == "beta" else [])
+    sty = {k: v for k, v in (gs.get("overlay_style") or {}).items() if k in overlays}
+    try:
+        from . import layers as lay  # noqa: PLC0415
+        from .recipe import current_map_step  # noqa: PLC0415
+
+        hexgrid = bool(lay.layout_for(project, mid, current_map_step(project.recipe().steps, mid).id).hex)
+    except Exception:  # noqa: BLE001
+        hexgrid = False
+    prm: dict[str, Any] = {
+        "map_id": mid, "layer": lp, "overlays": overlays if c["overlays"] else [], "annotations": bool(c["annotations"]),
+        "format": c["format"], "scale_bar": False, "colorbar": False, "legend": False, "title": False,
+        "legends": shown_legends(legends_of(gs, mid, t), lp["kind"]), "overlay_style": sty,
+        "crop_hex_edges": bool(c.get("crop_hex", False)) and hexgrid}
+    if c.get("name"):
+        prm["name"] = c["name"]
+    res = str(c["res"])
+    if res == "native":
+        prm["mode"] = "native"
+    elif res in ("width", "px"):
+        prm.update(mode="width", width_mm=float(c["width_mm"]), dpi=int(c["dpi"]))
+    else:
+        prm.update(mode="scale", scale=int(res))
+    view = _get(gs, "view", mid)
+    if c["region"] == "view" and view:
+        prm["roi"] = (view["x0"], view["y0"], view["x1"], view["y1"])
+    elif c["region"] not in ("map", "view"):
+        prm["roi_id"] = c["region"]
+    return prm
+
+
+__all__ = ["get_view", "set_view", "export_params", "LegendPatch"]

@@ -422,7 +422,7 @@ def test_mcp_and_cli(project, tmp_path, capsys, monkeypatch):
     sc = mcp_server.scan_sem_images(folder=str(tmp_path))
     assert sc["counts"] == {"BSE": 2, "SE": 2}
     monkeypatch.setattr(mcp_server, "_project", lambda name, create=False: project)
-    out = mcp_server.stitch_images("t", folder=str(tmp_path), detector="both", info_strip="generate",
+    out = mcp_server.stitch("t", folder=str(tmp_path), detector="both", info_strip="generate",
                                    options={"min_score": 0.2})
     assert out["BSE"]["mosaic_px"][0] >= TW and out["SE"]["strip"]["mode"] == "generate"
     assert cli.main(["stitch", str(tmp_path), "--scan"]) == 0

@@ -74,7 +74,7 @@ def _payload(res):
 def test_mcp_protocol_chain_and_resources(crop300_ju02):
     """sample sheet -> load -> cleanup (typed overrides) -> grains through the MCP protocol; resources read back."""
     async def chain(c):
-        r = _payload(await c.call_tool("set_sample_sheet", {
+        r = _payload(await c.call_tool("link_map", {
             "project": "mp", "map_file": str(crop300_ju02), "specimen_id": "EBMX-1", "input_state": "oim_cleaned",
             "build_direction_angle_deg": 270, "map_id": "JU02_c300"}))
         assert r["map_id"] == "JU02_c300"
@@ -158,10 +158,14 @@ def test_cli_run_handwritten_recipe(crop300_ju02, tmp_path, monkeypatch, capsys)
     assert "ebsd.cleanup" in out and "project:" in out
     p = Project.open(projects_dir() / "hw")
     steps = p.recipe().steps
-    assert [s.op for s in steps] == ["sample.set", "ebsd.load", "ebsd.cleanup", "figure"]
+    # the figure is a view (fix 6.8.1 item 3), drawn from the cleanup step but not recorded
+    from ti64app import views
+
+    assert [s.op for s in steps] == ["sample.set", "ebsd.load", "ebsd.cleanup"]
     assert steps[0].params["map_file"] == str(crop300_ju02.absolute())
-    assert steps[2].backend == "pymtex" and steps[3].params["source"] == steps[2].id
-    assert (p.root / steps[3].outputs["figure"].path).is_file()
+    figs = views.figures(p.root, "JU02_c300")
+    assert steps[2].backend == "pymtex" and [f["params"]["source"] for f in figs] == [steps[2].id]
+    assert (p.root / figs[0]["outputs"]["figure"]["path"]).is_file()
     assert service.replay(p).ok
 
 

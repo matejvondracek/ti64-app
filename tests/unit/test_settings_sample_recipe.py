@@ -101,9 +101,9 @@ def test_project_and_recipe_roundtrip(tmp_path):
     r2 = Recipe.load(p.recipe_path)
     assert [s.op for s in r2.steps] == ["ebsd.load", "up2.header"]
     assert json.loads(p.recipe_path.read_text())["steps"][0]["versions"]["mtex"] == "1.0.0"
-    # switching the backend marks only backend steps stale
-    assert p.set_backend("matlab") == 1
-    assert [s.stale for s in p.recipe().steps] == [True, False]
+    # switching the backend never makes existing steps stale (fix 6.8.1 item 1)
+    assert p.set_backend("matlab") == 0
+    assert [s.stale for s in p.recipe().steps] == [False, False] and p.info().backend == "matlab"
     assert p.set_backend("matlab") == 0
     with pytest.raises(FileExistsError):
         Project.create("demo", base=tmp_path)

@@ -121,8 +121,11 @@ def migrate_recipe(root: Path) -> int:
     root = Path(root)
     f = root / "recipe.json"
     n = 0
-    if f.is_file():
-        data = json.loads(f.read_text(encoding="utf-8"))
+    try:                                       # being replaced by another process right now: next open migrates
+        data = json.loads(f.read_text(encoding="utf-8")) if f.is_file() else None
+    except (OSError, ValueError):
+        data = None
+    if data is not None:
         rest, exp = split_recipe(data)
         if exp:
             have = {e.id for e in load(root)}

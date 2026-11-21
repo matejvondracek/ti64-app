@@ -33,11 +33,17 @@ SERVER = "ti64"
 # the ti64 tools the panel may use (phase 6.8 item 3: list files, load, cleanup, grains, reconstruction, grain size,
 # texture, elastic, export, read results, undo / redo); every other tool of the server is disallowed
 TOOLS_READ = ("list_backends", "get_settings", "project_summary", "get_step", "get_sample_sheet", "map_directions",
-              "viewer_layers", "recipe_history", "export_log", "get_annotations", "elastic_presets", "verify_outputs")
+              "viewer_layers", "recipe_history", "export_log", "get_annotations", "elastic_presets", "verify_outputs",
+              # fix 6.8.1 items 8 / 11: the view as the user sees it, files of the project, SEM image sets
+              "get_view", "view_screenshot", "open_file", "scan_sem_images")
 TOOLS_RUN = ("load_map", "cleanup_map", "clean_map_step", "add_default_cleanup", "calc_grains", "compute_map",
              "reconstruct_beta", "recon_figure", "recon_sweep", "grain_size", "grain_size_figure", "texture",
              "elastic_properties", "sample_youngs_modulus", "make_figure", "export_map", "export_odf",
-             "export_again")
+             "export_again",
+             # fix 6.8.1 items 8-13: view, exports like the GUI, sheets, files, stitching, reports
+             "set_view", "export_result", "set_map_sheet", "set_sample_sheet", "auto_assign_files", "assign_file",
+             "stitch", "export_stitch", "save_report")
+TOOLS_ASK = ("set_map_sheet", "set_sample_sheet", "save_report")       # always shown to the user before they run
 TOOLS_UNDO = ("undo", "redo")
 TOOLS_ALLOWED = TOOLS_READ + TOOLS_RUN + TOOLS_UNDO
 LONG_S = 60.0                     # ask before a run expected to take about this long or longer
@@ -61,8 +67,17 @@ alpha + retained beta). The user sees this terminal on the right of the app wind
 message; the app state also says which map, sample and tab the user is looking at - use that map unless told otherwise.
 - Every analysis you run becomes a recipe step tagged "by Claude" in the app's History; the user can undo it. Say \
 which steps you ran.
-- Never guess physical inputs the user must enter (build direction, input state raw / OIM-cleaned, 4-point-bending \
-geometry, map axes). If a step needs one, say where to enter it in the app (Files tab, map sheet).
+- Never guess physical inputs (build direction, input state raw / OIM-cleaned, 4-point-bending geometry, map axes and \
+labels, position, indexing method, material). set_map_sheet / set_sample_sheet only with values the user gave in this \
+chat, exactly as given; if one is missing, ask (or say where to enter it: Files tab, map / sample sheet). The app asks \
+the user to confirm every sheet change; it is undoable.
+- Figures (make_figure, recon_figure, grain_size_figure) are display, not recipe steps: they appear on the EBSD tab's \
+Results tab tagged "by Claude" and return a view_id.
+- Before exporting or describing a map, look at the view: get_view (map kind, legends with position / size / bar \
+length, not-indexed colour) or view_screenshot. export_map uses the on-screen layout by default (same as the Export \
+button); change the layout with set_view rather than export options.
+- open_file reads project files and outputs (images, CSV / XLSX / TXT). auto_assign_files: show the proposal first, \
+then apply. save_report: only after the user agreed; show them the description.
 - Units: um, deg, MPa. Long steps on full maps take 10 s - 3 min; say so before starting them.
 - Keep answers short and concrete; give numbers with units and the step id they come from."""
 
@@ -298,7 +313,11 @@ def token_use(entries: list[dict]) -> dict:
         if e.get("type") != "assistant" or not m or not isinstance(m.get("usage"), dict):
             continue
         seen[m.get("id") or e.get("uuid") or str(len(seen))] = m["usage"]
-    tot = {"input": 0, "cache_read": 0, "cache_write": 0, "output": 0, "answers": len(seen)}
+    tot = {"input": 0, "cache_read": 0, "cache_write": 0, "output": 0, "answers": len(seen), "context": 0}
+    if seen:                                    # the context of the newest request = what the next one re-sends
+        u = list(seen.values())[-1]
+        tot["context"] = sum(int(u.get(k) or 0) for k in ("input_tokens", "cache_read_input_tokens",
+                                                          "cache_creation_input_tokens"))
     for u in seen.values():
         tot["input"] += int(u.get("input_tokens") or 0)
         tot["cache_read"] += int(u.get("cache_read_input_tokens") or 0)
@@ -320,8 +339,22 @@ def _user_text(e: dict) -> str:
 
 def fmt_tokens(t: dict) -> str:
     k = lambda n: f"{n / 1000:.1f} k" if n >= 1000 else str(n)  # noqa: E731
-    return (f"this chat: {k(t['input'] + t['cache_read'] + t['cache_write'])} in "
-            f"({k(t['cache_read'])} from cache) · {k(t['output'])} out · {t['answers']} answers")
+    tin = t["input"] + t["cache_read"] + t["cache_write"]
+    avg = tin / t["answers"] if t.get("answers") else 0
+    return (f"context {k(t.get('context', 0))} · this chat: {k(tin)} in ({k(t['cache_read'])} from cache) · "
+            f"{k(t['output'])} out · {t['answers']} answers (avg {k(round(avg))} in)")
+
+
+# the tooltip of the token line (fix 6.8.1 item 14, report 2238_question)
+TOKENS_TIP = ("How to read these numbers: every request to Claude re-sends the whole context: Claude Code's "
+              "instructions, the list of the app's ti64 tools and the chat so far (your messages, Claude's answers, "
+              "tool results). 'context' = the size of that context in the newest request, i.e. what the next one "
+              "sends again. 'in' adds up the context of EVERY request of this chat, so it grows quickly: 20 answers "
+              "with about 45 k context each are about 900 k in. 'from cache' is the part re-used unchanged from the "
+              "previous request (prompt caching): it counts much less against your plan's usage limits than new "
+              "input. 'out' = what Claude wrote. 'avg' = 'in' per answer. A tool call is a separate answer, so one "
+              "reply of yours can be several answers. 'New chat' starts again from a small context. Claude Code's "
+              "/usage and /context (type them in the terminal) show its own view.")
 
 
 def readable(entries: list[dict], title: str) -> str:
@@ -398,10 +431,12 @@ def context_text(project_root: Path) -> str:
                 where += f", shown: {kinds[mt]}"
         where += "."
     L.append(where)
+    from .recovery import SHEET_OPS, counts_text, recipe_counts  # noqa: PLC0415
+
     steps = p.recipe().steps
-    live = [s for s in steps if not s.stale]
-    by_claude = sum(1 for s in steps if s.actor == "claude")
-    L.append(f"Recipe: {len(steps)} steps ({len(steps) - len(live)} stale, {by_claude} by Claude).")
+    live = [s for s in steps if not s.stale and s.op not in SHEET_OPS]
+    # the same counting as History and project_summary (fix 6.8.1 item 4): map-sheet entries are not steps
+    L.append(f"Recipe: {counts_text(recipe_counts(steps))}.")
     per_map: dict[str, Counter] = {}
     for s in live:
         per_map.setdefault(s.params.get("map_id") or "-", Counter())[s.op] += 1
@@ -466,8 +501,19 @@ def gate(project_root: Path | None, tool_name: str, args: dict) -> tuple[str, st
     if tool in TOOLS_UNDO:
         return "ask", (f"Claude wants to {tool} the last action of the project"
                        + (" (it is removed from the recipe; redo brings it back)." if tool == "undo" else "."))
+    if tool in TOOLS_ASK:
+        vals = {k: v for k, v in args.items() if k != "project" and v is not None}
+        what = {"save_report": "save a report for Claude (reports folder)",
+                "set_map_sheet": f"change the map sheet of {args.get('map_id')}",
+                "set_sample_sheet": f"change the sample sheet of {args.get('sample_id')}"}[tool]
+        return "ask", f"Claude wants to {what}: " + json.dumps(vals, ensure_ascii=False)[:600]
+    if tool == "auto_assign_files" and args.get("apply"):
+        return "ask", ("Claude wants to assign files to samples: "
+                       + (json.dumps(args.get("assignments"), ensure_ascii=False)[:600] if args.get("assignments")
+                          else "the proposal shown (suggested from the file / folder names)") + " (undoable).")
     target = args.get("file")
-    if tool in ("export_odf", "export_again") and target and Path(target).exists():
+    if tool in ("export_odf", "export_again", "export_map", "export_result", "export_stitch") and target \
+            and Path(target).exists():
         return "ask", f"This overwrites the existing file {target}."
     if tool == "export_again" and not target and project_root:
         try:

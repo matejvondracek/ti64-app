@@ -88,7 +88,8 @@ def test_delete_step_mark_dependents_stale(loaded):
     from ti64app import service
 
     g = service.run(loaded, "grains.calc", {"map_id": "JU02_c300"})
-    f = service.run(loaded, "figure", {"map_id": "JU02_c300", "kind": "ipf", "overlays": ["hagb"]})
+    # a map computed from the grains depends on them (figures are views since fix 6.8.1, not steps)
+    f = service.run(loaded, "map.compute", {"map_id": "JU02_c300", "kind": "kam"})
     plan = service.plan_delete(loaded, [g.id])
     assert f.id in plan["dependents"]
     res = service.delete_step(loaded, g.id, dependents="stale")

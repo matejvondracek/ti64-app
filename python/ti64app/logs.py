@@ -15,6 +15,27 @@ from pathlib import Path
 from .settings import logs_dir
 
 
+class ClientGoneFilter(logging.Filter):
+    """Windows asyncio (Proactor) logs "Exception in callback _ProactorBasePipeTransport._call_connection_lost" with
+    ConnectionResetError [WinError 10054] as an ERROR whenever a client (browser tab, pywebview, MCP client) closes
+    its connection. That is normal, not an error: such records are logged at DEBUG level (fix 6.8.1 item 7)."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        exc = record.exc_info[1] if record.exc_info else None
+        gone = isinstance(exc, (ConnectionResetError, ConnectionAbortedError)) or (
+            "_call_connection_lost" in str(record.msg) and "ConnectionResetError" in (record.exc_text or ""))
+        if not gone or record.levelno <= logging.DEBUG:
+            return True
+        record.levelno, record.levelname = logging.DEBUG, "DEBUG"
+        return logging.getLogger(record.name).isEnabledFor(logging.DEBUG)
+
+
+def install_asyncio_filter() -> None:
+    lg = logging.getLogger("asyncio")
+    if not any(isinstance(f, ClientGoneFilter) for f in lg.filters):
+        lg.addFilter(ClientGoneFilter())
+
+
 def setup_logging(name: str) -> Path:
     """Add a rotating file handler logs/ti64-<name>.log (3 x 2 MB) to the root logger once; returns its path."""
     d = logs_dir()
@@ -30,6 +51,7 @@ def setup_logging(name: str) -> Path:
     from .breadcrumbs import install  # noqa: PLC0415
 
     install()
+    install_asyncio_filter()
     return f
 
 

@@ -316,6 +316,11 @@ class RenderSpec:
     exact: bool = False                               # figure exactly width_cm wide; map fills it if no decorations
     xlim: tuple[float, float] | None = None           # ROI in map coordinates (um)
     ylim: tuple[float, float] | None = None
+    # fix 6.8.1 item 5: not-indexed measurements (file order mask) drawn in ni_rgb (0..1); ni_transparent = no colour
+    # (alpha 0 on screen / in pixel exports; the figure background in backend figures)
+    ni_mask: np.ndarray | None = None
+    ni_rgb: tuple[float, float, float] | None = None
+    ni_transparent: bool = False
     prims: list[dict] = field(default_factory=list)   # drawing primitives, see annotations.to_primitives:
     #   {"type": "line", "xy": (k,2) um, "rgb", "width": pt}   {"type": "poly", "xy": (k,2), "rgb"}
     #   {"type": "text", "xy": (x, y), "text", "rgb", "size": pt}
@@ -328,6 +333,21 @@ def rgb_to_rgba8(rgb: np.ndarray) -> np.ndarray:
     out = np.zeros((rgb.shape[0], 4), np.uint8)
     out[ok, :3] = np.round(255 * np.clip(rgb[ok], 0, 1)).astype(np.uint8)
     out[ok, 3] = 255
+    return out
+
+
+def apply_not_indexed(colors: np.ndarray, spec: "RenderSpec") -> np.ndarray:
+    """Per-measurement RGBA (n, 4 uint8) with the not-indexed colour of `spec` (both backends, viewer and pixel
+    exports; fix 6.8.1 item 5)."""
+    m = spec.ni_mask
+    if m is None or not np.any(m) or np.asarray(colors).shape[0] != m.size:
+        return colors
+    out = np.array(colors, copy=True)
+    if spec.ni_transparent:
+        out[m] = (0, 0, 0, 0)
+    elif spec.ni_rgb is not None:
+        out[m, :3] = np.round(255 * np.clip(np.asarray(spec.ni_rgb, float), 0, 1)).astype(np.uint8)
+        out[m, 3] = 255
     return out
 
 

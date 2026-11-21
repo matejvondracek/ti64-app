@@ -558,6 +558,10 @@ def export_again(project: Project, entry_id: str, target: str | Path | None = No
     if e.op == RESULT_EXPORT:
         if t is None:
             raise ValueError("this export has no file to write again; choose one")
+        if e.params.get("format") in ("csv", "xlsx"):              # a table (fix 6.8.1 item 9)
+            from .panel_ops import export_table  # noqa: PLC0415
+
+            return None, export_table(project, e.params["step"], e.params["format"], t, e.params.get("table"))
         return None, export_result(project, e.params["step"], e.params["format"], t, e.params.get("variant"))
     return export(project, e.op, e.params, backend or e.backend, t)
 
@@ -671,12 +675,13 @@ def _mark_running(project: Project, step: RecipeStep) -> None:
 
 
 def switch_backend(project: Project, backend: str) -> int:
-    """Change the project's backend (undoable); marks results of the other backend stale. Returns how many."""
+    """Change the project's backend for new steps (undoable). Existing steps keep their backend label and stay
+    current (fix 6.8.1 item 1). Returns 0 (steps made stale)."""
     if project.info().backend == backend:
         return 0
     before = history.snapshot(project)
     n = project.set_backend(backend)
-    history.commit(project, f"backend -> {backend} ({n} steps stale)", before)
+    history.commit(project, f"backend -> {backend}", before)
     return n
 
 
@@ -692,7 +697,8 @@ def plan_delete(project: Project, ids: list[str] | set[str], only_unused: bool =
     refs = {s.id: references(s, known) for s in steps}
     want = set(ids) & known
     kept: set[str] = set()
-    if only_unused:
+    if only_unused:                          # 'Delete stale steps' never deletes a current step (fix 6.8.1 item 1)
+        want &= {s.id for s in steps if s.stale}
         live_refs = set().union(*[refs[s.id] for s in steps if s.id not in want and not s.stale] or [set()])
         changed = True
         while changed:                       # a kept step keeps what it uses

@@ -1133,3 +1133,81 @@
   (one tiny Haiku request), and says that the panel shares the plan's usage limits with other Claude Code sessions.
   Claude Code asks once per chat folder whether to trust it; the guide says to answer "Yes". Missing / signed-out
   Claude Code: the panel says how to fix it.
+
+## D39 (2026-11-21) Phase 6.8 fix 1: lost results, Results panel, view tools for the Claude panel
+
+- **Backend switch never makes steps stale** (report 2210). Before, `Project.set_backend` marked every step of the
+  other backend stale; "Delete stale steps" for the whole project then removed the MATLAB load 40a4387a and the
+  reconstruction c0dd1444 of JU02 (their files stayed in outputs/). Now a switch only changes the backend of NEW
+  steps; existing steps keep their backend label and stay current; Replay still uses the recorded backend.
+  CLAUDE.md is changed accordingly.
+- **Delete stale steps** lists every step it deletes (map, operation, backend, time, id) before deleting, and
+  `plan_delete(only_unused=True)` drops every current step from the request, so it can never delete one.
+- **Deleted steps / Restore** (`recovery.py`, History > "Deleted steps"). Undo only goes back in order. Restore
+  instead finds the steps that left the recipe through an action still on the undo stack, and whose output files are
+  all still on disk. It puts them back at their place in time (with the deleted steps they use) as one undo entry. A
+  newer step of the same map stays the current one. A step that only an old backend switch made stale comes back
+  current. Re-applied steps ("..., replaces X") are not listed. c0dd1444 + 40a4387a of Article 1 were restored this way.
+- **One counting** (`recovery.recipe_counts`): History, the Claude panel's app state and `project_summary` count the
+  steps History lists. Map-sheet entries (sample.set, including replaced ones) are counted separately, never as steps
+  or stale steps (report 2223: "5 steps (1 stale)" was a replaced sheet).
+- **Results tab rebuilt from files** (`results.py`, report 2233). It no longer holds only the cards of steps run in
+  this session. On opening the tab, map or project, after an app restart, and when recipe.json or views.json change
+  (Claude panel, undo), it lists the current steps of the map that have something to show. These are the
+  reconstruction, sweep, grains and grain-size summaries, texture PF / IPF, elastic, and OIM comparisons, plus every
+  saved figure. "Delete from Results" of a summary hides it (gui_state results_hidden); deleting a figure deletes it.
+- **All figures are views** (report 2223). `figure` and `recon.figure` join `grainsize.figure` in `views.VIEW_OPS`:
+  drawing from results is display, not analysis. Older recipes' figure steps move to views.json when the project
+  opens, as in fix 6.7.1. A figure records its actor, and the Results card says "by Claude". The MCP figure tools
+  return `recorded: false` and a `view_id`. `get_step` on a view id says "this is a figure (view), not a recipe
+  step"; on an unknown id it gives a clear error.
+- **Not-indexed colour** (report 0947). The default is in Settings > Figure style (`not_indexed_color`: black /
+  white / grey / transparent / #rrggbb); each map can override it in "Maps and IPF key" (`LayerParams.ni_color`,
+  gui_state ni_color). The mask comes from phase 0 of the layer's source step, set by `layers.set_not_indexed` in the
+  one place that builds every RenderSpec. It is applied in the viewer and pixel exports
+  (`apply_not_indexed` on the backend's per-measurement colours), in pymtex figures (value maps coloured as the viewer
+  colours them, colour bar kept), and in MATLAB figures (`/ni` mask + `o.ni_rgb` in render.m). Transparent = alpha 0
+  on screen and in pixel exports, the figure background in backend figures.
+- **Scale bar minimum** (report 0949). A typed bar may fill at most BAR_FILL of the box (0.8 app / mtex, 0.7
+  mtex_axes). So the smallest box is length / fill / map width (`legends.min_scale_bar_w`). The size field, the
+  corner drag (map_viewer.js `minBoxPx`) and `set_view` stop there, and the app says so in the bottom pop-up.
+- **asyncio noise**: `logs.ClientGoneFilter` logs ConnectionResetError / ConnectionAbortedError records of the
+  asyncio logger (client closed its connection, Windows Proactor `_call_connection_lost`) at DEBUG.
+- **Panel tools** (reports 0957, 2224, 2227, 2229, 2236). New: `get_view` / `set_view` (`viewstate.py`: the view in
+  gui_state.json; `set_view` does a read-modify-write and bumps `view_rev`, which the EBSD tab watches and redraws),
+  `view_screenshot`, `export_result` (figures again by their backend; tables as CSV / XLSX via
+  `panel_ops.export_table`, export log), `set_map_sheet` / `set_sample_sheet` (single fields, one undo entry; the
+  hook always asks the user), `open_file` (only linked files and files inside the project folder; images downscaled,
+  tables / text truncated), `auto_assign_files` (proposal, then apply; asks), `assign_file`, `stitch` (renamed from
+  stitch_images; `sample` = the sample's SEM images), `export_stitch` (renamed from export_mosaic, `file`),
+  `save_report` (asks). The old per-map `set_sample_sheet` (link a map file with a full sheet) is now `link_map`.
+  `export_map` uses the on-screen layout by default (`viewstate.export_params` = what the Export button builds); legend
+  options left its schema (set_view changes the layout).
+- **Bridge to the window** (`bridge.py`). Some tools need the GUI process: a screenshot exactly as seen, or a report
+  with the GUI's UI actions and window screenshot. The MCP server writes `chat/bridge/<id>.req.json`; every project
+  page answers from a 0.4 s timer (`claude_panel.handle_bridge`) and touches `gui_alive`, so a tool sees at once that
+  no window is open. view_screenshot captures the map area of the desktop window (`feedback.region_screenshot`: page
+  rect × devicePixelRatio from the client origin). Without the window (browser mode, other tab) it draws the current
+  layout as the Export button would and says so.
+- **GuiState read-modify-write**: `set` / `pop` start from the file, so a page never writes back old values of keys
+  that another page or the MCP server changed.
+- **Token numbers** (report 2238_question). The header shows the current context size (input + cache of the newest
+  request) and the average per answer; a tooltip explains that every request re-sends the whole context. Tool list
+  size: advertised schemas are compacted (`mcp_server._compact`: no titles, `X | None = None` as X; arguments are
+  still validated by the full models) and descriptions lose their docstring indentation. The 32 tools the panel had
+  went from 43.7 k to 29.8 k characters; with the 13 new tools the panel's list is 46.4 k characters (about 13 k
+  tokens).
+- **Claude button icon** (report 2207). Anthropic's trademark guidelines (anthropic.com/legal/trademark-guidelines)
+  allow its marks "only in materials we approve beforehand". The button therefore uses a neutral Material icon
+  ("forum"), not the Claude symbol.
+- **Found in the screenshot review** (fixed in the same round):
+  - A typed scale-bar length longer than the map can hold (BAR_FILL × map width: 80 %, 70 % for MTEX with axes) is
+    refused, by the 'bar length [µm]' field (bottom message, the field goes back) and by set_view (error naming the
+    longest that fits). Before, a 100 µm bar on a 34 µm map widened the box to twice the map.
+  - Compare backends results are a Results card built from the step's files (`history_panel.compare_block`), so they
+    survive the rebuild and a restart; cards the rebuild cannot make (PNG outputs of 'Any operation') stay for the
+    session.
+  - Opening a project while another process replaces recipe.json (Windows: permission denied for a moment) skips the
+    one-time view / export-log migration instead of failing; the next open does it.
+  - Figures are views, so tests that counted figure steps now look in views.json; map sheets are not counted as steps
+    in the Claude panel's app state either.

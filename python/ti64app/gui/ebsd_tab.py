@@ -27,7 +27,7 @@ from ..settings import IpfKeySetting, load_settings, save_preferences
 from . import dialogs, tiles
 from .export_dialog import export_dialog
 from ..legends import default_item
-from .history_panel import compare_section, history_section, ops_section
+from .history_panel import compare_block, compare_section, history_section, ops_section
 from .shell import check_interrupted, error, header, sheet_missing
 from .state import GuiState, stable
 from .tips import tip
@@ -461,29 +461,103 @@ def ebsd_page() -> None:
         mtabs.value = t
         st["switching"] = False
 
-    def show_image(path: Path, title: str, focus: bool = True, step=None) -> None:
-        """A figure on the Results tab. Right-click: Delete (the figure step, undoable), Save (editable: MATLAB .fig,
-        .svg / .pdf vector), Export (png / jpg / tif / svg / pdf)."""
+    # ---- Results tab (fix 6.8.1 items 2 / 3): rebuilt from the current steps and the saved figures of the map ----
+    BLOCKS = {"recon": recon_summary, "sweep": sweep_table, "grainsize": grainsize_summary,
+              "grains": grains_summary, "compare": compare_block}
+
+    def _title_row(title: str, by_claude: bool, item_id: str) -> None:
+        with ui.row().classes("w-full items-center no-wrap gap-2"):
+            ui.label(title).classes("font-semibold grow min-w-0")
+            if by_claude:
+                ui.label("by Claude").classes("text-xs px-1 rounded bg-orange-100 text-orange-900 whitespace-nowrap") \
+                    .mark(f"result_by_claude_{item_id}").tooltip("Drawn / run by Claude from the Claude panel")
+            ui.label(item_id).classes("text-xs ti-muted")
+
+    def _card_image(it: dict) -> None:
         with results:
             with ui.column().classes("ti-card p-3 w-full gap-1").mark("result_card") as card:
-                ui.label(title).classes("font-semibold")
-                ui.image(str(path)).classes("w-full max-w-4xl").props("fit=contain")
-                result_menu(card, title, step)
+                _title_row(it["title"], it["by_claude"], it["id"])
+                ui.image(str(it["path"])).classes("w-full max-w-4xl").props("fit=contain")
+                result_menu(card, it["title"], it["step"], it)
+
+    def _card_block(it: dict) -> None:
+        with results:
+            with ui.column().classes("ti-card p-3 w-full gap-1").mark("result_card") as card:
+                _title_row(it["title"], it["by_claude"], it["id"])
+                try:
+                    BLOCKS[it["block"]](p, it["step"])
+                except Exception as e:  # noqa: BLE001  (an old / partial output: say so, keep the panel)
+                    ui.label(f"Cannot show this result: {e}").classes("text-sm text-amber-800")
+                result_menu(card, it["title"], it["step"], it)
+
+    def rebuild_results(scroll: bool = False) -> None:
+        """Results of the shown map from the project files: current steps + saved figures (also after a restart)."""
+        from .. import results as res_mod  # noqa: PLC0415
+
+        results.clear()
+        its = res_mod.items(p, st["map"], GS_FIG_LABELS) if st["map"] else []
+        st["results_sig"] = _results_sig()
+        st["shown"] = {it["id"] for it in its} | {str(it["path"]) for it in its if it.get("path")}
+        extra = [x for x in st.setdefault("extra", []) if x["map"] == st["map"]]
+        if not its and not extra:
+            with results:
+                ui.label("Figures and tables of Apply / Draw appear here.").classes("text-sm ti-muted") \
+                    .mark("results_empty")
+            return
+        for it in its:
+            (_card_image if it["kind"] == "image" else _card_block)(it)
+        for x in extra:                 # shown this session but not a saved result (e.g. the Operations panel)
+            _card_extra(x)
+        if scroll:
+            res_col.scroll_to(percent=1.0, duration=0.3)          # the newest figure / table is at the bottom
+
+    def _card_extra(x: dict) -> None:
+        def drop(card) -> None:
+            if x in st["extra"]:
+                st["extra"].remove(x)
+            card.delete()
+        with results:
+            with ui.column().classes("ti-card p-3 w-full gap-1").mark("result_card") as card:
+                ui.label(x["title"]).classes("font-semibold")
+                if x.get("path"):
+                    ui.image(str(x["path"])).classes("w-full max-w-4xl").props("fit=contain")
+                else:
+                    x["fn"]()
+                with ui.context_menu().mark("result_menu"):
+                    ui.menu_item("Delete from Results", on_click=lambda: drop(card)).mark("result_delete")
+
+    def _results_sig() -> tuple:
+        from .. import views as _v  # noqa: PLC0415
+
+        mt = lambda f: f.stat().st_mtime if f.is_file() else 0.0  # noqa: E731
+        return (st["map"], mt(p.recipe_path), mt(_v._path(p.root)))
+
+    def watch_results() -> None:
+        """Steps / figures added by the Claude panel (another process) or by undo: rebuild when the files change."""
+        if st["map"] and _results_sig() != st.get("results_sig"):
+            rebuild_results()
+
+    def show_image(path: Path, title: str, focus: bool = True, step=None) -> None:
+        """A new figure: the Results tab is rebuilt (it holds every current result and saved figure of the map); a
+        figure that is not a saved result (Operations panel) stays on it for this session."""
+        rebuild_results()
+        if str(path) not in st["shown"] and (step is None or step.id not in st["shown"]):
+            st["extra"].append({"map": st["map"], "path": path, "title": title})
+            rebuild_results()
+        res_col.scroll_to(percent=1.0, duration=0.3)
         if focus:
             set_tab("results")
-        res_col.scroll_to(percent=1.0, duration=0.3)          # the newest figure / table is at the bottom
 
     def show_block(fn, title: str, focus: bool = True, step=None) -> None:
-        with results:
-            with ui.column().classes("ti-card p-3 w-full gap-1").mark("result_card") as card:
-                ui.label(title).classes("font-semibold")
-                fn()
-                result_menu(card, title, step)
+        rebuild_results()
+        if step is None or step.id not in st["shown"]:
+            st["extra"].append({"map": st["map"], "fn": fn, "title": title})
+            rebuild_results()
+        res_col.scroll_to(percent=1.0, duration=0.3)
         if focus:
             set_tab("results")
-        res_col.scroll_to(percent=1.0, duration=0.3)
 
-    def result_menu(card, title: str, step) -> None:
+    def result_menu(card, title: str, step, it: dict | None = None) -> None:
         figure = step is not None and step.op in service.FIGURE_OPS
         with ui.context_menu().mark("result_menu"):
             if figure:
@@ -495,29 +569,40 @@ def ebsd_page() -> None:
                 ui.menu_item("Export (png, jpg, tif, svg, pdf)…",
                              on_click=lambda: export_result(step, title)).mark("result_export")
             else:
-                ui.menu_item("Delete from Results", on_click=lambda: card.delete()).mark("result_delete")
+                ui.menu_item("Delete from Results", on_click=lambda: hide_result(card, it)).mark("result_delete")
                 if step is not None:
                     d = p.find_step_dir(step.id)
                     if d is not None:
                         ui.menu_item("Save: show the table files (CSV / XLSX / JSON) in Explorer",
                                      on_click=lambda d=d: _reveal_dir(d)).mark("result_save")
 
+    def hide_result(card, it: dict | None) -> None:
+        """A summary card is display of a step: hidden from Results (also after a rebuild); the step stays."""
+        if it is not None and st["map"]:
+            h = list(gs.get("results_hidden", st["map"], default=[]) or [])
+            gs.set("results_hidden", st["map"], h + [it["id"]])
+        card.delete()
+
     @stable          # the card (and the menu item that called this) is deleted below: notify via the page root
     async def delete_result(card, step) -> None:
-        # a view figure (grain-size histogram, fix 6.7.1) is not a recipe step: only its card is removed
+        # a figure is display, not a recipe step (fix 6.8.1 item 3): its saved files are deleted; 'Draw' draws it
+        # again. A figure step of an old recipe (if any is left) is deleted from the recipe (undoable).
+        from .. import views as _v  # noqa: PLC0415
+
         recorded = any(s_.id == step.id for s_ in p.recipe().steps)
         try:
             if recorded:
                 service.delete_step(p, step.id)
-        except KeyError:
-            recorded = False
+            else:
+                _v.forget(p.root, step.id)
         except Exception as e:  # noqa: BLE001
             error(e, "Could not delete the figure")
             return
         card.delete()
         ui.notify(f"Figure {step.id} deleted (also from History). Undo (Ctrl+Z) brings the step back." if recorded
-                  else "Figure removed from Results (a drawn figure is display only, not a History step; 'Draw' "
-                       "in the section 'Grain size' draws it again).", type="positive")
+                  else f"Figure {step.id} deleted (a figure is display, not a History step; 'Draw' draws it again).",
+                  type="positive")
+        st["results_sig"] = _results_sig()
         if hooks.get("history"):
             hooks["history"]()
 
@@ -602,7 +687,52 @@ def ebsd_page() -> None:
             d["source"] = source
         if gs.get("highlight_ni") and not source:
             d["highlight_ni"] = True                  # cleanup section toggle (fix 5)
+        ni = gs.get("ni_color", st["map"]) if st["map"] else None
+        if ni:
+            d["ni_color"] = ni                        # not-indexed colour of this map (fix 6.8.1 item 5)
         return lay.LayerParams(**d)
+
+    def ni_options() -> dict:
+        dflt = load_settings().figure.not_indexed_color
+        return {"": f"default (Settings: {dflt})", "black": "black", "white": "white", "grey": "grey",
+                "transparent": "transparent", "custom": "custom colour"}
+
+    def ni_value() -> str:
+        v = (gs.get("ni_color", st["map"]) if st["map"] else None) or ""
+        return "custom" if v.startswith("#") else v
+
+    def ni_custom_value() -> str:
+        v = (gs.get("ni_color", st["map"]) if st["map"] else None) or ""
+        return v if v.startswith("#") else "#ff00ff"
+
+    async def set_ni() -> None:
+        if not st["map"] or st.get("ni_sync"):
+            return
+        v = vs["ni"].value or ""
+        vs["ni_custom"].set_visibility(v == "custom")
+        if v == "custom":
+            c = (vs["ni_custom"].value or "").strip()
+            v = c if c.startswith("#") and len(c) == 7 else ""
+            if not v:
+                return
+        if (gs.get("ni_color", st["map"]) or "") == v:
+            return
+        gs.set("ni_color", st["map"], v or None)
+        await show()
+
+    def sync_ni() -> None:
+        """The not-indexed choice of the map just selected."""
+        if "ni" not in vs:
+            return
+        st["ni_sync"] = True
+        try:
+            vs["ni"].options = ni_options()
+            vs["ni"].value = ni_value()
+            vs["ni"].update()
+            vs["ni_custom"].value = ni_custom_value()
+            vs["ni_custom"].set_visibility(vs["ni"].value == "custom")
+        finally:
+            st["ni_sync"] = False
 
     def tabkey() -> str:
         return st["mtab"] if st["mtab"] in ("alpha", "beta") else "alpha"
@@ -737,12 +867,14 @@ def ebsd_page() -> None:
                 ui.number("bar length [µm]", value=it.get("length_um"), min=0, step=1, format="%.4g") \
                     .props("dense clearable debounce=600").classes("grow").mark("sb_length") \
                     .tooltip("Empty = automatic (the longest 1 / 2 / 5 × 10ⁿ µm that fits); the label follows it") \
-                    .on_value_change(lambda e: set_legend("scale_bar", length_um=(float(e.value) if e.value else None)))
-                ui.number("size [% of map width]", value=round(100 * (AUTO_W["scale_bar"] if it.get("auto")
-                                                                      else it.get("w", 0.22)), 1),
-                          min=3, max=100, step=1).props("dense debounce=600").classes("w-36").mark("sb_size") \
-                    .on_value_change(lambda e: e.value and set_legend("scale_bar", w=float(e.value) / 100,
-                                                                      auto=False))
+                    .on_value_change(lambda e: set_bar_length(float(e.value) if e.value else None, e.sender))
+                lo = sb_min_w(it)
+                sb_size = ui.number("size [% of map width]", value=round(100 * (AUTO_W["scale_bar"] if it.get("auto")
+                                                                                else it.get("w", 0.22)), 1),
+                                    min=round(100 * lo, 1), max=100, step=1).props("dense debounce=600") \
+                    .classes("w-36").mark("sb_size") \
+                    .tooltip(f"Smallest size for this bar length: {100 * lo:.1f} % (the bar and its label must fit)")
+                sb_size.on_value_change(lambda e: e.value and set_sb_size(sb_size, float(e.value)))
             op0 = it.get("opacity")
             with ui.row().classes("w-full items-center no-wrap gap-2"):
                 ui.label("box opacity").classes("text-xs w-20")
@@ -750,6 +882,56 @@ def ebsd_page() -> None:
                           value=op0 if op0 is not None else DEFAULT_OPACITY.get(it.get("style") or "app", 0.6)) \
                     .props("dense label").classes("grow").mark("sb_opacity") \
                     .on("change", lambda e: set_legend("scale_bar", opacity=float(e.args)))
+
+    def map_width_um() -> float | None:
+        return st.get("map_w_um")
+
+    def sb_min_w(it: dict) -> float:
+        from ..legends import min_scale_bar_w  # noqa: PLC0415
+
+        return min_scale_bar_w(it.get("style"), it.get("length_um"), map_width_um())
+
+    def sb_limit_note(lo: float) -> None:
+        import time as _t  # noqa: PLC0415
+
+        if _t.monotonic() - st.get("sb_note_t", -9.0) < 2.0:      # one message per change (field + redraw both say it)
+            return
+        st["sb_note_t"] = _t.monotonic()
+        it = next((i for i in st["legends"] if i["kind"] == "scale_bar"), {})
+        ui.notify(f"Scale bar: {100 * lo:.1f} % of the map width is the smallest box that holds the "
+                  f"{it.get('length_um'):g} µm bar and its label. Shorten the bar length (legend layout menu, "
+                  "'bar length [µm]') for a smaller box.", type="warning", position="bottom", multi_line=True)
+
+    def set_sb_size(field, pct: float) -> None:
+        """Size of the scale-bar box, never below the smallest box for a typed bar length (fix 6.8.1 item 6)."""
+        it = next((i for i in st["legends"] if i["kind"] == "scale_bar"), {})
+        lo = sb_min_w(it)
+        w = pct / 100
+        if w < lo - 1e-6:
+            w = lo
+            field.value = round(100 * lo, 1)
+            sb_limit_note(lo)
+        set_legend("scale_bar", w=w, auto=False)
+
+    def set_bar_length(length: float | None, field=None) -> None:
+        """A longer typed bar widens a box that is too small for it (and says so); a bar longer than the map can hold
+        is refused (the field goes back to the previous length)."""
+        from ..legends import bar_too_long  # noqa: PLC0415
+
+        it = next((i for i in st["legends"] if i["kind"] == "scale_bar"), {})
+        msg = bar_too_long(it.get("style"), length, map_width_um())
+        if msg:
+            ui.notify("Scale bar (legend layout menu, 'bar length [µm]'): " + msg, type="warning", position="bottom",
+                      multi_line=True)
+            if field is not None:                # back to the length in use (the menu is rebuilt from the state)
+                ui.timer(0.1, refresh_layout_menu, once=True)
+            return
+        set_legend("scale_bar", length_um=length)
+        it = next((i for i in st["legends"] if i["kind"] == "scale_bar"), {})
+        lo = sb_min_w(it)
+        if length and not it.get("auto") and float(it.get("w") or 0) < lo - 1e-6:
+            set_legend("scale_bar", w=lo)
+            sb_limit_note(lo)
 
     def set_legend(k: str | None, **upd):
         """Change anchor / auto / margin of one legend (k) or the margin of all (k None) and redraw."""
@@ -778,6 +960,8 @@ def ebsd_page() -> None:
                 viewer["v"].set(legend_data=await legend_data(st["layer"]))
 
     def on_legends(e):
+        if e.args.get("limited"):                # the corner drag stopped at the smallest box (fix 6.8.1 item 6)
+            sb_limit_note(float(e.args["limited"]))
         got = [{**dict(i), "frame": "map"} for i in e.args.get("items", [])]
         kinds = {i["kind"] for i in got}
         # items hidden on this map (IPF key on a scalar map ...) are kept as they were
@@ -967,6 +1151,7 @@ def ebsd_page() -> None:
         progress.set(ch, "colouring map")
         try:
             L = await ng_run.io_bound(progress.run_in, ch, lay.get_layer, p, st["map"], layer_params())
+            st["map_w_um"] = abs(L.layout.extent[1] - L.layout.extent[0])
         except Exception as e:  # noqa: BLE001
             progress.clear(ch)
             st["loading_ui"] = False
@@ -1034,6 +1219,8 @@ def ebsd_page() -> None:
         st["map"] = m
         gs.set("selected_file", m)
         sheet_info()
+        rebuild_results()                      # fix 6.8.1 item 2: Results come from the project files, every time
+        sync_ni()
         try:
             p.sample(m)
         except (KeyError, ValueError) as e:
@@ -1410,6 +1597,19 @@ def ebsd_page() -> None:
                 with ui.row().classes("w-full no-wrap gap-2"):
                     vs["opacity"] = si.num("opacity", "opacity (0-1)", 1.0, step=0.1, min=0, max=1)
                     vs["lw"] = si.num("lw", "overlay line width [px]", 1.0, "line_width", step=0.5, min=0.5, max=6)
+                # fix 6.8.1 item 5 (report 0947): colour of not-indexed points, per map (view state: applied at once,
+                # used on screen and in every export, by both backends); default in Settings
+                with ui.row().classes("w-full no-wrap gap-2 items-end"):
+                    vs["ni"] = ui.select(ni_options(), value=ni_value(), label="not-indexed points") \
+                        .classes("grow").props("dense").mark("ni_color").tooltip(
+                            "Colour of the not-indexed measurements of this map, on screen and in every export "
+                            "(both backends). 'transparent' shows the background (pixel exports: alpha 0). The "
+                            "default comes from Settings > Figure style.")
+                    vs["ni_custom"] = ui.color_input("custom", value=ni_custom_value(), preview=True) \
+                        .classes("w-36").props("dense").mark("ni_color_custom")
+                    vs["ni_custom"].set_visibility(vs["ni"].value == "custom")
+                vs["ni"].on_value_change(lambda e: set_ni())
+                vs["ni_custom"].on_value_change(lambda e: set_ni())
                 ui.label("OIM axes: X = −A2, Y = −A1, Z = −A3 (EDAX setting 2): IPF-X = OIM IPF along A2, IPF-Y = "
                          "along A1, IPF-Z = OIM [001].").classes("text-xs ti-muted").mark("ipf_oim_axes")                     .tooltip("Checked against OIM Analysis on JU04_area4 (docs/orientation_check.md): app x (right) = "
                              "−A2, app y (down) = −A1, app z (into the screen) = −A3. A direction and its opposite have "
@@ -2213,6 +2413,35 @@ def ebsd_page() -> None:
     with hist_box:
         hooks["history"] = history_section(p, run_step, current_map=lambda: st["map"], current_tab=tabkey,
                                            on_changed=lambda: select_map(st["map"]))
+    ui.timer(2.0, watch_results)               # steps / figures from the Claude panel, undo / redo
+
+    # fix 6.8.1 item 8: the Claude panel's set_view changes gui_state.json (view_rev); redraw what it changed
+    st["view_rev"] = p.gui_state().get("view_rev")
+
+    async def watch_view() -> None:
+        rev = p.gui_state().get("view_rev")
+        if rev == st.get("view_rev") or st["busy"]:
+            return
+        st["view_rev"] = rev
+        gs.d = p.gui_state()
+        m = gs.get("selected_file") or st["map"]
+        if m and p.file(m) is not None:
+            sync_ni()
+            await select_map(m, tab=gs.get("mtab", m) or "alpha")
+    ui.timer(1.0, watch_view)
+
+    async def map_rect() -> dict | None:
+        """Where the map view is in the page (CSS px) for the view_screenshot tool."""
+        if not map_col.visible or not st["map"]:
+            return None
+        r = await ui.run_javascript(
+            f"(() => {{ const e = getHtmlElement({holder.id}); if (!e) return null; const b = e.getBoundingClientRect();"
+            " return {left: b.left, top: b.top, width: b.width, height: b.height, dpr: window.devicePixelRatio}; })()",
+            timeout=3.0)
+        return {**r, "map_id": st["map"]} if r else None
+    from .claude_panel import BRIDGE_HOOKS  # noqa: PLC0415
+
+    BRIDGE_HOOKS["map_rect"] = (holder, map_rect)
 
     async def undo_key(e):
         if e.action.keydown and e.modifiers.ctrl and e.key.name in ("z", "y"):
@@ -2273,6 +2502,22 @@ def _table(rows: list[tuple[str, str]], marker: str):
     ui.table(columns=[{"name": "k", "label": "", "field": "k", "align": "left"},
                       {"name": "v", "label": "", "field": "v", "align": "left"}],
              rows=[{"k": k, "v": str(v)} for k, v in rows]).props("dense flat wrap-cells").classes("w-full").mark(marker)
+
+
+def grains_summary(p: Project, step) -> None:
+    """Grains and boundaries: counts, ECD and boundary lengths (summary.json of grains.calc)."""
+    s = json.loads((p.root / step.outputs["summary"].path).read_text(encoding="utf-8"))
+    g = (s.get("params") or {}).get("grains") or {}
+    rows = [("grains (indexed)", f"{s.get('n_grains')} ({s.get('n_indexed_grains')})"),
+            ("edge grains", s.get("n_edge_grains")),
+            ("ECD mean, inner grains", f"{_fmt(s.get('ecd_um_mean_inner'))} µm"),
+            ("ECD area-weighted, inner grains", f"{_fmt(s.get('ecd_um_area_weighted_inner'))} µm"),
+            ("HAGB / LAGB", f"{_fmt(g.get('hagb_deg'), 1)}° / {_fmt(g.get('lagb_deg'), 1)}°")]
+    bl = s.get("boundary_length_um") or {}
+    if bl:
+        rows.append(("boundary length", ", ".join(f"{k} {v:.0f} µm" for k, v in bl.items()
+                                                  if isinstance(v, (int, float)))))
+    _table(rows, "grains_summary")
 
 
 def recon_summary(p: Project, step) -> None:

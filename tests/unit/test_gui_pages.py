@@ -80,7 +80,12 @@ async def test_ebsd_tab_reconstruction_and_figure(crop300_ju02):
         await user.should_see(marker="recon_summary")
         user.find("run_recon_fig").click()
         await user.should_see("figure parent_ipf done", retries=200)
-    assert [s.op for s in p.recipe().steps][-2:] == ["recon.run", "recon.figure"]
+    # the figure is display (a view, fix 6.8.1 item 3), not a recipe step
+    from ti64app import views
+
+    assert [s.op for s in p.recipe().steps][-1] == "recon.run"
+    assert [f["params"]["kind"] for f in views.figures(p.root, "JU02_c300") if f["op"] == "recon.figure"] \
+        == ["parent_ipf"]
 
 
 @pytest.mark.anyio

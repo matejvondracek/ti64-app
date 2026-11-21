@@ -869,8 +869,8 @@ def _settings_body(s, status, p: Project | None) -> None:
                 running = n == "matlab" and getattr(get_backend(n), "running", False)
                 ui.label(f"{n}: available" + (" (engine running)" if running else "")).classes("text-sm text-green-800")
         if p:
-            ui.label(f"Project {p.info().name} uses {p.info().backend}. Changing it marks results of the other "
-                     "backend stale (undoable).").classes("text-xs ti-muted")
+            ui.label(f"Project {p.info().name} uses {p.info().backend}. New steps use the backend chosen here; "
+                     "existing results keep their backend label and stay current (undoable).").classes("text-xs ti-muted")
         if "matlab" in status:
             def on_gl(e):
                 s.matlab.software_opengl = bool(e.value)
@@ -888,7 +888,8 @@ def _settings_body(s, status, p: Project | None) -> None:
             if p:
                 try:
                     n = autosave(service.switch_backend, p, e.value)
-                    ui.notify(f"Backend {e.value}" + (f"; {n} steps marked stale" if n else ""), type="positive")
+                    ui.notify(f"Backend {e.value} for new steps; existing results keep their backend and stay "
+                              "current.", type="positive")
                 except Exception as ex:  # noqa: BLE001
                     error(ex)
         radio.on_value_change(on_backend)
@@ -928,18 +929,36 @@ def _settings_body(s, status, p: Project | None) -> None:
             sb = ui.checkbox("scale bar", value=f.scale_bar)
             width = ui.number("figure width [cm]", value=f.width_cm, step=0.5, min=1).classes("w-40")
             dpi = ui.number("resolution [DPI]", value=f.dpi, step=50, min=72).classes("w-36")
+        # fix 6.8.1 item 5: default colour of not-indexed points (each map can choose its own in 'Maps and IPF key')
+        ni_now = f.not_indexed_color or "white"
+        with ui.row().classes("items-end gap-2"):
+            ni = ui.select({"black": "black", "white": "white", "grey": "grey", "transparent": "transparent",
+                            "custom": "custom colour"}, value="custom" if ni_now.startswith("#") else ni_now,
+                           label="not-indexed points (default)").classes("w-56").mark("settings_ni_color") \
+                .tooltip("Colour of not-indexed measurements on screen and in every export, by both backends, for "
+                         "maps that do not choose their own (EBSD tab, section 'Maps and IPF key')")
+            ni_c = ui.color_input("custom", value=ni_now if ni_now.startswith("#") else "#ff00ff", preview=True) \
+                .classes("w-36").mark("settings_ni_custom")
+            ni_c.set_visibility(ni.value == "custom")
+
+        def ni_choice() -> str:
+            ni_c.set_visibility(ni.value == "custom")
+            if ni.value == "custom":
+                c = (ni_c.value or "").strip()
+                return c if c.startswith("#") and len(c) == 7 else s.figure.not_indexed_color
+            return ni.value or "white"
 
         def upd_style(_=None):
             try:
                 s.figure = FigureStyle.model_validate({**s.figure.model_dump(), **dict(
                     colormap_scalar=cms.value, colormap_kam=cmk.value, boundary_line_width=float(lw.value or 1),
                     boundary_color=bc.value or "k", scale_bar=sb.value, width_cm=float(width.value or 12),
-                    dpi=int(dpi.value or 600))})
+                    dpi=int(dpi.value or 600), not_indexed_color=ni_choice())})
             except Exception as e:  # noqa: BLE001
                 error(e)
                 return
             save()
-        for w in (cms, cmk, lw, bc, sb, width, dpi):
+        for w in (cms, cmk, lw, bc, sb, width, dpi, ni, ni_c):
             w.on_value_change(upd_style)
         ui.label("parula is a MATLAB colour map; pymtex draws viridis instead.").classes("text-xs ti-muted")
 

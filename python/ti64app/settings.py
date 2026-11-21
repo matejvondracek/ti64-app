@@ -66,6 +66,9 @@ class FigureStyle(BaseModel):
     boundary_color: str = "k"
     scale_bar: bool = True
     scale_bar_style: ScaleBarSettings = Field(default_factory=ScaleBarSettings)   # default of new views (fix 6.7.2)
+    # colour of not-indexed measurements on screen and in every export (fix 6.8.1 item 5): black | white | grey |
+    # transparent | '#rrggbb'; each map can override it (Maps and IPF key section)
+    not_indexed_color: str = "white"
     width_cm: float = 12.0
     dpi: int = 600
 

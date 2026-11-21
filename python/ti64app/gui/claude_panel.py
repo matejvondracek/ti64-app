@@ -168,6 +168,57 @@ def toggle(p) -> None:
 
 
 PANELS: dict = {}
+# fix 6.8.1 item 15 (report 2207): Anthropic's trademark guidelines (anthropic.com/legal/trademark-guidelines) allow
+# their logos "only in materials we approve beforehand", so the button keeps a neutral chat icon (Material Icons)
+CHAT_ICON = "forum"
+# fix 6.8.1: requests of the ti64 MCP server to this window (ti64app.bridge). Pages register what only they can do:
+# BRIDGE_HOOKS["map_rect"] = (element, async fn() -> {left, top, width, height, dpr} of the map view) by the EBSD tab
+BRIDGE_HOOKS: dict = {}
+
+
+async def handle_bridge(p) -> None:
+    """Answer the MCP server's pending requests for this project (called by a timer on every project page)."""
+    from .. import bridge  # noqa: PLC0415
+
+    bridge.heartbeat(p.root)
+    for rid, req in bridge.pending(p.root):
+        try:
+            out = await _bridge_one(p, rid, req.get("kind"), req.get("args") or {})
+        except Exception as e:  # noqa: BLE001
+            log.exception("bridge request %s failed", req.get("kind"))
+            out = {"error": f"{type(e).__name__}: {e}"}
+        bridge.answer(p.root, rid, out)
+
+
+async def _bridge_one(p, rid: str, kind: str, args: dict) -> dict:
+    from .. import feedback  # noqa: PLC0415
+
+    if kind == "map_screenshot":
+        h = BRIDGE_HOOKS.get("map_rect")
+        if not h or h[0].is_deleted:
+            return {"error": "the EBSD tab is not open in the app window"}
+        r = await h[1]()
+        if not r:
+            return {"error": "the map view is not shown (Map / prior β tab of the EBSD tab)"}
+        png = await ng_run.io_bound(feedback.region_screenshot, r, r.get("dpr", 1.0))
+        if not png:
+            return {"error": "the app runs in a browser (no desktop window to capture)"}
+        out = Path(p.root) / "chat" / "bridge" / f"{rid}.png"
+        out.write_bytes(png)
+        return {"png": str(out), "map_id": r.get("map_id"), "rect": r}
+    if kind == "save_report":
+        from .. import report  # noqa: PLC0415
+        from .shell import gui_context  # noqa: PLC0415
+
+        shot = await ng_run.io_bound(feedback.window_screenshot) if args.get("screenshot") else None
+        desc = (str(args.get("description") or "").strip()
+                + "\n\n(written by the Claude panel with the save_report tool, after asking the user)")
+        md, _js = await ng_run.io_bound(report.save_report, desc, args.get("category") or "bug",
+                                        {**gui_context(), "written by": "the Claude panel"}, p, None, shot)
+        ui.notify(f"Claude saved a report: reports\\{md.name}" + (" (with a screenshot)" if shot else ""),
+                  type="info")
+        return {"report": str(md), "screenshot": bool(shot)}
+    return {"error": f"unknown request {kind!r}"}
 
 
 def claude_drawer(p) -> None:
@@ -202,11 +253,12 @@ def claude_drawer(p) -> None:
                 h.addEventListener('pointermove', mv); h.addEventListener('pointerup', up); }}); }})(0);""")
         with ui.column().classes("w-full h-full no-wrap gap-0").style("color: #ddd"):
             with ui.row().classes("w-full items-center no-wrap gap-1 px-2 py-1").style("background: #2b2b2b"):
-                ui.icon("smart_toy", size="20px").classes("text-orange-300")
+                ui.icon(CHAT_ICON, size="20px").classes("text-orange-300")
                 ui.label("Claude").classes("font-semibold")
-                tokens = ui.label("").classes("text-xs grow truncate").style("color: #aaa").mark("claude_tokens") \
-                    .tooltip("Tokens of this chat, from Claude Code's transcript; they count against your Claude "
-                             "plan's usage limits (type /usage or /context in the terminal for Claude Code's view)")
+                tokens = ui.label("").classes("text-xs grow truncate").style("color: #aaa; cursor: help") \
+                    .mark("claude_tokens")
+                with tokens:
+                    ui.tooltip(cc.TOKENS_TIP).classes("text-sm").style("max-width: 34rem").mark("claude_tokens_tip")
                 ui.button("New chat", icon="add_comment", on_click=lambda: new_chat()) \
                     .props("flat dense no-caps size=sm color=white").mark("claude_new") \
                     .tooltip("Start a new conversation (the current one stays in the chat folder as a readable copy)")
@@ -380,12 +432,13 @@ def claude_drawer(p) -> None:
     PANELS["refresh"] = refresh
     ui.timer(0.05, pump)
     ui.timer(5.0, update_tokens)
+    ui.timer(0.4, lambda: handle_bridge(p))                # MCP server -> app window requests (fix 6.8.1)
     if drawer.value:
         ui.timer(0.1, show, once=True)
 
 
 def claude_button(p) -> None:
     """Top-bar button next to Feedback."""
-    ui.button("Claude", icon="smart_toy", on_click=lambda: toggle(p)).props("flat dense no-caps color=white") \
+    ui.button("Claude", icon=CHAT_ICON, on_click=lambda: toggle(p)).props("flat dense no-caps color=white") \
         .mark("claude_btn").tooltip("Open / close the Claude panel on the right: your Claude Code, with the app's "
                                     "analysis tools")

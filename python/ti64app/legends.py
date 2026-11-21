@@ -108,6 +108,35 @@ def _font(px: float):
     return jfont(max(5.0, px))
 
 
+MIN_W = 0.03                                                  # smallest legend box, fraction of the map width
+
+
+def min_scale_bar_w(style: str | None, length_um: float | None, map_width_um: float | None) -> float:
+    """Smallest scale-bar box (fraction of the map width) that still holds a typed bar length and its label: the bar
+    may fill at most BAR_FILL of the box (fix 6.8.1 item 6, report 0949). The viewer (map_viewer.js) uses the same
+    rule while the box is resized."""
+    if not length_um or not map_width_um or map_width_um <= 0:
+        return MIN_W
+    return min(1.0, max(MIN_W, float(length_um) / BAR_FILL.get(style or "app", 0.8) / float(map_width_um)))
+
+
+def max_bar_length_um(style: str | None, map_width_um: float | None) -> float | None:
+    """Longest typed bar that fits the map: the bar may fill at most BAR_FILL of a box as wide as the map."""
+    if not map_width_um or map_width_um <= 0:
+        return None
+    return BAR_FILL.get(style or "app", 0.8) * float(map_width_um)
+
+
+def bar_too_long(style: str | None, length_um: float | None, map_width_um: float | None) -> str | None:
+    """None if a typed bar length fits the map, else the message saying the longest that fits (fix 6.8.1 item 6)."""
+    mx = max_bar_length_um(style, map_width_um)
+    if not length_um or mx is None or float(length_um) <= mx + 1e-9:
+        return None
+    return (f"a {float(length_um):g} µm scale bar does not fit this map ({float(map_width_um):.1f} µm wide): the "
+            f"longest that fits with its label is {mx:.3g} µm ({100 * BAR_FILL.get(style or 'app', 0.8):.0f} % of "
+            "the map width). Enter a shorter bar length, or leave it empty for automatic.")
+
+
 def bar_length(width_px: float, pixel_size_um: float, style: str = "app", length_um: float | None = None
                ) -> tuple[float, float, float]:
     """(bar length um, bar length px, box width px) of a scale bar: the typed length, or the largest 1 / 2 / 5 x 10^n

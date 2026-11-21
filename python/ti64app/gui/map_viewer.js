@@ -290,6 +290,11 @@ export default {
       const bar = it.length_um ? it.length_um / this.pxToUm(1) : 0;
       return bar > fill * wpx ? bar / fill : wpx;
     },
+    minBoxPx(it) {
+      if (it.kind !== "scale_bar" || !it.length_um) return 20;
+      const fill = { app: 0.8, mtex: 0.8, mtex_axes: 0.7 }[it.style || "app"] || 0.8;
+      return Math.max(20, it.length_um / this.pxToUm(1) / fill);
+    },
     niceLength(maxUm) {
       const p = Math.pow(10, Math.floor(Math.log10(maxUm)));
       for (const m of [5, 2, 1]) if (m * p <= maxUm) return m * p;
@@ -510,7 +515,11 @@ export default {
               box.style.left = `${nl}px`;
               box.style.top = `${nt}px`;
             } else {
-              const nw = Math.max(r0.w + m.clientX - r0.x, 20);
+              // a typed bar length sets the smallest box: the bar may fill at most its style's share (legends.py
+              // min_scale_bar_w, fix 6.8.1 item 6); the drag stops there and the app says so
+              const minPx = this.minBoxPx(it);
+              let nw = Math.max(r0.w + m.clientX - r0.x, 20);
+              if (nw < minPx) { nw = minPx; box.dataset.limited = "1"; }
               box.style.width = `${nw}px`;
               fill(nw);
             }
@@ -528,7 +537,9 @@ export default {
             delete box.dataset.snap;
             const next = (this.legends || []).map((o, j) => (j === i
               ? { ...o, ...upd, x: fx, y: fy, w: nw / this.mapWidthPx(), frame: "map" } : { ...o, frame: "map" }));
-            this.$emit("legends", { items: next });
+            const limited = box.dataset.limited ? nw / this.mapWidthPx() : 0;
+            delete box.dataset.limited;
+            this.$emit("legends", limited ? { items: next, limited } : { items: next });
           };
           document.addEventListener("pointermove", move);
           document.addEventListener("pointerup", up);

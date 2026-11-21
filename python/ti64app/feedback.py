@@ -93,6 +93,65 @@ def write_zip(folder: Path, report: dict, screenshot_png: bytes | None = None) -
     return f
 
 
+def region_screenshot(css_rect: dict, dpr: float = 1.0) -> bytes | None:
+    """PNG of a part of this app's window: css_rect = {left, top, width, height} in CSS pixels of the page (as
+    getBoundingClientRect gives them), dpr = window.devicePixelRatio. Windows desktop window only (None otherwise):
+    the client area of the window is the page. Used by the view_screenshot tool (fix 6.8.1 item 8)."""
+    import io  # noqa: PLC0415
+    import os  # noqa: PLC0415
+
+    if os.name != "nt":
+        return None
+    try:
+        import ctypes  # noqa: PLC0415
+        from ctypes import wintypes  # noqa: PLC0415
+
+        from PIL import ImageGrab  # noqa: PLC0415
+
+        hwnd = _own_window()
+        if not hwnd:
+            return None
+        user32 = ctypes.windll.user32
+        pt = wintypes.POINT(0, 0)
+        user32.ClientToScreen(hwnd, ctypes.byref(pt))
+        cr = wintypes.RECT()
+        user32.GetClientRect(hwnd, ctypes.byref(cr))
+        k = float(dpr or 1.0)
+        left = pt.x + int(round(css_rect["left"] * k))
+        top = pt.y + int(round(css_rect["top"] * k))
+        right = min(pt.x + cr.right, left + int(round(css_rect["width"] * k)))
+        bottom = min(pt.y + cr.bottom, top + int(round(css_rect["height"] * k)))
+        if right - left < 10 or bottom - top < 10:
+            return None
+        img = ImageGrab.grab(bbox=(left, top, right, bottom), all_screens=True)
+        buf = io.BytesIO()
+        img.save(buf, "PNG")
+        return buf.getvalue()
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _own_window() -> int | None:
+    """The visible top-level window of this process (the native desktop window), or None."""
+    import ctypes  # noqa: PLC0415
+    import os  # noqa: PLC0415
+    from ctypes import wintypes  # noqa: PLC0415
+
+    user32 = ctypes.windll.user32
+    pid = os.getpid()
+    found: list[int] = []
+
+    @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    def cb(hwnd, _l):
+        p = wintypes.DWORD()
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(p))
+        if p.value == pid and user32.IsWindowVisible(hwnd) and user32.GetWindowTextLengthW(hwnd) > 0:
+            found.append(hwnd)
+        return True
+    user32.EnumWindows(cb, 0)
+    return found[0] if found else None
+
+
 def window_screenshot() -> bytes | None:
     """PNG of this app's own window only (Windows: the visible top-level window of this process, i.e. the native
     desktop window). None when there is none (browser mode) or capturing fails."""

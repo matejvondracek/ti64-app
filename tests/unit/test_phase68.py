@@ -98,8 +98,11 @@ TRANSCRIPT = [
 
 def test_token_use_and_readable_copy():
     t = cc.token_use(TRANSCRIPT)
-    assert t == {"input": 13, "cache_read": 1000, "cache_write": 50, "output": 27, "answers": 2, "turns": 1}
-    assert "1.1 k in" in cc.fmt_tokens(t)
+    # context = the newest request's input (3 + 50), fix 6.8.1 item 14
+    assert t == {"input": 13, "cache_read": 1000, "cache_write": 50, "output": 27, "answers": 2, "turns": 1,
+                 "context": 53}
+    txt = cc.fmt_tokens(t)
+    assert "1.1 k in" in txt and "context 53" in txt and "avg 532 in" in txt
     md = cc.readable(TRANSCRIPT, "chat")
     assert "**You**" in md and "Load the map" in md and "tool `load_map`" in md and "90 000 points" in md
 
@@ -119,7 +122,8 @@ def test_context_text(project, crop300_ju02):
                             "layer": {MID: {"beta": "parent_ipf"}}})
     txt = cc.context_text(project.root)
     assert f'project="{project.root.name}"' in txt and "Tab: EBSD" in txt and f"Map: {MID}" in txt
-    assert "prior beta" in txt and "parent_ipf" in txt and "Recipe: 1 steps" in txt
+    # map sheets are not counted as steps (fix 6.8.1 item 4: same count as History)
+    assert "prior beta" in txt and "parent_ipf" in txt and "Recipe: 0 steps" in txt
 
 
 def test_gate(project, crop300_ju02):

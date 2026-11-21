@@ -128,7 +128,7 @@ def test_mcp_axes_and_directions(project, crop300_ju02, monkeypatch):
     from ti64app import mcp_server as m
 
     monkeypatch.setenv("TI64_PROJECTS_DIR", str(project.root.parent))
-    m.set_sample_sheet(project.root.name, str(crop300_ju02), "oim_cleaned", map_id=MID, axes_mode="approximate",
+    m.link_map(project.root.name, str(crop300_ju02), "oim_cleaned", map_id=MID, axes_mode="approximate",
                        axis_labels=["L", "S", "T"], build_axis="z")
     from ti64app.project import Project
 

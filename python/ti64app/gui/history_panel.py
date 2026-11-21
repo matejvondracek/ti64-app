@@ -263,6 +263,36 @@ def history_section(p: Project, run_step, current_map=None, current_tab=None, on
                             ui.button(icon="folder_open", on_click=lambda f=f: _reveal(f)) \
                                 .props("dense flat round size=xs").tooltip("Show in Explorer")
 
+        # fix 6.8.1 item 1: deleted steps whose files are still in the project come back without undoing later work
+        from ..recovery import deleted_steps, restore_steps, step_line  # noqa: PLC0415
+
+        gone = [d for d in deleted_steps(p) if not mid or d["map_id"] in (mid, None)]
+        if gone:
+            with ui.expansion(f"Deleted steps ({len(gone)})", icon="restore_from_trash").classes("w-full") \
+                    .mark("deleted_steps"):
+                ui.label("Steps deleted from the recipe whose result files are still in the project. Restore puts "
+                         "a step back at its place in time (with the deleted steps it uses), without undoing what "
+                         "you did since. One undo entry.").classes("text-xs ti-muted")
+                for d in gone[:40]:
+                    ln = step_line(d["step"])
+                    with ui.row().classes("ti-row w-full items-center no-wrap gap-1").mark(f"deleted_{d['id']}"):
+                        with ui.column().classes("gap-0 min-w-0").style("flex: 1 1 0; overflow: hidden"):
+                            ui.label(f"{OP_LABEL.get(d['op'], d['op'])} · {ln['map_id']}").classes("text-sm truncate")
+                            ui.label(f"{d['id']} · {ln['backend']} · {ln['time']}").classes("text-xs ti-muted truncate")
+                            ui.label(f"deleted by: {d['deleted_by']}").classes("text-xs ti-muted truncate") \
+                                .tooltip(f"{d['deleted_by']} ({d['deleted_at'].replace('T', ' ')})")
+
+                        async def do_restore(i=d["id"]):
+                            try:
+                                res = restore_steps(p, [i])
+                            except Exception as e:  # noqa: BLE001
+                                error(e, "Could not restore the step")
+                                return
+                            ui.notify(f"Restored {', '.join(res['restored'])} (undo takes it back).", type="positive")
+                            await after_change()
+                        ui.button("Restore", icon="restore", on_click=stable(do_restore)).classes("shrink-0") \
+                            .props("dense flat no-caps color=primary").mark(f"restore_{d['id']}")
+
         with ui.expansion("Replay and recipe files", icon="replay").classes("w-full"):
             from ..backends import backend_status  # noqa: PLC0415
 
@@ -435,12 +465,21 @@ def history_section(p: Project, run_step, current_map=None, current_tab=None, on
         if stale_only:
             shown = [s for s in shown if s.stale]
         everything = [s for s in p.recipe().steps if s.stale or not stale_only]
-        with ui.dialog() as dlg, ui.card().classes("w-[32rem] max-w-full gap-2").mark("delete_dialog"):
+        from ..recovery import recipe_counts, step_line  # noqa: PLC0415
+
+        c = recipe_counts(everything)
+        n_all = c["steps"] + c["sheet_entries"]
+        with ui.dialog() as dlg, ui.card().classes("w-[44rem] max-w-full gap-2").mark("delete_dialog"):
             ui.label("Delete stale steps?" if stale_only else "Delete all steps?").classes("text-lg font-semibold")
-            whole = ui.checkbox(f"the whole project (all maps, images and stitches: {len(everything)} "
-                                f"{'stale ' if stale_only else ''}steps), not only the {tab_name}",
+            whole = ui.checkbox(f"the whole project (all maps, images and stitches: {c['steps']} "
+                                f"{'stale ' if stale_only else ''}step{'' if c['steps'] == 1 else 's'}"
+                                + (f" + {c['sheet_entries']} replaced map sheet{'' if c['sheet_entries'] == 1 else 's'}"
+                                   if c["sheet_entries"] else "") + f"), not only the {tab_name}",
                                 value=False).mark("delete_whole")
+            whole.set_visibility(n_all > 0)
             info = ui.label().classes("text-sm").mark("delete_info")
+            # fix 6.8.1 item 1: every step that will be deleted is listed first (map, operation, backend, time)
+            lst = ui.column().classes("w-full gap-0 border rounded p-1").style("max-height: 16rem; overflow-y: auto")                 .mark("delete_list")
 
             def plan():
                 ids = [s.id for s in (everything if whole.value else shown)]
@@ -452,9 +491,28 @@ def history_section(p: Project, run_step, current_map=None, current_tab=None, on
                 t = (f"{n} step{'s' if n != 1 else ''} will be removed from the recipe"
                      + (f" ({len(pl['dependents'])} of them use a deleted step)" if pl["dependents"] else "")
                      + (f"; {len(pl['kept'])} stale step(s) stay because current steps use them" if pl["kept"] else "")
-                     + ". Their files stay in the project folder. Undo (Ctrl+Z or the undo button at the top of "
-                       "History) brings them back.")
+                     + (". Only stale (crossed-out) steps are deleted, never a current one" if stale_only else "")
+                     + ". Their files stay in the project folder. Undo, or 'Deleted steps' at the bottom of History, "
+                       "brings them back.")
                 info.text = t
+                by_id = {s.id: s for s in p.recipe().steps}
+                lst.clear()
+                with lst:
+                    with ui.row().classes("w-full no-wrap gap-2 text-xs font-semibold"):
+                        for h, w in (("map", "w-36"), ("operation", "grow"), ("backend", "w-16"), ("time", "w-28"),
+                                     ("id", "w-16")):
+                            ui.label(h).classes(w)
+                    for i in pl["delete"]:
+                        s = by_id[i]
+                        ln = step_line(s)
+                        name = OP_LABEL.get(s.op, s.op) + (" (replaced)" if s.op == "sample.set" else "")
+                        with ui.row().classes("w-full no-wrap gap-2 text-xs").mark(f"del_row_{i}"):
+                            ui.label(ln["map_id"]).classes("w-36 truncate")
+                            ui.label(name + ("" if s.stale else " (uses a deleted step)")).classes("grow truncate")
+                            ui.label(ln["backend"]).classes("w-16 truncate")
+                            ui.label(ln["time"]).classes("w-28")
+                            ui.label(i).classes("w-16 ti-muted")
+                lst.set_visibility(n > 0)
                 ok.set_enabled(n > 0)
             whole.on_value_change(describe)
 
@@ -771,6 +829,35 @@ def compare_table_rows(table: dict, only_diff: bool = False) -> list[dict]:
     return rows
 
 
+def compare_block(p: Project, step) -> None:
+    """The result card of a compare.backends step: summary line, the table of values (all / only differing) and the
+    figures of both backends. Built from the step's files, so it also comes back after a restart (fix 6.8.1 item 2)."""
+    t = json.loads((p.root / step.outputs["table"].path).read_text(encoding="utf-8"))
+    files = {k: str(p.root / r.path) for k, r in step.outputs.items()}
+    a, b = t["backends"]
+    ui.label(f"{t['op']} on {t['map_id']}: {t['n_identical']}/{t['n_values']} values identical, max relative "
+             f"difference {100 * t['max_rel_diff']:.3g} %").classes("font-semibold").mark("cmp_result")
+    cols = [{"name": "key", "label": "value", "field": "key", "align": "left"},
+            {"name": "a", "label": a, "field": "a"}, {"name": "b", "label": b, "field": "b"},
+            {"name": "abs_diff", "label": f"{b} - {a}", "field": "abs_diff"},
+            {"name": "rel_diff", "label": "rel.", "field": "rel_diff"},
+            {"name": "flag", "label": "", "field": "flag"}]
+    only = ui.checkbox("only differing values").mark("cmp_only")
+    table = ui.table(columns=cols, rows=compare_table_rows(t), pagination=25).props("dense flat") \
+        .classes("w-full").mark("cmp_table")
+
+    def refilter(_=None) -> None:
+        table.rows = compare_table_rows(t, only.value)
+        table.update()
+    only.on_value_change(refilter)
+    with ui.row().classes("w-full no-wrap gap-2"):
+        for be in (a, b):
+            with ui.column().classes("w-1/2"):
+                ui.label(f"{be}: " + ", ".join(f"{k} {v}" for k, v in t["versions"][be].items())).classes("text-xs")
+                if files.get(f"figure_{be}"):
+                    ui.image(files[f"figure_{be}"]).classes("w-full")
+
+
 def compare_section(p: Project, current_map, show_block, run_step, status: dict) -> None:
     from ..ops_compare import comparable_ops  # noqa: PLC0415
 
@@ -781,7 +868,6 @@ def compare_section(p: Project, current_map, show_block, run_step, status: dict)
              "side.").classes("text-xs ti-muted")
     sel = ui.select(comparable_ops(), value="recon.run", label="operation").classes("w-full").mark("cmp_op")
     fk = ui.input("figure kind (optional)").classes("w-full").mark("cmp_figkind")
-    only = ui.checkbox("only differing values")
     form = ui.column().classes("w-full gap-1").mark("cmp_form")
     state = {"collect": None}
 
@@ -803,25 +889,5 @@ def compare_section(p: Project, current_map, show_block, run_step, status: dict)
                               f"{sel.value} on both backends", None, with_map=False)
         if not step:
             return
-        t = json.loads((p.root / step.outputs["table"].path).read_text(encoding="utf-8"))
-        files = {k: str(p.root / r.path) for k, r in step.outputs.items()}
-
-        def show():
-            a, b = t["backends"]
-            ui.label(f"{t['op']} on {t['map_id']}: {t['n_identical']}/{t['n_values']} values identical, max relative "
-                     f"difference {100 * t['max_rel_diff']:.3g} %").classes("font-semibold").mark("cmp_result")
-            cols = [{"name": "key", "label": "value", "field": "key", "align": "left"},
-                    {"name": "a", "label": a, "field": "a"}, {"name": "b", "label": b, "field": "b"},
-                    {"name": "abs_diff", "label": f"{b} - {a}", "field": "abs_diff"},
-                    {"name": "rel_diff", "label": "rel.", "field": "rel_diff"},
-                    {"name": "flag", "label": "", "field": "flag"}]
-            ui.table(columns=cols, rows=compare_table_rows(t, only.value), pagination=25).props("dense flat") \
-                .classes("w-full").mark("cmp_table")
-            with ui.row().classes("w-full no-wrap gap-2"):
-                for be in (a, b):
-                    with ui.column().classes("w-1/2"):
-                        ui.label(f"{be}: " + ", ".join(f"{k} {v}" for k, v in t["versions"][be].items())).classes("text-xs")
-                        if files.get(f"figure_{be}"):
-                            ui.image(files[f"figure_{be}"]).classes("w-full")
-        show_block(show, "Compare backends")
+        show_block(lambda: compare_block(p, step), "Compare backends", step=step)
     ui.button("Compare", icon="compare", on_click=do).mark("cmp_run")

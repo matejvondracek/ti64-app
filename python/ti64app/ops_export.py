@@ -29,6 +29,7 @@ from pydantic import BaseModel, Field
 from . import __version__
 from .annotations import (Annotation, find, load_annotations, rasterize_primitives, roi_box,
                           save_map_annotations, to_primitives, validate)
+from .backends.base import apply_not_indexed
 from .hashing import bytes_hash, file_fingerprint
 from .layers import RECON_KINDS, LayerParams, layer_spec, layout_for
 from .legends import LegendItem
@@ -271,6 +272,7 @@ def _export_map(ctx: OpContext) -> None:
             side["hex_edge_cut_px"] = [cut_l, cut_r]
             side["cropped_extent_um"] = [g.x0, g.y0, g.x0 + g.W * g.px, g.y0 + g.H * g.py]
         colors, cinfo = ctx.backend.measurement_colors(spec)
+        colors = apply_not_indexed(colors, spec)            # not-indexed colour of the map (fix 6.8.1 item 5)
         if hexagons:                         # regular hexagonal cells, rasterised by the backend that coloured them
             img = ctx.backend.cell_image(L.xs, L.ys, colors, g, BACKGROUNDS[p.background])
         else:

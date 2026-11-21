@@ -322,6 +322,7 @@ class FigureParams(BaseModel):
     ipf_keys: dict[str, IpfKeySetting] | None = None   # per-phase key / direction (viewer); before key/direction
     clim: tuple[float, float] | None = None
     prias_column: int = 0                     # PRIAS columns in the .ang rows (0 bottom, 1 centre, 2 top), if any
+    ni_color: str | None = None               # not-indexed colour (black/white/grey/transparent/#rrggbb; None = Settings)
 
 
 def direction_label(sheet, direction: str) -> str:
@@ -589,6 +590,9 @@ def figure_spec(ctx: OpContext, p: FigureParams):
         meta["boundary_length_um"] = ov["lengths"]
     ctx.params.update(source=src)
     meta["source"] = src
+    from .layers import set_not_indexed  # noqa: PLC0415  (layers imports this module)
+
+    set_not_indexed(ctx.project, src, spec, p.ni_color)          # fix 6.8.1 item 5
     return spec, handle, meta
 
 
