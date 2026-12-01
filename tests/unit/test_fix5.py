@@ -223,13 +223,16 @@ def test_indexing_question_rules(project, tmp_path):
 
 # ---- probe + highlight ---------------------------------------------------------------------------------------------
 def test_probe_text(loaded):
-    from ti64app.probe import probe, probe_text
+    from ti64app.probe import probe, probe_text, probe_tooltip
 
     p, load = loaded
     d = probe(p, MID, load.id, 305)
     assert (d["row"], d["col"]) == (0, 305) or d["row"] == 1
     t = probe_text(d)
-    assert "file Euler (" in t and "as in OIM" in t and "app frame (setting 2) Euler" in t and "CI " in t
+    # fix 6.8.2 item 12: the line shows only the app-frame Euler angles; frame, setting and file Euler in the tooltip
+    assert "Euler (" in t and "file Euler" not in t and "app frame" not in t and "CI " in t
+    tip = probe_tooltip(d)
+    assert "setting 2" in tip and "File Euler (" in tip and "OIM" in tip
     e = frame.file_euler(p.sample(MID).map_file, p.cache_dir)
     assert np.allclose(d["euler_file_deg"], np.degrees(e[305]))
     assert frame.rotation_angle_deg(frame.app_quat_from_file_euler(e[305]), d["quat"]) < 1e-4

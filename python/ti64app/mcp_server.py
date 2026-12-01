@@ -350,6 +350,8 @@ def get_sample_sheet(project: str, map_id: str) -> dict[str, Any]:
     out = p.sample(map_id).model_dump(mode="json")
     m = p.file(map_id)
     out["indexing"] = indexing_label(m)
+    if m.display_name:                                    # fix 6.8.2: the name shown in the app (file unchanged)
+        out["display_name"] = m.display_name
     load = service.latest_step(p, ("ebsd.load",), map_id=map_id)
     if load is not None and "frame" in load.outputs:
         out["frame"] = _json.loads((p.root / load.outputs["frame"].path).read_text(encoding="utf-8"))
@@ -609,8 +611,10 @@ def reconstruct_beta(project: str, map_id: str, params: ReconParams | None = Non
     doi:10.1016/j.mtla.2022.101399) of the LOADED map (or `source` = a cleanup step). params (deg): method
     variantGraph, vgThreshold 5, vgTolerance 1.5, vgNumIter 3, vgInflation 1.05, segAngle 1.5, cleanAngle 3, orMode
     'limit' (refined OR used only if <= orMaxDev 1 deg from Burgers) | 'burgers' | 'refined', mergeMode 'single' |
-    'progressive', mergeThreshold 3, inclusionMaxSize 5, histMinECD 5 um. Returns OR deviation / OR used, grains,
-    reconstructed fraction, fit, ECD, merge sweep, variant / packet statistics, size along / across the BD."""
+    'progressive', mergeThreshold 3, inclusionMaxSize 5, histMinECD 5 um, reconsider false (second voting round for
+    untransformed alpha, reconsiderThreshold 2.5). Returns OR deviation / OR used, grains, reconstructed fraction,
+    untransformed_pct (untransformed alpha, % of indexed px), state_counts (incl. filled_noise = removed noise filled
+    from its grain), reconsider_grains / _px, fit, ECD, merge sweep, variant / packet statistics, size vs BD."""
     p = _project(project)
     step = service.apply(p, "recon.run", _clean({"map_id": map_id, "source": source, "min_px": min_px,
                                                "params": _set(ReconParams, params)}),
@@ -628,13 +632,17 @@ def recon_figure(project: str, map_id: str,
                  kind: Literal["parent_ipf", "alpha_parent_gb", "fit", "variant", "packet", "mis_map", "parent_key",
                                "mis_hist", "fit_hist", "ecd_hist", "n_variants_hist"],
                  recon: str | None = None, direction: Literal["X", "Y", "Z", "build", "custom"] | None = None,
-                 key: str | None = None, clim: tuple[float, float] | None = None) -> dict[str, Any]:
+                 key: str | None = None, clim: tuple[float, float] | None = None,
+                 untransformed: str | None = None, filled_noise: bool | None = None) -> dict[str, Any]:
     """Figure of the newest (or given) reconstruction, drawn by the backend that computed it: parent grain IPF map,
     alpha IPF with prior-beta boundaries, fit / variant / packet maps, boundary misorientation map, beta IPF key,
-    histograms (neighbour misorientation, fit, ECD, variants per grain). Returns the PNG path."""
+    histograms (neighbour misorientation, fit, ECD, variants per grain). untransformed: how alpha without a parent is
+    drawn (grey / black / white / transparent / alpha_ipf; default Settings), filled_noise: removed noise filled from
+    its grain (default true). Returns the PNG path."""
     p = _project(project)
     step = service.apply(p, "recon.figure", _clean({"map_id": map_id, "kind": kind, "recon": recon,
-                                                  "direction": direction, "key": key, "clim": clim}),
+                                                  "direction": direction, "key": key, "clim": clim,
+                                                  "untransformed": untransformed, "filled_noise": filled_noise}),
                        backend=_backend_of(p, "recon.run", map_id, recon))
     return {**_view_summary(p, step), "meta": _json_out(p, step, "meta")}
 
@@ -752,6 +760,21 @@ def rename_project(project: str, name: str, rename_folder: bool = False) -> dict
     recipe, caches, undo history and the recent-projects list keep working. Returns the new name and folder."""
     q = service.rename_project(_project(project), name, rename_folder)
     return {"name": q.info().name, "folder": q.root.name, "root": str(q.root)}
+
+
+@server.tool()
+def rename_file(project: str, map_id: str, new_name: str, apply: bool = False) -> dict[str, Any]:
+    """Rename a linked file ON DISK (+ its JEOL .txt / PRIAS sidecars) and update its link and every stored path.
+    apply=false (first): the plan (new names, problem, other projects that would lose the link) to show the user;
+    apply=true only after the user confirmed. Not undoable (rename back). For a name only in the app use
+    set_map_sheet(display_name)."""
+    from . import renaming  # noqa: PLC0415
+
+    p = _project(project)
+    if not apply:
+        return {**renaming.plan_rename(p, map_id, new_name), "next": "show this to the user; rename_file(apply=true) "
+                                                                    "after they confirmed"}
+    return renaming.rename_file(p, map_id, new_name)
 
 
 @server.tool()
@@ -1053,15 +1076,19 @@ def set_view(project: str, map_id: str | None = None, tab: Literal["alpha", "bet
              kind: str | None = None, overlays: list[str] | None = None,
              legends: dict[Literal["scale_bar", "colorbar", "ipf_key"], LegendPatch] | None = None,
              ni_color: str | None = None,
-             zoom_window_um: tuple[float, float, float, float] | None = None) -> dict[str, Any]:
+             zoom_window_um: tuple[float, float, float, float] | None = None,
+             untransformed: str | None = None, filled_noise: bool | None = None) -> dict[str, Any]:
     """Change the EBSD map view (the open EBSD tab redraws): kind (viewer_layers lists them), overlays, legends
-    {scale_bar | colorbar | ipf_key: {visible, anchor tl/tc/tr/bl/bc/br, x, y, w (fractions of the map), style
-    app/mtex/mtex_axes, length_um (0 = automatic), opacity, margin}}, ni_color (black / white / grey / transparent /
-    #rrggbb / default), zoom_window_um (x0, x1, y0, y1). A scale bar box too small for its bar is widened (notes).
+    {scale_bar | colorbar | ipf_key: {visible, anchor tl/tc/tr/bl/bc/br, x, y, w (fractions of the map: colour-bar
+    length / key width / longest automatic bar), style app/mtex/mtex_axes, length_um (0 = automatic), opacity, margin,
+    look {font, font_pt, orientation, title, ticks, number_format, box, box_color, padding_pt ...}, axes_shown
+    [x, y, z]}}, ni_color (black / white / grey / transparent / #rrggbb / default), prior-beta maps: untransformed
+    (grey / black / white / transparent / alpha_ipf / default) and filled_noise, zoom_window_um (x0, x1, y0, y1).
     Display only, not a recipe step. Returns the new view."""
     from . import viewstate  # noqa: PLC0415
 
-    return viewstate.set_view(_project(project), map_id, tab, kind, overlays, legends, ni_color, zoom_window_um)
+    return viewstate.set_view(_project(project), map_id, tab, kind, overlays, legends, ni_color, zoom_window_um,
+                              untransformed, filled_noise)
 
 
 @server.tool()
@@ -1132,16 +1159,20 @@ def set_map_sheet(project: str, map_id: str, input_state: Literal["raw", "oim_cl
                   role: Literal["tension", "middle", "compression"] | None = None,
                   material: str | None = None, process: str | None = None, heat_treatment: str | None = None,
                   notes: str | None = None,
-                  phase_map: dict[str, Literal["alpha", "beta", "other"]] | None = None) -> dict[str, Any]:
+                  phase_map: dict[str, Literal["alpha", "beta", "other"]] | None = None,
+                  display_name: str | None = None) -> dict[str, Any]:
     """Change single fields of a linked map's sheet (Files tab, Map sheet); only the fields given change, ONLY with
     values the user stated (never guessed). Build direction: angle (deg from map +x toward +y) or 3-vector. Axes:
     axis_labels = names of map x, y, z (e.g. ['L', 'S', 'T']), build_axis = which is the BD. Position: map origin in
-    the sample frame (mm), sample axes along map +x / +y. Changing what results depend on marks them stale. Undoable."""
+    the sample frame (mm), sample axes along map +x / +y. display_name: name shown in the app and used for export
+    names, file unchanged ("" = file name). Changing what results depend on marks them stale. Undoable."""
     from . import panel_ops  # noqa: PLC0415
 
     ch: dict[str, Any] = _clean({"input_state": input_state, "indexing": indexing, "role": role, "material": material,
                                  "process": process, "heat_treatment": heat_treatment, "notes": notes,
                                  "phase_map": phase_map})
+    if display_name is not None:
+        ch["display_name"] = display_name
     if build_direction_angle_deg is not None or build_direction_vector:
         ch["build_direction"] = _clean({"angle_deg": build_direction_angle_deg,
                                         "vector": tuple(build_direction_vector) if build_direction_vector else None})

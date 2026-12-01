@@ -11,6 +11,7 @@ const TOOLS_1PT = ["text", "point", "probe"];
 // legend snapping (fix 3.12): six positions on the map, default width of "auto size" items (fraction of the map width)
 const ANCHORS = ["tl", "tc", "tr", "bl", "bc", "br"];
 const AUTO_W = { scale_bar: 0.22, colorbar: 0.3, ipf_key: 0.18 };
+const LEGEND_PX_PER_PT = 4;          // = tiles.LEGEND_PX_PER_PT
 const SNAP_PX = 28;
 
 export default {
@@ -360,45 +361,29 @@ export default {
       this.zoomInfo.dataset.mode = this.hex_grid ? (cellPx >= 8 ? "hexagons" : "brick") : "square";
     },
     legendHtml(it, wpx) {
-      // every size (font, padding, bar height) follows the box width, so the whole element scales with the map
+      // fix 6.8.2: every legend is the SAME picture as in exports (legends.item_image), drawn by the server at
+      // LEGEND_PX_PER_PT pixels per point; its size follows the font size in points, not the box (legendDisplayW)
       const d = this.legend_data || {};
-      const box = (cap, pad) => `background:rgba(255,255,255,.9);border-radius:${cap / 2}px;padding:${pad};color:#000`;
-      if (it.kind === "scale_bar") {
-        // the same picture as in exports (legends.scale_bar_image, drawn by the server for this box width in um and
-        // scaled here): app / MTEX simple / MTEX with axes (phase 6.7 fix 2)
-        const wUm = wpx * this.pxToUm(1);
-        const q = new URLSearchParams({ w_um: (+wUm.toPrecision(6)).toString(), style: it.style || "app", px: "600" });
-        if (it.length_um) q.set("length", String(it.length_um));
-        if (it.opacity !== null && it.opacity !== undefined) q.set("op", String(it.opacity));
-        if (d.axes && d.axes.length) q.set("ax", d.axes.join(","));
-        return `<img src="/api/ti64/scalebar.png?${q}" draggable="false" alt="scale bar" ` +
-               `style="width:100%;display:block;pointer-events:none">`;
-      }
-      if (it.kind === "colorbar") {
-        const cap = Math.max(2, wpx / 22);
-        const cb = d.colorbar;
-        if (cb && cb.stops && cb.stops.length) {
-          const f = (v) => (v === null || v === undefined ? "" : String(+(+v).toPrecision(3)));
-          return `<div style="${box(cap, `${cap * 0.8}px ${cap}px ${cap * 0.4}px`)};font:${cap}px sans-serif;line-height:1.2">` +
-                 `<div style="height:${cap * 1.4}px;border:1px solid #000;background:linear-gradient(to right,` +
-                 `${cb.stops.join(",")})"></div><div style="display:flex;justify-content:space-between">` +
-                 `<span>${f(cb.lo)}</span><span>${f(cb.hi)}</span></div>` +
-                 `<div style="text-align:center;font-size:${cap * 0.9}px">${cb.label || ""}</div></div>`;
-        }
-        if (d.swatches && d.swatches.length) {
-          return `<div style="${box(cap, `${cap * 0.5}px ${cap}px`)};font:${cap}px sans-serif;line-height:1.2">` +
-                 d.swatches.map(([l, c]) => `<div style="display:flex;align-items:center;gap:${cap * 0.6}px;` +
-                   `margin:${cap * 0.25}px 0"><span style="display:inline-block;width:${cap * 1.4}px;` +
-                   `height:${cap * 1.2}px;background:${c};border:1px solid #666"></span>${l}</div>`).join("") + "</div>";
-        }
-        return "";              // nothing to show (orientation map): the box is hidden, never text over the map
-      }
-      if (it.kind === "ipf_key") {
-        if (d.key_url) return `<img src="${d.key_url}" draggable="false" style="width:100%;display:block;` +
-                              `background:#fff;border-radius:4px;pointer-events:none">`;
-        return "";              // no IPF colouring on this map: hidden
-      }
-      return "";
+      if (!d.pt_um || !this.extent) return "";
+      const cb = d.colorbar;
+      const hasBar = cb && cb.stops && cb.stops.length;
+      if (it.kind === "colorbar" && !hasBar && !(d.swatches && d.swatches.length)) return "";   // nothing to show
+      if (it.kind === "ipf_key" && !d.key) return "";                                          // no IPF colouring
+      const [x0, x1] = this.extent;
+      const info = { axes: d.axes || [], colorbar: hasBar ? cb.stops : null,
+                     clim: hasBar ? [cb.lo, cb.hi] : null, colorbar_label: hasBar ? (cb.label || "") : "",
+                     legend: d.swatches || [] };
+      const item = { ...it, w: it.auto ? (AUTO_W[it.kind] || it.w) : it.w };
+      const json = JSON.stringify({ item, map_w_um: x1 - x0, pt_um: d.pt_um, info, key: d.key || "" });
+      const b64 = btoa(unescape(encodeURIComponent(json))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+      return `<img src="/api/ti64/legend.png?d=${b64}" draggable="false" alt="${it.kind}" ` +
+             `style="width:100%;display:block;pointer-events:none">`;
+    },
+    // screen width of a legend picture: natural width / px per point x screen px per point
+    legendDisplayW(img) {
+      const d = this.legend_data || {};
+      if (!d.pt_um || !img || !img.naturalWidth) return 0;
+      return img.naturalWidth / LEGEND_PX_PER_PT * d.pt_um / this.pxToUm(1);
     },
     // map fractions <-> container pixels (legends are anchored to the map extent)
     mapToPx(fx, fy) {
@@ -478,12 +463,15 @@ export default {
           box.style.display = html ? "" : "none";       // nothing to draw for this map: no box at all
         };
         fill(wpx);
-        // a server-drawn picture (scale bar, IPF key) has its height only once loaded: an anchored box is placed again
-        // then, and the stored position (used by exports) follows (fix 6.7.2: the box hung below the map)
+        // a server-drawn picture has its size only once loaded: the box takes the picture's width at its point size
+        // (fix 6.8.2), an anchored box is placed again then, and the stored position (used by exports) follows
+        const fitImg = (img) => { const dw = this.legendDisplayW(img); if (dw) box.style.width = `${dw}px`; };
         for (const img of box.querySelectorAll("img")) {
-          if (img.complete) continue;
+          if (img.complete && img.naturalWidth) continue;          // placed below, after the box is in the page
           img.addEventListener("load", () => {
-            if (!it.anchor || box.dataset.dragging || !box.isConnected) return;
+            if (box.dataset.dragging || !box.isConnected) return;
+            fitImg(img);
+            if (!it.anchor) return;
             const w = parseFloat(box.style.width);
             const p = this.anchorPx(it.anchor, w, box.offsetHeight, this.marginOf(it));
             box.style.left = `${p.x}px`;
@@ -492,7 +480,7 @@ export default {
             const cur = (this.legends || [])[i];
             if (cur && (Math.abs(fx - cur.x) > 1e-4 || Math.abs(fy - cur.y) > 1e-4)) {
               this.$emit("legends", { items: (this.legends || []).map((o, j) => (j === i
-                ? { ...o, x: fx, y: fy, w: w / this.mapWidthPx(), frame: "map" } : { ...o, frame: "map" })) });
+                ? { ...o, x: fx, y: fy, frame: "map" } : { ...o, frame: "map" })) });
             }
           }, { once: true });
         }
@@ -548,8 +536,10 @@ export default {
         box.addEventListener("click", (e) => e.stopPropagation());
         box.addEventListener("dblclick", (e) => e.stopPropagation());
         this.legendBox.appendChild(box);
+        const im0 = box.querySelector("img");
+        if (im0 && im0.complete && im0.naturalWidth) fitImg(im0);
         if (it.anchor && box.style.display !== "none") {           // snapped: place it in its corner (needs height)
-          const p = this.anchorPx(it.anchor, wpx, box.offsetHeight, this.marginOf(it));
+          const p = this.anchorPx(it.anchor, parseFloat(box.style.width), box.offsetHeight, this.marginOf(it));
           box.style.left = `${p.x}px`;
           box.style.top = `${p.y}px`;
           const [fx, fy] = this.pxToMap(p.x, p.y);

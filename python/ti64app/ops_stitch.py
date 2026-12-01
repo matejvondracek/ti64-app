@@ -286,7 +286,14 @@ def _sem_export(ctx: OpContext) -> None:
     sid = ctx.step.sample_id or side.get("sample_id")
     from .ops_export import sample_prefixed  # noqa: PLC0415
 
-    stem = p.name or sample_prefixed(sid, f"mosaic_{det}" if p.stitch else Path(p.image).stem)
+    if p.stitch:
+        base = f"mosaic_{det}"
+    else:                                                # the image's display name if it has one (fix 6.8.2 item 7)
+        from .sample import export_stem  # noqa: PLC0415
+
+        key = str(Path(p.image).absolute()).lower()
+        base = export_stem(next((m for m in ctx.project.files() if m.file.lower() == key), None), Path(p.image).stem)
+    stem = p.name or sample_prefixed(sid, base)
     ext = {"png": ".png", "tiff": ".tif", "svg": ".svg", "pdf": ".pdf", "bigtiff": ".tif"}[p.format]
     ctx.out_dir.mkdir(parents=True, exist_ok=True)
     out = ctx.out_dir / f"{stem}{ext}"

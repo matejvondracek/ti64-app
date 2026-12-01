@@ -18,11 +18,13 @@ from nicegui import ui
 
 from .. import service
 from ..project import Project
+from ..sample import display_name, file_label
 from . import tiles
 from .export_dialog import export_dialog
 from .shell import check_interrupted, error, header
 from .state import GuiState, stable
 from ..legends import default_item
+from ..legends import pt_um_for
 from .viewer import MapViewer
 
 IMAGE_KINDS = ("image",)
@@ -32,9 +34,9 @@ def view_sources(p: Project) -> dict[str, str]:
     """What the View tab can open: linked images and .up2 files (by sample) and the stitched mosaics of the project."""
     out: dict[str, str] = {}
     files = [m for m in p.files() if m.kind in ("image", "up2")]
-    files.sort(key=lambda m: (m.sample_id is None, m.sample_id or "", m.kind, Path(m.file).name.lower()))
+    files.sort(key=lambda m: (m.sample_id is None, m.sample_id or "", m.kind, display_name(m).lower()))
     for m in files:
-        out[f"file:{m.id}"] = f"{m.sample_id or 'Unassigned'} / {Path(m.file).name}"
+        out[f"file:{m.id}"] = file_label(m)
     for s in reversed(p.recipe().steps):
         if s.op != "sem.stitch" or s.stale:
             continue
@@ -88,7 +90,7 @@ def load_image_source(p: Project, key: str, with_bar: bool = False) -> dict:
                 ("image number", str(t.image_number) if t.image_number is not None else "–"),
                 ("date", f"{t.date} {t.time}".strip() or "–"), ("sidecar", Path(t.txt).name if t.txt else "none")]
         return {"img": img, "ps": t.pixel_size_um, "rows": rows, "file": m.file, "strip_px": t.strip_px,
-                "title": f"{m.sample_id or 'Unassigned'} / {Path(m.file).name}", "kind": "image",
+                "title": file_label(m), "kind": "image",
                 "sample_id": m.sample_id, "token": f"{m.file}|{Path(m.file).stat().st_mtime}|{with_bar}"}
     _, sid, det = key.split(":")
     s = p.recipe().step(sid)
@@ -236,7 +238,8 @@ def view_page() -> None:
                 f"x {e.args['x'] / ps:.0f} px, y {e.args['y'] / ps:.0f} px"
                 + (f"  ({e.args['x']:.3f}, {e.args['y']:.3f} µm)" if d["ps"] else "")))
         v.on("legends", on_legends)
-        v.set(layer_url=tiles.image_url(tok), legends=legends() if d["ps"] else [], legend_data={})
+        v.set(layer_url=tiles.image_url(tok), legends=legends() if d["ps"] else [],
+              legend_data={"pt_um": pt_um_for(lay.extent[1] - lay.extent[0])})   # legend sizes in points (6.8.2)
         st["viewer"] = v
         status.text = ((f"{d['img'].shape[1]} × {d['img'].shape[0] - (d['strip_px'] if with_bar.value else 0)} px"
                         + (f" + {d['strip_px']} px info bar" if with_bar.value and d["strip_px"] else "")
@@ -264,7 +267,7 @@ def view_page() -> None:
         except Exception as e:  # noqa: BLE001
             error(e, "Could not read the .up2 header")
             return
-        title.text = f"{m.sample_id or 'Unassigned'} / {Path(m.file).name}"
+        title.text = file_label(m)
         try:
             pair = upair.paired(p, m.file)
         except Exception:  # noqa: BLE001
@@ -507,7 +510,7 @@ def view_page() -> None:
                 v.on("cursor", throttle=0.15, handler=on_cursor)
                 v.on("probe", on_probe)
                 v.on("legends", on_legends)
-            v.set(layer_url=tiles.layer_url(tok), tool="probe", legends=legends(), legend_data={},
+            v.set(layer_url=tiles.layer_url(tok), tool="probe", legends=legends(), legend_data={"pt_um": pt_um_for(ext[1] - ext[0])},
                   hex_grid=bool(L.layout.hex), cell_um=float(L.layout.dx))
             st["viewer"] = v
             compare_text()

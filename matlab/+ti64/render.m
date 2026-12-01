@@ -36,6 +36,17 @@ else
   ok = ~isnan(v);
   c(ok, :) = cm(k(ok), :);
 end
+if ismember('px_rgb', names)                          % per-measurement overrides (fix 6.8.2): NaN rows = none
+  pr = h5read(h5in, '/px_rgb')';
+  if size(pr, 1) == size(c, 1)
+    okp = all(isfinite(pr), 2);
+    c(okp, :) = pr(okp, :);
+  end
+end
+if ismember('px_clear', names)                        % transparent measurements: the figure background
+  pc = h5read(h5in, '/px_clear'); pc = pc(:) ~= 0;
+  if numel(pc) == size(c, 1), c(pc, :) = NaN; end
+end
 if ismember('ni', names)                              % not-indexed colour (fix 6.8.1): /ni mask, o.ni_rgb (NaN = none)
   m = h5read(h5in, '/ni'); m = m(:) ~= 0;
   if numel(m) == size(c, 1)

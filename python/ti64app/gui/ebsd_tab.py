@@ -113,9 +113,11 @@ GS_BETA_KINDS = ("beta_ecd", "beta_width", "beta_length")
 
 def map_options(p: Project, kinds=("ang",)) -> dict[str, str]:
     """Files for the 'Sample / file' dropdown, grouped (sorted) by sample."""
+    from ..sample import display_name, file_label  # noqa: PLC0415  (display name, fix 6.8.2 item 7)
+
     files = [m for m in p.files() if m.kind in kinds]
-    files.sort(key=lambda m: (m.sample_id is None, m.sample_id or "", Path(m.file).name.lower()))
-    return {m.id: f"{m.sample_id or 'Unassigned'} / {Path(m.file).name}" for m in files}
+    files.sort(key=lambda m: (m.sample_id is None, m.sample_id or "", display_name(m).lower()))
+    return {m.id: file_label(m) for m in files}
 
 
 BADGE_TEXT = {"changed": "● changed, not applied", "stale": "● stale", "applied": "✓ applied"}
@@ -690,7 +692,30 @@ def ebsd_page() -> None:
         ni = gs.get("ni_color", st["map"]) if st["map"] else None
         if ni:
             d["ni_color"] = ni                        # not-indexed colour of this map (fix 6.8.1 item 5)
+        if st["map"] and d["kind"] in lay.RECON_KINDS:   # prior-beta maps: untransformed alpha, filled noise (6.8.2)
+            u = gs.get("untransformed", st["map"])
+            if u:
+                d["untransformed"] = u
+            fn = gs.get("filled_noise", st["map"])
+            if fn is not None:
+                d["filled_noise"] = bool(fn)
         return lay.LayerParams(**d)
+
+    def untr_options() -> dict:
+        dflt = lay.untransformed_choice(None)
+        return {"": f"default (Settings: {lay.UNTRANSFORMED_CHOICES.get(dflt, dflt)})", **lay.UNTRANSFORMED_CHOICES}
+
+    async def set_recon_display() -> None:
+        if not st["map"] or st.get("ni_sync"):
+            return
+        u = vs["untr"].value or None
+        fn = bool(vs["filled"].value)
+        if gs.get("untransformed", st["map"]) == u and gs.get("filled_noise", st["map"]) == fn:
+            return
+        gs.set("untransformed", st["map"], u)
+        gs.set("filled_noise", st["map"], fn)
+        if kind.value in lay.RECON_KINDS:
+            await show()
 
     def ni_options() -> dict:
         dflt = load_settings().figure.not_indexed_color
@@ -731,6 +756,12 @@ def ebsd_page() -> None:
             vs["ni"].update()
             vs["ni_custom"].value = ni_custom_value()
             vs["ni_custom"].set_visibility(vs["ni"].value == "custom")
+            if "untr" in vs:
+                vs["untr"].options = untr_options()
+                vs["untr"].value = (gs.get("untransformed", st["map"]) if st["map"] else None) or ""
+                vs["untr"].update()
+                fn = gs.get("filled_noise", st["map"]) if st["map"] else None
+                vs["filled"].value = lay.filled_choice(fn)
         finally:
             st["ni_sync"] = False
 
@@ -763,7 +794,7 @@ def ebsd_page() -> None:
                         wn = ui.number(value=s_.get("width", 1.0), min=0.25, max=10, step=0.25, format="%g") \
                             .props("dense hide-bottom-space").classes("w-20").mark(f"ov_width_{o}") \
                             .tooltip("Line width factor (1 = default). On the map the line keeps this width in screen "
-                                     "pixels at every zoom ('overlay line width [px]' in 'Maps and IPF key' x factor); "
+                                     "pixels at every zoom ('overlay line width [px]' in 'Map colours' x factor); "
                                      "exports use the figure line width x factor.")
                         wn.on_value_change(lambda e, o=o: set_ov_style(o, width=float(e.value or 1)))
             if not available:
@@ -806,7 +837,9 @@ def ebsd_page() -> None:
             k = next(i for i in items if i["kind"] == "ipf_key")
             items.append({**default_item("colorbar").model_dump(), "anchor": k.get("anchor"),
                           "margin": k.get("margin"), "x": k["x"], "y": k["y"]})
-        return [i for i in items if not (i["kind"] == "ipf_key" and not ipf) and not (i["kind"] == "colorbar" and ipf)]
+        # the prior-beta IPF map has both: its IPF key and the legend of untransformed alpha / filled noise (6.8.2)
+        return [i for i in items if not (i["kind"] == "ipf_key" and not ipf)
+                and not (i["kind"] == "colorbar" and kind.value == "ipf")]
 
     def save_legends():
         gs.set("legends", st["map"], tabkey(), st["legends"])
@@ -817,11 +850,11 @@ def ebsd_page() -> None:
         ipf = kind.value in IPF_KINDS
         for k, b in lg_btns.items():
             on = any(i["kind"] == k for i in st["legends"])
-            usable = not ((k == "ipf_key" and not ipf) or (k == "colorbar" and ipf))
+            usable = not ((k == "ipf_key" and not ipf) or (k == "colorbar" and kind.value == "ipf"))
             b.props(f"color={'primary' if on and usable else 'grey-7'}")
             b.set_enabled(usable)
         lg_btns["ipf_key"].set_visibility(ipf)
-        lg_btns["colorbar"].set_visibility(not ipf)
+        lg_btns["colorbar"].set_visibility(kind.value != "ipf")
 
     def refresh_layout_menu():
         lay_menu.clear()
@@ -840,9 +873,14 @@ def ebsd_page() -> None:
                         .on_value_change(lambda e, k=it["kind"]: set_legend(k, anchor=e.value or None))
                     ui.checkbox("auto size", value=bool(it.get("auto"))).props("dense") \
                         .mark(f"legend_auto_{it['kind']}") \
-                        .tooltip("Width follows the map (scale bar 22 %, colour bar 30 %, IPF key 18 % of the map "
-                                 "width). Resizing it at its blue corner switches this off.") \
+                        .tooltip("Length of the colour bar / width of the IPF key / longest automatic scale bar "
+                                 "follow the map (colour bar 30 %, IPF key 18 %, scale bar 22 % of the map width). "
+                                 "Resizing it at its blue corner switches this off. Text size: 'Style…'.") \
                         .on_value_change(lambda e, k=it["kind"]: set_legend(k, auto=bool(e.value)))
+                    ui.button("Style…", on_click=lambda k=it["kind"]: open_style(k)).props("dense flat no-caps") \
+                        .mark(f"legend_style_{it['kind']}") \
+                        .tooltip("Font, font size in points, orientation, title, ticks, number format, box and "
+                                 "padding of this legend; 'Save as default' for new legends")
                 if it["kind"] == "scale_bar":
                     scale_bar_fields(it)
             m0 = next((i.get("margin") for i in st["legends"] if i.get("margin") is not None), None)
@@ -856,7 +894,7 @@ def ebsd_page() -> None:
     def scale_bar_fields(it: dict) -> None:
         """Scale-bar settings of this map (phase 6.7 fix 2): style, bar length, size, box opacity; the corner is the
         'position' above. New scale bars start from Settings > Scale bar."""
-        from ..legends import AUTO_W, DEFAULT_OPACITY, SCALE_BAR_STYLES  # noqa: PLC0415
+        from ..legends import SCALE_BAR_STYLES  # noqa: PLC0415
 
         with ui.column().classes("w-full gap-1 pl-2 border-l-2 border-gray-200").mark("legend_scale_bar_style"):
             ui.select(SCALE_BAR_STYLES, value=it.get("style") or "app", label="scale bar style").props("dense") \
@@ -868,20 +906,48 @@ def ebsd_page() -> None:
                     .props("dense clearable debounce=600").classes("grow").mark("sb_length") \
                     .tooltip("Empty = automatic (the longest 1 / 2 / 5 × 10ⁿ µm that fits); the label follows it") \
                     .on_value_change(lambda e: set_bar_length(float(e.value) if e.value else None, e.sender))
-                lo = sb_min_w(it)
-                sb_size = ui.number("size [% of map width]", value=round(100 * (AUTO_W["scale_bar"] if it.get("auto")
-                                                                                else it.get("w", 0.22)), 1),
-                                    min=round(100 * lo, 1), max=100, step=1).props("dense debounce=600") \
-                    .classes("w-36").mark("sb_size") \
-                    .tooltip(f"Smallest size for this bar length: {100 * lo:.1f} % (the bar and its label must fit)")
-                sb_size.on_value_change(lambda e: e.value and set_sb_size(sb_size, float(e.value)))
-            op0 = it.get("opacity")
-            with ui.row().classes("w-full items-center no-wrap gap-2"):
-                ui.label("box opacity").classes("text-xs w-20")
-                ui.slider(min=0, max=1, step=0.05,
-                          value=op0 if op0 is not None else DEFAULT_OPACITY.get(it.get("style") or "app", 0.6)) \
-                    .props("dense label").classes("grow").mark("sb_opacity") \
-                    .on("change", lambda e: set_legend("scale_bar", opacity=float(e.args)))
+                lk = it.get("look") or default_item("scale_bar").look.model_dump(mode="json")
+                ui.number("text size [pt]", value=lk.get("font_pt", 8.0), min=3, max=72, step=0.5) \
+                    .props("dense debounce=600").classes("w-32").mark("sb_font_pt") \
+                    .tooltip("Size of the label and the axis letters in points of the printed figure; arrows, bar "
+                             "thickness and padding follow it, the box fits its content (more: 'Style…')") \
+                    .on_value_change(lambda e: e.value and set_look("scale_bar", font_pt=float(e.value)))
+            if (it.get("style") or "app") == "mtex_axes":
+                shown = it.get("axes_shown") or list(load_settings().figure.scale_bar_axes)
+                labs = (lay_axis_labels() + ["x", "y", "z"])[:3]
+                with ui.row().classes("w-full items-center no-wrap gap-2").mark("sb_axes"):
+                    ui.label("arrows").classes("text-xs w-14")
+                    for a, lab in zip(("x", "y", "z"), labs):
+                        ui.checkbox(lab, value=a in shown).props("dense").mark(f"sb_axis_{a}") \
+                            .tooltip(f"map {a} axis ({lab}){': circled cross / dot' if a == 'z' else ' arrow'}") \
+                            .on_value_change(lambda e, a=a: set_axes(a, bool(e.value)))
+
+    def lay_axis_labels() -> list[str]:
+        from ..ops_export import axis_labels  # noqa: PLC0415
+
+        try:
+            return axis_labels(p, st["map"])
+        except Exception:  # noqa: BLE001
+            return ["x", "y", "z"]
+
+    def set_look(k: str, **upd) -> None:
+        it = next((i for i in st["legends"] if i["kind"] == k), None) or default_item(k).model_dump(mode="json")
+        base = it.get("look") or default_item(k).look.model_dump(mode="json")
+        set_legend(k, look={**base, **upd})
+
+    def set_axes(a: str, on: bool) -> None:
+        it = next((i for i in st["legends"] if i["kind"] == "scale_bar"), {})
+        cur = list(it.get("axes_shown") or load_settings().figure.scale_bar_axes)
+        cur = [x for x in ("x", "y", "z") if (x in cur and x != a) or (x == a and on)]
+        set_legend("scale_bar", axes_shown=cur)
+
+    def open_style(k: str) -> None:
+        from .legend_style import legend_style_dialog  # noqa: PLC0415
+
+        it = next((i for i in legend_items() if i["kind"] == k), None) or default_item(k).model_dump(mode="json")
+        legend_style_dialog(k, it.get("look"), lambda look, axes: set_legend(k, look=look, **(
+            {"axes_shown": axes} if axes is not None else {})), it.get("axes_shown"), lay_axis_labels(),
+            it.get("style"))
 
     def map_width_um() -> float | None:
         return st.get("map_w_um")
@@ -975,18 +1041,24 @@ def ebsd_page() -> None:
         info = L.info
         from ..ops_export import axis_labels  # noqa: PLC0415
 
-        d: dict = {"colorbar": None, "swatches": [], "key_url": "", "axes": axis_labels(p, st["map"])}
+        from ..legends import pt_um_for  # noqa: PLC0415
+        from .tiles import register_key_pngs  # noqa: PLC0415
+
+        x0_, x1_, _y0, _y1 = L.layout.extent
+        # pt_um: um of the map per point when the whole map is printed at Settings > figure width (fix 6.8.2)
+        d: dict = {"colorbar": None, "swatches": [], "key": "", "axes": axis_labels(p, st["map"]),
+                   "pt_um": pt_um_for(x1_ - x0_)}
         if info.get("colorbar"):
             d["colorbar"] = {"stops": info["colorbar"][:: max(1, len(info["colorbar"]) // 32)],
                              "lo": (info.get("clim") or [None, None])[0], "hi": (info.get("clim") or [None, None])[1],
                              "label": info.get("colorbar_label") or ""}
-        elif info.get("legend"):
-            d["swatches"] = [list(x) for x in info["legend"][:14]]
+        if info.get("legend"):                    # swatches; on a value map rows under the colour bar
+            d["swatches"] = [list(x) for x in info["legend"][:16]]
         if with_key and kind.value in IPF_KINDS and any(i["kind"] == "ipf_key" for i in st["legends"]):
             try:
                 pngs = await ng_run.io_bound(lay.key_pngs, p, st["map"], layer_params())
                 if pngs:
-                    d["key_url"] = key_url(pngs)
+                    d["key"] = register_key_pngs(pngs)
             except Exception as e:  # noqa: BLE001
                 error(e, "Could not draw the IPF key")
         return d
@@ -1066,9 +1138,9 @@ def ebsd_page() -> None:
         if i < 0:
             status.text = f"x {x:.2f} µm, y {y:.2f} µm: no measurement"
             return
-        # fix 5: like the OIM status bar: file Euler angles in degrees (as in the .ang / OIM), the app-frame Euler
-        # angles after the EDAX load setting (labelled), scan row / column, IQ, CI
-        from ..probe import probe, probe_text  # noqa: PLC0415
+        # fix 5: like the OIM status bar: scan row / column, x / y, Euler, IQ, CI. Fix 6.8.2 item 12: the line shows the
+        # app-frame Euler angles only; frame, load setting and the file (OIM) Euler angles are in its hover text
+        from ..probe import probe, probe_text, probe_tooltip  # noqa: PLC0415
 
         try:
             d_ = probe(p, st["map"], st["layer"].info["source"], i)
@@ -1076,7 +1148,30 @@ def ebsd_page() -> None:
             status.text = f"x {x:.2f} µm, y {y:.2f} µm | point {i} (probe failed: {ex})"
             return
         c = st["layer"].colors[i]
-        status.text = probe_text(d_) + f" | colour #{c[0]:02x}{c[1]:02x}{c[2]:02x}"
+        txt = probe_text(d_) + f" | colour #{c[0]:02x}{c[1]:02x}{c[2]:02x}"
+        st["status_tip"] = (txt, probe_tooltip(d_))
+        status.text = txt
+        status_tip_sync(txt)
+
+    def status_tip_sync(text: str) -> str:
+        """Hover text of the status line: the probe's explanation while its line is shown, none after another text
+        replaced it (bound to the status text below)."""
+        t = st.get("status_tip")
+        tip_ = t[1] if t and t[0] == text else ""
+        tt = st.get("status_tt")
+        if tt is not None and (not tip_ or tt.is_deleted):
+            if not tt.is_deleted:
+                tt.delete()
+            st["status_tt"] = tt = None
+        if tip_:
+            if tt is None:
+                with status:
+                    st["status_tt"] = ui.tooltip(tip_).classes("text-xs").props('max-width="44rem"') \
+                        .style("white-space: pre-line; overflow-wrap: anywhere").mark("viewer_status_tip")
+            else:
+                tt.text = tip_
+        return text
+    status.bind_text_to(st, "status_text", forward=status_tip_sync)
 
     def on_measure(e):
         (x0, y0), (x1, y1) = e.args["xy"]
@@ -1101,7 +1196,8 @@ def ebsd_page() -> None:
                     .mark("viewer_colorbar")
                 ui.label(f"{hi:.3g} {info.get('colorbar_label') or ''}").classes("text-xs")
             for lab, col in (info.get("legend") or [])[:6]:
-                ui.html(f'<div style="width:12px;height:10px;background:{col};border:1px solid #999"></div>')
+                if col:                                # rows without a colour are text only (fix 6.8.2)
+                    ui.html(f'<div style="width:12px;height:10px;background:{col};border:1px solid #999"></div>')
                 ui.label(lab).classes("text-xs")
             if info.get("keys"):
                 ui.label(" · ".join(f"{ph.replace('Ti ', '')}: {k['key']} ∥ {k.get('direction_label', k['direction'])}"
@@ -1201,8 +1297,11 @@ def ebsd_page() -> None:
         if kind.value in IPF_KINDS and any(i["kind"] == "ipf_key" for i in st["legends"]) and viewer["v"]:
             # the IPF key after the map is on screen (first MATLAB figure render of an engine takes ~45 s, fix 3.8)
             viewer["v"].set(legend_data=await legend_data(L))
-        status.text = (f"{st['map']}: {L.layout.lut.shape[0]} rows, {'hex' if L.layout.hex else 'square'} grid, "
-                       f"step {L.layout.dx:.3g} µm; axes {axes_text()}; {L.info.get('title', '')}")
+        mi_ = p.file(st["map"])                        # its display name if it has one (fix 6.8.2 item 7)
+        status.text = (f"{(mi_.display_name if mi_ else None) or st['map']}: {L.layout.lut.shape[0]} rows, "
+                       f"{'hex' if L.layout.hex else 'square'} grid, "
+                       f"step {L.layout.dx:.3g} µm; axes {axes_text()}; {L.info.get('title', '')}"
+                       + recon_info_text(L))
         sk._caption()                                  # the KAM section compares with the kind shown (fix 5)
         await prepare_original(L)
 
@@ -1571,7 +1670,7 @@ def ebsd_page() -> None:
                 return out
 
             # 2 maps and IPF key
-            with Section(gs, "ipf", "Maps and IPF key", "palette") as si:
+            with Section(gs, "ipf", "Map colours", "palette") as si:
                 s = load_settings().figure
                 for ph in ("Ti (alpha)", "Ti (beta)"):
                     k = s.ipf.get(ph) or IpfKeySetting()
@@ -1610,6 +1709,26 @@ def ebsd_page() -> None:
                     vs["ni_custom"].set_visibility(vs["ni"].value == "custom")
                 vs["ni"].on_value_change(lambda e: set_ni())
                 vs["ni_custom"].on_value_change(lambda e: set_ni())
+                # fix 6.8.2 items 1, 11: prior-beta maps (parent IPF, fit, variant, packet), per map, in exports too
+                with ui.row().classes("w-full no-wrap gap-2 items-end"):
+                    vs["untr"] = ui.select(untr_options(), value=(gs.get("untransformed", st["map"]) if st["map"]
+                                                                  else None) or "",
+                                           label="prior β maps: untransformed α") \
+                                               .classes("grow").props("dense").mark("untransformed_color").tooltip(
+                            "Alpha grains the reconstruction gave no parent (no Burgers-consistent neighbour, isolated, "
+                            "at the map edge ...) keep their alpha orientation. Draw them grey, black, white, hidden or "
+                            "in their alpha IPF colours on every prior-β map ('prior β' tab: parent IPF, fit, variant, "
+                            "packet) and in exports. Retained β stays β. Default: Settings > Figure style.")
+                vs["filled"] = ui.checkbox("fill removed noise from its grain",
+                                           value=lay.filled_choice(gs.get("filled_noise", st["map"])
+                                                                   if st["map"] else None)) \
+                                                                       .props("dense").mark("filled_noise").tooltip(
+                        "The reconstruction removes indexed grains of <= 2 pixels as noise (its own cleanup). Ticked: "
+                        "those pixels take the parent orientation and grain of the grain they lie in (majority of the "
+                        "neighbours). Unticked: shown as not indexed, as before. Grain statistics are the same either "
+                        "way (they come from the grains).")
+                vs["untr"].on_value_change(lambda e: set_recon_display())
+                vs["filled"].on_value_change(lambda e: set_recon_display())
                 ui.label("OIM axes: X = −A2, Y = −A1, Z = −A3 (EDAX setting 2): IPF-X = OIM IPF along A2, IPF-Y = "
                          "along A1, IPF-Z = OIM [001].").classes("text-xs ti-muted").mark("ipf_oim_axes")                     .tooltip("Checked against OIM Analysis on JU04_area4 (docs/orientation_check.md): app x (right) = "
                              "−A2, app y (down) = −A1, app z (into the screen) = −A3. A direction and its opposite have "
@@ -1748,11 +1867,17 @@ def ebsd_page() -> None:
                     sr.num("mergeThreshold", "merge threshold [°]", g(lr, "mergeThreshold", default=3.0), step=0.5,
                            min=0)
                 sr.num("inclusionMaxSize", "inclusions < [px]", g(lr, "inclusionMaxSize", default=5), step=1, min=0)
+                # fix 6.8.2 item 2: optional second voting round for the grains left untransformed
+                with ui.row().classes("w-full no-wrap gap-2 items-end"):
+                    sr.check("reconsider", "reconsider left-over grains", bool(g(lr, "reconsider", default=False))).classes("grow")
+                    sr.num("reconsiderThreshold", "threshold [°]", g(lr, "reconsiderThreshold", default=2.5), step=0.5,
+                           min=0.5).classes(remove="w-full", add="w-28 shrink-0").bind_visibility_from(sr.fields["reconsider"], "value")
 
                 def rparams() -> dict:
                     d = {"method": sr.v("method"), "segAngle": sr.v("segAngle"), "orMode": sr.v("orMode"),
                          "orMaxDev": sr.v("orMaxDev"), "mergeMode": sr.v("mergeMode"),
-                         "mergeThreshold": sr.v("mergeThreshold"), "inclusionMaxSize": int(sr.v("inclusionMaxSize") or 0)}
+                         "mergeThreshold": sr.v("mergeThreshold"), "inclusionMaxSize": int(sr.v("inclusionMaxSize") or 0),
+                         "reconsider": bool(sr.v("reconsider")), "reconsiderThreshold": sr.v("reconsiderThreshold") or 2.5}
                     if sr.v("method") == "variantGraph":
                         d.update(vgThreshold=sr.v("threshold"), vgTolerance=sr.v("tolerance"))
                     else:
@@ -2261,7 +2386,8 @@ def ebsd_page() -> None:
         return {"method": r_.method, "threshold": r_.vgThreshold if vg_ else r_.graphThreshold,
                 "tolerance": r_.vgTolerance if vg_ else r_.graphTolerance, "segAngle": r_.segAngle,
                 "orMode": r_.orMode, "orMaxDev": r_.orMaxDev, "mergeMode": r_.mergeMode,
-                "mergeThreshold": r_.mergeThreshold, "inclusionMaxSize": r_.inclusionMaxSize}
+                "mergeThreshold": r_.mergeThreshold, "inclusionMaxSize": r_.inclusionMaxSize,
+                "reconsider": r_.reconsider, "reconsiderThreshold": r_.reconsiderThreshold}
     sr.track(p, lambda: service.latest_step(p, ("recon.run",), map_id=st["map"]), recon_rec)
 
     def gs_step():
@@ -2520,6 +2646,35 @@ def grains_summary(p: Project, step) -> None:
     _table(rows, "grains_summary")
 
 
+def recon_info_text(L) -> str:
+    """'; untransformed α 0.92 % of indexed px (grey)' for the map info line of a prior-beta layer (fix 6.8.2)."""
+    rd = (L.meta or {}).get("recon_display") or (L.info.get("meta") or {}).get("recon_display")
+    if not rd:
+        return ""
+    txt = (f"; untransformed α {rd.get('untransformed_pct', 0):.2f} % of indexed px "
+           f"({lay.UNTRANSFORMED_CHOICES.get(rd.get('untransformed'), rd.get('untransformed'))})")
+    if rd.get("filled_px"):
+        txt += f"; removed noise {'filled' if rd.get('filled_noise') else 'not filled'} ({rd['filled_px']:,} px)"
+    return txt
+
+
+def recon_state_rows(s: dict) -> list[tuple[str, str]]:
+    """Untransformed alpha, filled noise and the second voting round of a reconstruction summary (fix 6.8.2)."""
+    c = s.get("state_counts") or {}
+    rows = []
+    if "untransformed_pct" in s:
+        rows.append(("untransformed α (no parent)", f"{s['untransformed_pct']:.2f} % of the indexed pixels "
+                                                     f"({c.get('untransformed_alpha', 0):,} px)"))
+    if "filled_noise" in c:
+        rows.append(("removed noise filled from its grain", f"{c['filled_noise']:,} px ({s.get('filled_noise_pct', 0):.2f} %)"
+                     + (f"; {c.get('removed_noise', 0):,} px could not be reached" if c.get("removed_noise") else "")))
+    if s.get("reconsider"):
+        rows.append(("second voting round", f"{s.get('reconsider_grains', 0)} grains / {s.get('reconsider_px', 0):,} px "
+                                            f"got a parent; child grains {s.get('reconsider_child_grains_before')} -> "
+                                            f"{s.get('reconsider_child_grains_after')}"))
+    return rows
+
+
 def recon_summary(p: Project, step) -> None:
     s = json.loads((p.root / step.outputs["summary"].path).read_text(encoding="utf-8"))
     dev = s.get("or_dev_deg")
@@ -2528,6 +2683,7 @@ def recon_summary(p: Project, step) -> None:
     rows = [("backend", s["backend"]), ("OR", or_txt),
             ("prior β grains ≥ ECD min (all fragments)", f"{s['n_grains_min_ecd']} ({s['n_grains_all']})"),
             ("reconstructed α area", f"{100 * s['rec_frac']:.1f} %"),
+            *recon_state_rows(s),
             ("mean fit / fit > bad", f"{s['mean_fit_deg']:.2f}° / {100 * s['bad_fit_frac']:.1f} %"),
             ("fit quantiles 10/25/50/75/90 %", ", ".join(f"{v:.2f}" for v in s["fit_quantiles"])),
             ("area-weighted ECD", f"{s['ecd_aw_um']:.1f} µm"),

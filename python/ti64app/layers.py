@@ -58,6 +58,10 @@ class LayerParams(BaseModel):
     clim: tuple[float, float] | None = None
     highlight_ni: bool = False                # not-indexed points drawn magenta (cleanup panel toggle, fix 5)
     ni_color: str | None = None               # not-indexed colour of this map (None = Settings default, fix 6.8.1)
+    # prior-beta maps (fix 6.8.2 items 1, 11): untransformed alpha grey | black | white | transparent | alpha_ipf |
+    # '#rrggbb' (None = Settings default) and removed noise shown filled from its grain (None = Settings default)
+    untransformed: str | None = None
+    filled_noise: bool | None = None
 
 
 NI_RGBA = (255, 0, 255, 255)
@@ -92,6 +96,78 @@ def set_not_indexed(project: Project, src: str, spec, choice: str | None) -> Non
     spec.ni_mask = ni
     spec.ni_rgb = rgb
     spec.ni_transparent = rgb is None
+
+
+UNTRANSFORMED_CHOICES = {"grey": "grey", "black": "black", "white": "white", "transparent": "hidden (transparent)",
+                         "alpha_ipf": "α IPF colours"}
+
+
+def untransformed_choice(choice: str | None) -> str:
+    c = (choice or "").strip().lower()
+    if not c:
+        c = (getattr(load_settings().figure, "untransformed_color", "") or "grey").strip().lower()
+    if c in UNTRANSFORMED_CHOICES or (c.startswith("#") and len(c) == 7):
+        return c
+    return "grey"
+
+
+def filled_choice(v: bool | None) -> bool:
+    return bool(getattr(load_settings().figure, "filled_noise", True)) if v is None else bool(v)
+
+
+def recon_display(spec, st: np.ndarray, kind: str, untransformed: str | None, filled: bool | None,
+                  alpha_rgb=None) -> dict:
+    """How a prior-beta map draws the pixels the reconstruction did not give a parent (fix 6.8.2 items 1, 11), the
+    same for every recon kind, both backends, the viewer and exports:
+      untransformed alpha (state 3)  grey (default) / black / white / transparent / alpha IPF colours (alpha_rgb(), the
+                                     child map's IPF colours from the backend) / '#rrggbb' -> spec.px_rgb / px_clear
+      filled noise (state 5)         drawn as its grain (default) or, unfilled, as not indexed (spec.ni_mask); the
+                                     fit map has no fit there, so it is always drawn as not indexed
+    Retained beta stays beta. Adds legend rows (text-only rows have rgb None). Returns what was applied."""
+    from .backends.base import RECON_FILLED, RECON_UNTRANSFORMED  # noqa: PLC0415
+
+    st = np.asarray(st).astype(int).ravel()
+    n = st.size
+    u = st == RECON_UNTRANSFORMED
+    f = st == RECON_FILLED
+    choice = untransformed_choice(untransformed)
+    show_filled = filled_choice(filled)
+    legend = list(spec.legend or [])
+    if u.any():
+        if choice == "alpha_ipf" and alpha_rgb is not None:
+            a = np.asarray(alpha_rgb(), float).reshape(-1, 3)
+            px = np.full((n, 3), np.nan)
+            if a.shape[0] == n:
+                px[u] = a[u]
+            spec.px_rgb = px
+            legend.append(("untransformed α (no parent): α IPF colours", None))
+        elif choice == "transparent":
+            spec.px_clear = u
+            legend.append(("untransformed α (no parent): not shown", None))
+        else:
+            rgb = NI_CHOICES.get(choice) if choice in NI_CHOICES else ni_color_rgb(choice)[1]
+            px = np.full((n, 3), np.nan)
+            px[u] = rgb
+            spec.px_rgb = px
+            legend.append(("untransformed α (no parent)", tuple(float(c) for c in rgb)))
+    if f.any():
+        if show_filled and kind != "recon_fit":
+            legend.append(("removed noise: filled from its grain", None))
+        else:
+            m = f if spec.ni_mask is None or np.asarray(spec.ni_mask).size != n else (np.asarray(spec.ni_mask) | f)
+            spec.ni_mask = m
+            if spec.rgb is not None:
+                spec.rgb = np.array(spec.rgb, float, copy=True)
+                spec.rgb[f] = np.nan
+            if spec.values is not None:
+                spec.values = np.where(f, np.nan, np.asarray(spec.values, float))
+            if spec.ni_rgb is not None and not spec.ni_transparent:
+                legend.append(("removed noise (not indexed)" if kind != "recon_fit" else "removed noise (no fit)",
+                               tuple(float(c) for c in spec.ni_rgb)))
+    spec.legend = legend
+    return {"untransformed": choice, "filled_noise": show_filled, "untransformed_px": int(u.sum()),
+            "untransformed_pct": round(100.0 * float(u.sum()) / max(int((st != 0).sum()), 1), 3),
+            "filled_px": int(f.sum())}
 
 
 def _highlight(project: Project, src: str, colors: np.ndarray) -> np.ndarray:
@@ -180,6 +256,24 @@ def _recon_spec(ctx, map_id: str, lp: LayerParams):
     return spec, handle, meta, rid
 
 
+def recon_layer_display(ctx, map_id: str, lp: LayerParams, spec, meta: dict, rid: str, handle) -> None:
+    """recon_display() for a prior-beta layer: the state of the recon.run map, alpha IPF colours of its source."""
+    from .ops_ebsd import _ipf_vector, step_npz  # noqa: PLC0415
+    from .ops_recon import ALPHA  # noqa: PLC0415
+
+    pm = step_npz(ctx, rid, "ebsd")
+    if "prop_recon_state" not in pm:
+        return
+    style = load_settings().figure
+
+    def alpha_rgb():
+        s = (lp.ipf_keys or {}).get(ALPHA) or style.ipf.get(ALPHA) or IpfKeySetting()
+        vec = _ipf_vector(ctx.project.sample(map_id), s.direction, s.custom_vector)
+        return ctx.backend.ipf_colors(handle(), ALPHA, s.key, vec)
+    meta["recon_display"] = recon_display(spec, pm["prop_recon_state"], lp.kind, lp.untransformed, lp.filled_noise,
+                                          alpha_rgb)
+
+
 def layer_spec(ctx, map_id: str, lp: LayerParams):
     """(RenderSpec without overlays, lazy handle, meta, source step of the pixel data)."""
     from .ops_ebsd import FigureParams, figure_spec  # noqa: PLC0415
@@ -187,6 +281,7 @@ def layer_spec(ctx, map_id: str, lp: LayerParams):
     if lp.kind in RECON_KINDS:
         spec, handle, meta, src = _recon_spec(ctx, map_id, lp)
         set_not_indexed(ctx.project, src, spec, lp.ni_color)
+        recon_layer_display(ctx, map_id, lp, spec, meta, src, handle)
         return spec, handle, meta, src
     fp = FigureParams(map_id=map_id, kind=lp.kind, source=lp.source, grains=lp.grains, values=lp.values,
                       phases=lp.phases, key=lp.key, direction=lp.direction, custom_vector=lp.custom_vector,
@@ -339,7 +434,7 @@ def get_layer(project: Project, map_id: str, lp: LayerParams, backend: str | Non
         info = {"title": spec.title, "colorbar_label": spec.colorbar_label,
                 "clim": list(cinfo["clim"]) if cinfo.get("clim") else None, "cmap": cinfo.get("cmap"),
                 "colorbar": [_hex(c / 255.0) for c in cinfo["colorbar"]] if cinfo.get("colorbar") is not None else None,
-                "legend": [(l, _hex(c)) for l, c in spec.legend], "keys": meta.get("keys"),
+                "legend": [(l, _hex(c) if c is not None else None) for l, c in spec.legend], "keys": meta.get("keys"),
                 "warnings": meta.get("warnings", []), "source": src, "backend": ctx.backend.name,
                 "meta": json.loads(json.dumps(meta, default=str))}
         f.parent.mkdir(parents=True, exist_ok=True)

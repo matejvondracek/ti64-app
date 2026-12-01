@@ -11,7 +11,9 @@ Source code: `matlab_reference/EBSD_part2.m` (MTEX 6.1, last edited 2026-10-11; 
    Plotting convention: `how2plot.east = xvector; how2plot.outOfScreen = -zvector`.
 2. **Noise cleanup** (on ALL pixels, not `ebsd('indexed')`, so grains don't grow into voids):
    `calcGrains(ebsdRaw, 'angle', 3*degree)`; remove indexed grains with <= 2 px and
-   not-indexed regions with <= 4 px; their pixels are refilled by neighbours in the next step.
+   not-indexed regions with <= 4 px; the grains of the next step cover their pixels. The app (fix 6.8.2, D40) also
+   fills the removed indexed pixels in the parent MAP from the grain they lie in (majority of reconstructed
+   neighbours, state filled_noise); grain statistics are unchanged.
 3. **Alpha grains**: `calcGrains(ebsd, 'angle', 1.5*degree)`, then `smooth(grains, 5)`.
 4. **Cache**: save `ebsdRaw, keep, grainIdKept, grains` to `<name>_mtexcache.mat` (-v7.3, no compression),
    keyed by file name + date + cleanup and segmentation parameters; reload when the key matches.

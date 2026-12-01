@@ -16,7 +16,8 @@ from typing import Any, Literal
 import numpy as np
 from pydantic import BaseModel, Field
 
-from .backends.base import ChartSpec, RECON_TRANSFORMED, ReconData, ReconParams, RenderSpec
+from .backends.base import (ChartSpec, RECON_FILLED, RECON_NOT_INDEXED, RECON_STATE_NAMES, RECON_TRANSFORMED,
+                            ReconData, ReconParams, RenderSpec)
 from .modules.recon_analysis import grain_mean_parent, grain_shape, ti_variants, variant_stats
 from .ops_ebsd import _ipf_vector, direction_label, resolve_source, step_npz
 from .service import OpContext, op
@@ -53,7 +54,31 @@ class ReconRunParams(BaseModel):
 
 SUMMARY_KEYS = ("or_dev_deg", "or_used", "n_noise_px", "n_child_grains", "n_grains_min_ecd", "n_grains_all",
                 "rec_frac", "mean_fit_deg", "bad_fit_frac", "ecd_aw_um", "bridged_pct", "split_pct",
-                "fit_quantiles", "mis_share", "sweep", "beta_added")
+                "fit_quantiles", "mis_share", "sweep", "beta_added", "reconsider", "reconsider_grains", "reconsider_px",
+                "reconsider_lost_grains", "reconsider_child_grains_before", "reconsider_child_grains_after")
+
+
+def stats_grain_ids(pmap: dict) -> np.ndarray:
+    """Parent grain id per pixel for grain statistics: filled noise pixels (RECON_FILLED) count for none, so
+    calipers, intercepts and textures are those of the reconstruction itself (fix 6.8.2 item 11)."""
+    pg = np.asarray(pmap["prop_parent_grain"]).astype(np.int64)
+    st = pmap.get("prop_recon_state") if hasattr(pmap, "get") else None
+    if st is None:
+        try:
+            st = pmap["prop_recon_state"]
+        except KeyError:
+            return pg
+    return np.where(np.asarray(st).astype(int) == RECON_FILLED, 0, pg)
+
+
+def state_summary(st: np.ndarray) -> dict:
+    """Pixel counts per reconstruction state and the untransformed-alpha share of the indexed pixels."""
+    st = np.asarray(st).astype(int)
+    counts = {n: int((st == c).sum()) for c, n in enumerate(RECON_STATE_NAMES)}
+    indexed = int((st != RECON_NOT_INDEXED).sum())
+    return {"state_counts": counts, "indexed_px": indexed,
+            "untransformed_pct": round(100.0 * counts["untransformed_alpha"] / max(indexed, 1), 3),
+            "filled_noise_pct": round(100.0 * counts["filled_noise"] / max(indexed, 1), 3)}
 
 
 def _beta_lattice(ctx: OpContext, base_key: str = "params") -> None:
@@ -87,14 +112,20 @@ def _recon_run(ctx: OpContext) -> None:
     child = step_npz(ctx, src, "ebsd")
 
     st = pmap.props["recon_state"].astype(np.int8)
-    pg = pmap.props["parent_grain"].astype(np.int64)
+    pg_all = pmap.props["parent_grain"].astype(np.int64)
+    pg = np.where(st == RECON_FILLED, 0, pg_all)                 # statistics without the filled noise (fix 6.8.2)
     fit = pmap.props["recon_fit"].astype(float)
-    cq = np.where((st == RECON_TRANSFORMED)[:, None], child["quat"], np.nan)
-    var = ti_variants(cq, grain_mean_parent(pg, rd.grain))
-    vstats = variant_stats(pg, var["variant"], var["packet"], fit, p.variant_min_share)
+    # variant / packet maps: filled noise pixels get the variant of their own measured orientation in their grain
+    cq = np.where(((st == RECON_TRANSFORMED) | (st == RECON_FILLED))[:, None], child["quat"], np.nan)
+    var = ti_variants(cq, grain_mean_parent(pg_all, rd.grain))
+    vs = {k: np.where(st == RECON_FILLED, 0, v) if k in ("variant", "packet") else v for k, v in var.items()}
+    vstats = variant_stats(pg, vs["variant"], vs["packet"], fit, p.variant_min_share)
     bd = sheet.build_direction.unit_vector if sheet.build_direction else None     # None: shape vs BD skipped
     shape = grain_shape(pmap.x, pmap.y, pg, rd.grain, bd, pmap.step_um, p.min_px, p.params.histMinECD)
-    ok = ~np.isnan(var["c_dev_deg"])
+    ok_t = (st == RECON_TRANSFORMED)
+    var = {k: (np.where(ok_t | (st == RECON_FILLED), v, np.nan) if k in ("c_dev_deg", "a_dev_deg") else v)
+           for k, v in var.items()}
+    ok = ~np.isnan(var["c_dev_deg"]) & ok_t
     summary = {k: res[k] for k in SUMMARY_KEYS if k in res}
     summary.update(
         backend=ctx.backend.name, map_id=p.map_id, input_state=sheet.input_state, source=src,
@@ -102,8 +133,7 @@ def _recon_run(ctx: OpContext) -> None:
                 if p.params.orMode == "limit" else f"orMode {p.params.orMode}",
         sweep_configs=[list(c) for c in p.params.sweep],
         sweep_columns=["grains >= histMinECD", "ECD area-weighted (um)", "bridged steps (%)", "split noise (%)"],
-        state_counts={n: int((st == c).sum()) for c, n in enumerate(
-            ("not_indexed", "removed_noise", "reconstructed_alpha", "untransformed_alpha", "retained_beta"))},
+        **state_summary(st),
         variants={"numbering": "12 ideal Burgers variants: packet = {110}beta || (0001)alpha (1..6), "
                                "variant = 2 (packet - 1) + j (decisions D13)",
                   "c_dev_deg_p50_p90": np.percentile(var["c_dev_deg"][ok], [50, 90]).tolist() if ok.any() else None,
@@ -138,6 +168,8 @@ class ReconFigureParams(BaseModel):
     clim: tuple[float, float] | None = None
     width_cm: float | None = None             # default: Settings
     dpi: int | None = None
+    untransformed: str | None = None          # grey | black | white | transparent | alpha_ipf (None = Settings)
+    filled_noise: bool | None = None          # removed noise filled from its grain (None = Settings)
 
 
 def _ipf_choice(p, sheet, style, phase):
@@ -279,6 +311,18 @@ def recon_figure(ctx: OpContext, p: ReconFigureParams, rstep_id: str, out_png) -
         h = np.asarray(s["n_variants_hist"], float)[1:]
         return chart(ChartSpec(np.arange(1, 13.0), h, 0.8, "number of α variants in a prior β grain", "grains",
                                f"variants above {100 * s['min_share']:g} % of the grain"))
+    if p.kind in ("parent_ipf", "fit", "variant", "packet"):     # untransformed alpha / filled noise (fix 6.8.2)
+        from .layers import recon_display, set_not_indexed  # noqa: PLC0415
+
+        set_not_indexed(ctx.project, rstep_id, spec, None)
+        src0 = rstep.params["source"]
+
+        def alpha_rgb():
+            k2, _d2, v2 = _ipf_choice(ReconFigureParams(map_id=p.map_id, kind="alpha_parent_gb"), sheet, style, ALPHA)
+            return ctx.backend.ipf_colors(ctx.use(src0), ALPHA, k2, v2)
+        meta["recon_display"] = recon_display(spec, pmap["prop_recon_state"],
+                                              "recon_fit" if p.kind == "fit" else p.kind, p.untransformed,
+                                              p.filled_noise, alpha_rgb)
     ctx.backend.render(rh, spec, out_png)
     return meta
 

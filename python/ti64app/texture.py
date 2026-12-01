@@ -257,6 +257,12 @@ def _npz(project: Project, step_id: str, output: str) -> dict:
         return {k: z[k] for k in z.files}
 
 
+def recon_state_of(d: dict):
+    """Reconstruction state per pixel of a recon.run map output (None for other maps)."""
+    st = d.get("prop_recon_state")
+    return None if st is None else np.asarray(st).astype(int)
+
+
 def _in_roi(project: Project, roi_id: str, x: np.ndarray, y: np.ndarray) -> np.ndarray:
     from .annotations import ROI_TYPES, find  # noqa: PLC0415
 
@@ -328,12 +334,17 @@ def map_set(project: Project, map_id: str, phase: str, weighting: str, roi_id: s
             pid = int(np.bincount(ph_t.astype(np.int64)).argmax()) if ph_t.size else max(names, default=1) + 1
         rz = _npz(project, rid, "recon")
         pix = d.get("prop_parent_grain")
+        st_r = d.get("prop_recon_state")
+        if pix is not None and st_r is not None:      # filled noise is not part of the reconstruction (fix 6.8.2)
+            pix = np.where(np.asarray(st_r).astype(int) == 5, 0, pix)
         gtab = None
         if pix is not None:
             gtab = {"pix": pix.astype(np.int64), "id": rz["grain_id"], "q": rz["grain_mean_quat"],
                     "ecd": rz["grain_ecd_um"], "phase": np.full(len(rz["grain_id"]), pid)}
     x, y, q, ph = d["x"], d["y"], d["quat"], d["phase"]
     sel = (ph == pid) & np.isfinite(q[:, 0])
+    if recon_state_of(d) is not None:
+        sel &= recon_state_of(d) != 5                # prior-beta texture without the filled noise (fix 6.8.2)
     if roi_id:
         sel &= _in_roi(project, roi_id, x, y)
         used["roi"] = roi_id

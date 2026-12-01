@@ -423,7 +423,8 @@ def context_text(project_root: Path) -> str:
     if m is not None:
         mt = (gs.get("mtab") or {}).get(m.id, "alpha")
         kinds = (gs.get("layer") or {}).get(m.id) or {}
-        where += (f" Map: {m.id} (file {Path(m.file).name}, sample {m.sample_id or 'unassigned'}, "
+        where += (f" Map: {m.id}" + (f" '{m.display_name}'" if getattr(m, "display_name", None) else "")
+                  + f" (file {Path(m.file).name}, sample {m.sample_id or 'unassigned'}, "
                   f"{'missing file' if not Path(m.file).is_file() else 'linked'})")
         if tab == "/ebsd":
             where += f"; map tab {'prior beta' if mt == 'beta' else 'Map (alpha)'}"

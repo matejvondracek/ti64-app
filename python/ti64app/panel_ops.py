@@ -32,7 +32,8 @@ def edit_map_sheet(project: Project, map_id: str, changes: dict[str, Any]) -> di
     """Set map-sheet fields of one file (only those given; nested ones merged). One undo entry.
     changes: input_state, build_direction {angle_deg | vector}, position {origin_X_mm, ..., map_x_axis, map_y_axis},
     axes {mode, x_label, y_label, z_label, build_axis}, indexing, role, notes, phase_map, material, process,
-    heat_treatment, bending {outer_span_mm, inner_span_mm, width_mm, thickness_mm, load_N}."""
+    heat_treatment, bending {outer_span_mm, inner_span_mm, width_mm, thickness_mm, load_N}, display_name (the name
+    shown in the app and used for export names; "" = the file name again)."""
     m = project.file(map_id)
     if m is None:
         raise KeyError(f"no file {map_id!r} in the project")
@@ -106,7 +107,8 @@ def auto_assign_proposal(project: Project, only_unassigned: bool = True) -> list
     """As the Files tab's 'Auto-assign': for each (unassigned) file the sample ID suggested from its file / folder
     name (None = no suggestion)."""
     files = [m for m in project.files() if m.sample_id is None] if only_unassigned else project.files()
-    return [{"map_id": m.id, "file": Path(m.file).name, "kind": m.kind, "current": m.sample_id,
+    return [{"map_id": m.id, "file": Path(m.file).name, **({"display_name": m.display_name} if m.display_name else {}),
+             "kind": m.kind, "current": m.sample_id,
              "suggested_sample": suggest_sample_id(m.file)} for m in files]
 
 
@@ -231,7 +233,8 @@ def allowed_path(project: Project, name: str) -> Path:
             fr = f.resolve()
             if r == fr or (r.suffix.lower() == ".txt" and r.with_suffix("") == fr.with_suffix("")):
                 return r
-    by_name = [f for f in linked.values() if f.name == name]
+    by_name = [f for f in linked.values() if f.name == name] or \
+        [Path(m.file) for m in project.files() if m.display_name and m.display_name == name]   # display name
     if len(by_name) == 1:
         return by_name[0]
     raise PermissionError(f"{name!r} is not a file of this project: give a map / file id (project_summary), the name "

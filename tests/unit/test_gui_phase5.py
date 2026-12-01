@@ -66,7 +66,8 @@ async def test_viewer_layer_overlay_and_export_dialog(gproj, tmp_path):
     e = exportlog.load(gproj.root)[-1]                                    # ... but logged
     assert e.op == "export.map" and e.params["overlays"] == ["hagb"] and e.file == str(target)
     assert e.params["layer"]["ipf_keys"]["Ti (alpha)"]["key"] == "ipfHKLKey"
-    assert target.is_file() and target.with_suffix(".json").is_file()
+    assert target.is_file() and not target.with_suffix(".json").exists()     # JSON in the project (fix 6.8.2)
+    assert (gproj.root / e.sidecar).is_file()
     assert gproj.gui_state()["export"]["map"]["format"] == "png"           # last choices remembered
     assert gproj.gui_state()["export_folder"] == str(target.parent)       # last folder per project (fix 3.3)
     assert [it["kind"] for it in e.params["legends"]] == ["scale_bar"]   # as shown on the map (WYSIWYG)

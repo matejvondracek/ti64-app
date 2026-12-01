@@ -123,7 +123,8 @@ def gui_context() -> dict:
     from ..sample import indexing_label  # noqa: PLC0415
 
     lab = indexing_label(m)
-    return {"tab": g.get("tab"), "file": (f"{m.id} ({Path(m.file).name}, {m.kind}"
+    return {"tab": g.get("tab"), "file": (f"{m.id}" + (f" '{m.display_name}'" if m.display_name else "")
+                                          + f" ({Path(m.file).name}, {m.kind}"
                                           + (f", indexing {lab}" if lab else "") + ")" if m else fid),
             "map tab": {"alpha": "Map", "beta": "prior β"}.get(mt, mt) if g.get("tab") == "/ebsd" else None,
             "map kind shown": (g.get("layer", {}).get(fid) if isinstance(g.get("layer"), dict) and
@@ -769,7 +770,7 @@ def _scale_bar_settings(s, save) -> None:
     import base64  # noqa: PLC0415
     import io  # noqa: PLC0415
 
-    from ..legends import DEFAULT_OPACITY, SCALE_BAR_STYLES, scale_bar_image  # noqa: PLC0415
+    from ..legends import DEFAULT_OPACITY, SCALE_BAR_STYLES  # noqa: PLC0415
     from ..settings import ScaleBarSettings  # noqa: PLC0415
 
     sbs = s.figure.scale_bar_style
@@ -787,23 +788,36 @@ def _scale_bar_settings(s, save) -> None:
                         .tooltip("Empty = automatic nice length (1 / 2 / 5 × 10ⁿ µm); the label follows it")
                     corner = ui.select(corners, value=sbs.corner, label="corner").props("dense").classes("w-36") \
                         .mark("set_sb_corner")
-                    size = ui.number("size (1 = 22 % of the map width)", value=sbs.size, min=0.2, max=4, step=0.1) \
+                    size = ui.number("auto length (1 = up to 18 % of the map)", value=sbs.size, min=0.2, max=4,
+                                     step=0.1) \
                         .props("dense debounce=600").classes("w-52").mark("set_sb_size")
                 with ui.row().classes("w-full items-center no-wrap gap-2"):
                     ui.label("box opacity").classes("text-xs w-20")
                     op = ui.slider(min=0, max=1, step=0.05, value=sbs.opacity if sbs.opacity is not None
                                    else DEFAULT_OPACITY[sbs.style]).props("dense label").classes("grow") \
                         .mark("set_sb_opacity")
-            prev = ui.image().classes("w-56 shrink-0 rounded").style("background: #6f9a8a") \
+            prev = ui.image().classes("w-64 shrink-0 rounded").style("background: #6f9a8a") \
                 .mark("set_sb_preview").tooltip("Preview: drawn by the same code as the map view and the exports")
-        ui.label("Drag a scale bar on the map to move it, its blue corner to resize it. 'MTEX with axes' labels the "
-                 "arrows with the map axes of the map sheet (Files tab, 'Map axes'; default x, y, z): z into the "
-                 "page is a circled cross.").classes("text-xs ti-muted")
+        ui.label("Drag a scale bar on the map to move it; its blue corner sets the longest automatic bar. Text "
+                 "size in points, font, box and which arrows: the 'Style…' button of the legend layout menu of the "
+                 "map toolbar ('Save as default' there). 'MTEX with axes' labels the arrows with the map axes of the "
+                 "map sheet (Files tab, 'Map axes'; default x, y, z): z into the page is a circled cross. Preview: "
+                 "enlarged (2.5 px per point); on the map the size follows the text size in points.").classes("text-xs ti-muted")
 
         def draw():
-            im = scale_bar_image(440, 60 / 440 * (s.figure.scale_bar_style.size or 1),
-                                 s.figure.scale_bar_style.style, s.figure.scale_bar_style.length_um,
-                                 s.figure.scale_bar_style.opacity, None)
+            # fix 6.8.2: the bar on a mock 200 um map at its real proportion (sizes in points of the printed figure)
+            from PIL import Image  # noqa: PLC0415
+
+            from ..legends import compose, default_item  # noqa: PLC0415
+
+            W, H, map_um = 440, 260, 100.0
+            sb = s.figure.scale_bar_style
+            it = default_item("scale_bar").model_copy(update={
+                "style": sb.style, "length_um": sb.length_um, "opacity": sb.opacity, "frame": "image",
+                "w": 0.22 * (sb.size or 1), "anchor": {"bottom-left": "bl", "bottom-right": "br", "top-left": "tl",
+                                                       "top-right": "tr"}.get(sb.corner, "bl")})
+            im = compose(Image.new("RGB", (W, H), (111, 154, 138)), [it], map_um / W,
+                         {"pt_um": 2.5 * map_um / W})       # enlarged: 2.5 px per point
             buf = io.BytesIO()
             im.save(buf, "PNG")
             prev.set_source("data:image/png;base64," + base64.b64encode(buf.getvalue()).decode())
@@ -929,17 +943,27 @@ def _settings_body(s, status, p: Project | None) -> None:
             sb = ui.checkbox("scale bar", value=f.scale_bar)
             width = ui.number("figure width [cm]", value=f.width_cm, step=0.5, min=1).classes("w-40")
             dpi = ui.number("resolution [DPI]", value=f.dpi, step=50, min=72).classes("w-36")
-        # fix 6.8.1 item 5: default colour of not-indexed points (each map can choose its own in 'Maps and IPF key')
+        # fix 6.8.1 item 5: default colour of not-indexed points (each map can choose its own in 'Map colours')
         ni_now = f.not_indexed_color or "white"
         with ui.row().classes("items-end gap-2"):
             ni = ui.select({"black": "black", "white": "white", "grey": "grey", "transparent": "transparent",
                             "custom": "custom colour"}, value="custom" if ni_now.startswith("#") else ni_now,
                            label="not-indexed points (default)").classes("w-56").mark("settings_ni_color") \
                 .tooltip("Colour of not-indexed measurements on screen and in every export, by both backends, for "
-                         "maps that do not choose their own (EBSD tab, section 'Maps and IPF key')")
+                         "maps that do not choose their own (EBSD tab, section 'Map colours')")
             ni_c = ui.color_input("custom", value=ni_now if ni_now.startswith("#") else "#ff00ff", preview=True) \
                 .classes("w-36").mark("settings_ni_custom")
             ni_c.set_visibility(ni.value == "custom")
+        # fix 6.8.2 items 1, 11: prior-beta maps, defaults (each map can choose its own in 'Map colours')
+        with ui.row().classes("items-end gap-2"):
+            un = ui.select({"grey": "grey", "black": "black", "white": "white", "transparent": "hidden (transparent)",
+                            "alpha_ipf": "α IPF colours"}, value=f.untransformed_color if f.untransformed_color in (
+                                "grey", "black", "white", "transparent", "alpha_ipf") else "grey",
+                           label="prior β maps: untransformed α (default)").classes("w-64") \
+                               .mark("settings_untransformed").tooltip(
+                    "How the prior-β maps (parent IPF, fit, variant, packet) draw alpha grains the reconstruction gave "
+                    "no parent, on screen and in exports, by both backends")
+            fn = ui.checkbox("fill removed noise from its grain", value=f.filled_noise).mark("settings_filled_noise")
 
         def ni_choice() -> str:
             ni_c.set_visibility(ni.value == "custom")
@@ -953,12 +977,13 @@ def _settings_body(s, status, p: Project | None) -> None:
                 s.figure = FigureStyle.model_validate({**s.figure.model_dump(), **dict(
                     colormap_scalar=cms.value, colormap_kam=cmk.value, boundary_line_width=float(lw.value or 1),
                     boundary_color=bc.value or "k", scale_bar=sb.value, width_cm=float(width.value or 12),
-                    dpi=int(dpi.value or 600), not_indexed_color=ni_choice())})
+                    dpi=int(dpi.value or 600), not_indexed_color=ni_choice(), untransformed_color=un.value or "grey",
+                    filled_noise=bool(fn.value))})
             except Exception as e:  # noqa: BLE001
                 error(e)
                 return
             save()
-        for w in (cms, cmk, lw, bc, sb, width, dpi, ni, ni_c):
+        for w in (cms, cmk, lw, bc, sb, width, dpi, ni, ni_c, un, fn):
             w.on_value_change(upd_style)
         ui.label("parula is a MATLAB colour map; pymtex draws viridis instead.").classes("text-xs ti-muted")
 

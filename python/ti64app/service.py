@@ -493,8 +493,10 @@ from .sample import SHEET_RESULT_KEYS  # noqa: E402  (kept importable from here)
 # ---- exports (not recipe steps, fix 3.4) -----------------------------------------------------------
 def export(project: Project, op_name: str, params: dict[str, Any] | BaseModel, backend: str | None = None,
            target: str | Path | None = None) -> tuple[RecipeStep, ExportEntry]:
-    """Run an export op WITHOUT recording it in the recipe: files go to exports/<id>/ in the project, a copy (+ the
-    JSON sidecar) to `target` if given, and one entry (settings, file, date) is appended to export_log.json.
+    """Run an export op WITHOUT recording it in the recipe: files go to exports/<id>/ in the project, a copy to
+    `target` if given, and one entry (settings, file, date) is appended to export_log.json. The JSON settings sidecar
+    of a picture (export.map, sem.export) stays in exports/<id>/ with the log entry (fix 6.8.2 item 8: not next to the
+    picture); an ODF export keeps it next to the .odf too (halfwidth etc. are needed to read the file).
     Returns (the unrecorded step, for its outputs; the log entry)."""
     import uuid  # noqa: PLC0415
 
@@ -507,7 +509,7 @@ def export(project: Project, op_name: str, params: dict[str, Any] | BaseModel, b
         t = Path(target)
         t.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(project.root / step.outputs["export"].path, t)
-        if "sidecar" in step.outputs:
+        if "sidecar" in step.outputs and op_name not in ("export.map", "sem.export"):
             shutil.copy2(project.root / step.outputs["sidecar"].path, t.with_suffix(".json"))
         file = str(t)
     e = ExportEntry(id=eid, op=op_name, params=step.params, backend=step.backend, versions=step.versions,

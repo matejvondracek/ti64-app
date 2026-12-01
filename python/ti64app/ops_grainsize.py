@@ -291,7 +291,9 @@ def _prior_beta_part(ctx: OpContext, p: GrainSizeParams, rid: str, sheet, gi, x,
     rp = ReconParams(**rstep.params["params"])
     pm = step_npz(ctx, rid, "ebsd")
     rd = ReconData.from_arrays(step_npz(ctx, rid, "recon"))
-    pg = pm["prop_parent_grain"].astype(np.int64)
+    from .ops_recon import stats_grain_ids  # noqa: PLC0415
+
+    pg = stats_grain_ids(pm)                         # filled noise pixels count for no grain (fix 6.8.2 item 11)
     bx, by = pm["x"], pm["y"]
     bgi = gi if (bx.size == x.size and np.array_equal(bx, x) and np.array_equal(by, y)) else GridIndex(bx, by, step)
     min_ecd = p.beta_min_ecd_um if p.beta_min_ecd_um is not None else rp.histMinECD

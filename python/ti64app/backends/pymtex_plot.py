@@ -11,7 +11,7 @@ from pathlib import Path
 
 import numpy as np
 
-from .base import RenderSpec, rgb_to_rgba8, value_clim
+from .base import RenderSpec, override_rgb, rgb_to_rgba8, solid_legend, value_clim
 
 KEY_CLASS_NAMES = ("ipfHKLKey", "ipfTSLKey", "ipfHSVKey", "ipfSpotKey")   # same names as in MTEX 7
 MATLAB_CMAPS = {"parula": "viridis", "turbo": "turbo", "gray": "gray", "hsv": "hsv", "jet": "jet"}
@@ -115,12 +115,14 @@ def render(ebsd, spec: RenderSpec, out_png: Path, keep: np.ndarray, perm: np.nda
         out_px = spec.width_cm / 2.54 * spec.dpi * (xs.max() - xs.min()) / max(view_w, 1e-9)
         kw.update(backend="raster", maxPixels=int(min(64e6, 1.5 * out_px ** 2 * max(aspect, 0.05))))
     ni = spec.ni_mask if spec.ni_mask is not None and np.any(spec.ni_mask) else None
-    if spec.rgb is not None or ni is not None:
+    over = spec.px_rgb is not None or (spec.px_clear is not None and np.any(spec.px_clear))
+    if spec.rgb is not None or ni is not None or over:
         if spec.rgb is not None:
             rgb = np.array(spec.rgb, float, copy=True)
         else:                                 # values with a not-indexed colour: the same colours as the viewer
             rgba, _ci = measurement_colors(spec)
             rgb = np.where(rgba[:, 3:4] > 0, rgba[:, :3] / 255.0, np.nan)
+        rgb = override_rgb(rgb, spec)         # untransformed alpha of prior-beta maps (fix 6.8.2 item 1)
         if ni is not None and ni.size == rgb.shape[0]:
             rgb[ni] = np.nan if spec.ni_transparent or spec.ni_rgb is None else np.asarray(spec.ni_rgb, float)
         rgb = np.where(np.isnan(rgb), 1.0, np.clip(rgb, 0, 1))
@@ -146,9 +148,10 @@ def render(ebsd, spec: RenderSpec, out_png: Path, keep: np.ndarray, perm: np.nda
         ax.add_collection(LineCollection(segs, colors=spec.seg_rgb, linewidths=lw, zorder=5))
     if spec.colorbar_label and len(fig.axes) > 1:
         fig.axes[-1].set_ylabel(spec.colorbar_label)
-    if spec.legend:
-        ax.legend(handles=[Line2D([0], [0], color=c, lw=2, label=l) for l, c in spec.legend],
-                  loc="upper center", bbox_to_anchor=(0.5, -0.01), ncol=min(len(spec.legend), 6),
+    if solid_legend(spec.legend):
+        leg = solid_legend(spec.legend)
+        ax.legend(handles=[Line2D([0], [0], color=c, lw=2, label=l) for l, c in leg],
+                  loc="upper center", bbox_to_anchor=(0.5, -0.01), ncol=min(len(leg), 6),
                   fontsize=7, frameon=False)
     if spec.title:
         ax.set_title(spec.title, fontsize=9)
@@ -184,7 +187,7 @@ def _save_exact(fig, ax, spec: RenderSpec, out: Path) -> None:
     y0, y1 = ax.get_ylim()
     aspect = abs(y1 - y0) / max(abs(x1 - x0), 1e-12)
     w_in = round(spec.width_cm / 2.54 * spec.dpi) / spec.dpi       # a whole number of pixels
-    bare = not spec.title and not spec.legend and len(fig.axes) == 1
+    bare = not spec.title and not solid_legend(spec.legend) and len(fig.axes) == 1
     if bare:
         h_in = max(1, round(w_in * aspect * spec.dpi)) / spec.dpi
         fig.set_size_inches(w_in, h_in)
@@ -197,7 +200,7 @@ def _save_exact(fig, ax, spec: RenderSpec, out: Path) -> None:
         lines = textwrap.wrap(spec.title, max(20, int(spec.width_cm * 7))) if spec.title else []
         if lines:
             ax.set_title("\n".join(lines), fontsize=7)
-        extra = 0.16 * len(lines) + 0.1 + (0.45 if spec.legend else 0)
+        extra = 0.16 * len(lines) + 0.1 + (0.45 if solid_legend(spec.legend) else 0)
         map_w = w_in * (0.74 if cb else 0.96)
         if cb:
             cax = fig.axes[-1]
@@ -205,7 +208,7 @@ def _save_exact(fig, ax, spec: RenderSpec, out: Path) -> None:
             cax.yaxis.label.set_fontsize(7)
         h_in = round((map_w * aspect + extra + 0.1) * spec.dpi) / spec.dpi
         fig.set_size_inches(w_in, h_in)
-        ax.set_position([0.02, (0.45 if spec.legend else 0.05) / h_in, map_w / w_in,
+        ax.set_position([0.02, (0.45 if solid_legend(spec.legend) else 0.05) / h_in, map_w / w_in,
                          map_w * aspect / h_in])
         if cb:
             p = ax.get_position()

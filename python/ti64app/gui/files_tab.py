@@ -15,7 +15,7 @@ from nicegui import ui
 
 from ..project import Project
 from ..sample import (AXIS_KEYS, AXIS_ROLE, MapAxes, missing_fields, BuildDirection, FourPointBending, MapInfo, MapPosition, SampleInfo, effective,
-                      suggest_input_state, suggest_role, suggest_sample_id)
+                      display_name, file_label, suggest_input_state, suggest_role, suggest_sample_id)
 from . import dialogs, indexing
 from .shell import check_interrupted, error, header
 from .state import GuiState, autosave, stable
@@ -119,7 +119,7 @@ def files_page(sel: str | None = None) -> None:
         from .. import service  # noqa: PLC0415
 
         used = service.steps_using_file(p, m.id)
-        name = Path(m.file).name
+        name = display_name(m)
         with ui.dialog() as dlg, ui.card().classes("w-[34rem] max-w-full gap-2").mark("remove_dialog"):
             ui.label(f"Remove {name} from the project?").classes("text-lg font-semibold")
             ui.label("The file stays on disk" + (" (it is missing at the moment)" if Project.file_status(m) == "missing"
@@ -191,7 +191,7 @@ def files_page(sel: str | None = None) -> None:
         """New sample; with file_id (right-click 'New sample for this file') the file moves into it."""
         f = p.file(file_id) if file_id else None
         with ui.dialog() as dlg, ui.card().classes("w-96 gap-3").mark("new_sample_dialog"):
-            ui.label("New sample" + (f" for {Path(f.file).name}" if f else "")).classes("text-lg font-semibold")
+            ui.label("New sample" + (f" for {display_name(f)}" if f else "")).classes("text-lg font-semibold")
             ui.label("A sample is one specimen; its sheet (material, 4PB geometry, build direction) is entered once "
                      "and inherited by its files." + (" The file moves into the new sample." if f else "")) \
                 .classes("text-sm ti-muted")
@@ -207,7 +207,7 @@ def files_page(sel: str | None = None) -> None:
                     dlg.close()
                     if f is not None:
                         autosave(p.assign, [f.id], s.id)
-                        ui.notify(f"{Path(f.file).name} → new sample {s.id}", type="positive")
+                        ui.notify(f"{display_name(f)} → new sample {s.id}", type="positive")
                         select("file", f.id)
                     else:
                         select("sample", s.id)
@@ -240,7 +240,7 @@ def files_page(sel: str | None = None) -> None:
                 for m, sug in rows:
                     with ui.row().classes("w-full items-center no-wrap gap-2"):
                         cb = ui.checkbox(value=bool(sug))
-                        ui.label(Path(m.file).name).classes("grow truncate").tooltip(m.file)
+                        ui.label(display_name(m)).classes("grow truncate").tooltip(m.file)
                         inp = ui.input(value=sug or "", placeholder="no suggestion").classes("w-36") \
                             .props("dense").mark(f"aa_{m.id}")
                         boxes.append((m, cb, inp))
@@ -403,7 +403,11 @@ def files_page(sel: str | None = None) -> None:
         with row:
             ui.icon(KIND_ICON.get(m.kind, "description"), size="20px").classes(
                 "text-gray-400" if status == "missing" else "text-primary")
-            ui.label(Path(m.file).name).classes("ti-name truncate").tooltip(m.file)
+            ui.label(display_name(m)).classes("ti-name truncate") \
+                .tooltip(("display name · file on disk: " if m.display_name else "") + m.file)
+            if m.display_name:
+                ui.icon("label", size="14px").classes("ti-muted shrink-0").mark(f"dn_icon_{m.id}") \
+                    .tooltip(f"Display name. The file on disk is {Path(m.file).name} (file details: 'File name').")
             indexing.tag(m)
             ui.element("div").classes("grow")
             if status == "missing":
@@ -429,6 +433,10 @@ def files_page(sel: str | None = None) -> None:
                     .mark(f"newsample_{m.id}")
                 if status == "missing":
                     ui.menu_item("Find missing files…", on_click=lambda m=m: relocate(m))
+                ui.separator()
+                ui.menu_item("Display name…", on_click=lambda m=m: display_name_of(m)).mark(f"dname_{m.id}")
+                if status != "missing":
+                    ui.menu_item("Rename file…", on_click=lambda m=m: rename_of(m)).mark(f"rename_{m.id}")
                 if m.kind == "ang":
                     ui.separator()
                     ui.label("Indexing method").classes("text-xs ti-muted px-4 pt-1")
@@ -458,7 +466,7 @@ def files_page(sel: str | None = None) -> None:
         for m in files:
             by_kind[m.kind].append(m)
         for kind in ("ang", "image", "up2", "other"):
-            items = sorted(by_kind.get(kind, []), key=lambda m: (str(Path(m.file).parent).lower(), Path(m.file).name.lower()))
+            items = sorted(by_kind.get(kind, []), key=lambda m: (str(Path(m.file).parent).lower(), display_name(m).lower()))
             if not items:
                 continue
             # one level under the sample name, smaller and lighter than it; the files one more level (fix 5)
@@ -552,7 +560,21 @@ def files_page(sel: str | None = None) -> None:
                     ui.label("File not found.").classes("ti-muted")
                     return
                 map_sheet(p, gs, m, on_saved=tree.refresh, open_tool=lambda: open_in_tool(p, gs, m),
-                          relocate=lambda: relocate(m))
+                          relocate=lambda: relocate(m), rename=lambda: rename_of(m),
+                          set_display=lambda: display_name_of(m))
+
+    def changed_names() -> None:
+        tree.refresh()
+        props.refresh()
+
+    def rename_of(m: MapInfo) -> None:
+        """Right-click 'Rename file…' / the map sheet's button: rename on disk (fix 6.8.2 item 7)."""
+        rename_dialog(p, m, changed_names)
+    rename_of = stable(rename_of)
+
+    def display_name_of(m: MapInfo) -> None:
+        display_name_dialog(p, m, changed_names)
+    display_name_of = stable(display_name_of)
 
     def remove_file_of(m: MapInfo) -> None:
         """Right-click 'Remove from project…' / Delete key: select the file and ask (a plain call, no coroutine
@@ -612,6 +634,115 @@ def confirm(title: str, text: str, action, ok_label: str = "OK") -> None:
         with ui.row().classes("w-full justify-end"):
             ui.button("Cancel", on_click=dlg.close).props("flat").mark("confirm_cancel")
             ui.button(ok_label, on_click=go).props("color=negative").mark("confirm_ok")
+    dlg.open()
+
+
+def display_name_dialog(p: Project, m: MapInfo, on_done) -> None:
+    """'Display name…' (fix 6.8.2 item 7): a name shown for the file everywhere in the app and used for export file
+    names; the file keeps its name on disk. Saved in the project (files.json), undoable like any map-sheet change."""
+    fname = Path(m.file).name
+    with ui.dialog() as dlg, ui.card().classes("w-[34rem] max-w-full gap-2").mark("display_name_dialog"):
+        ui.label("Display name").classes("text-lg font-semibold")
+        ui.label(f"File on disk: {fname}").classes("text-sm font-mono break-all").mark("dn_file")
+        ui.label("The file keeps its name on disk. The display name is shown instead of the file name in the file "
+                 "list, the 'Sample / file' lists of the EBSD and View tabs, the map info, reports and Claude's tool "
+                 "results, and starts the export file names. Leave it empty to show the file name again.") \
+            .classes("text-sm ti-muted")
+        inp = ui.input("Display name", value=m.display_name or "", placeholder=fname).classes("w-full") \
+            .props("autofocus clearable").mark("dn_input")
+        msg = ui.label().classes("text-sm text-red-800")
+
+        def go(_=None):
+            from .. import panel_ops  # noqa: PLC0415
+
+            try:
+                autosave(panel_ops.edit_map_sheet, p, m.id, {"display_name": (inp.value or "").strip()})
+            except Exception as e:  # noqa: BLE001
+                msg.text = "Not saved: " + str(e).splitlines()[-1][:200]
+                return
+            new = p.file(m.id)
+            dlg.close()
+            ui.notify(f"{fname} is shown as {new.display_name}" if new and new.display_name
+                      else f"{fname} is shown with its file name again", type="positive")
+            on_done()
+        inp.on("keydown.enter", go)
+        with ui.row().classes("w-full justify-end"):
+            ui.button("Cancel", on_click=dlg.close).props("flat").mark("dn_cancel")
+            ui.button("Save", icon="check", on_click=go).mark("dn_save")
+    dlg.on("hide", lambda: dlg.delete())
+    dlg.open()
+
+
+def rename_dialog(p: Project, m: MapInfo, on_done) -> None:
+    """'Rename file…' (fix 6.8.2 item 7): rename the file ON DISK with its sidecars (JEOL .txt, PRIAS exports); the
+    project's link and every stored path follow (ti64app.renaming). The preview shows what is renamed, why it cannot
+    be (name taken, invalid) and other projects that would lose the link; 'Rename…' asks once more."""
+    from .. import renaming  # noqa: PLC0415
+
+    old = Path(m.file)
+    with ui.dialog() as dlg, ui.card().classes("w-[40rem] max-w-full gap-2").mark("rename_dialog"):
+        ui.label("Rename file on disk").classes("text-lg font-semibold")
+        ui.label(f"Folder: {old.parent}").classes("text-xs ti-muted break-all")
+        ui.label("The file is renamed in its folder, with the files that belong to it by name (the JEOL .txt of an SEM "
+                 "image, the PRIAS exports of an .ang). This project follows the new name and keeps its results. "
+                 "To only show another name in the app, use 'Display name…' instead.").classes("text-sm ti-muted")
+        with ui.row().classes("w-full items-end no-wrap gap-2"):
+            inp = ui.input("New file name", value=old.stem).classes("grow").props(f'autofocus suffix="{old.suffix}"') \
+                .mark("rn_input")
+        preview = ui.column().classes("w-full gap-0").mark("rn_preview")
+        state: dict = {"plan": None}
+
+        def show(_=None):
+            preview.clear()
+            plan = renaming.plan_rename(p, m.id, inp.value or "")
+            state["plan"] = plan
+            with preview:
+                if plan["new"] and plan["ok"]:
+                    ui.label("Will be renamed:").classes("text-sm font-semibold")
+                    for a, b in [[plan["old"], plan["new"]], *plan["sidecars"]]:
+                        ui.label(f"{Path(a).name}  →  {Path(b).name}").classes("text-sm font-mono break-all")
+                if plan["problem"]:
+                    ui.label(plan["problem"]).classes("text-sm text-red-800").mark("rn_problem")
+                if plan["other_projects"]:
+                    ui.label("Other projects link this file. They will lose the link and list it as missing ('Find "
+                             "missing…' looks for the old name); add it there again or rename it back:") \
+                        .classes("text-sm text-amber-800 mt-1")
+                    for o in plan["other_projects"]:
+                        ui.label(f"• {o['project']} ({', '.join(o['map_ids'])})").classes("text-sm text-amber-800") \
+                            .tooltip(o["root"]).mark("rn_other")
+            btn.set_enabled(bool(plan["ok"]))
+        inp.on_value_change(show)
+
+        def ask(_=None):
+            plan = state["plan"]
+            if not plan or not plan["ok"]:
+                return
+            n = 1 + len(plan["sidecars"])
+            confirm(f"Rename {old.name} on disk?",
+                    f"{n} file(s) in {old.parent} get new names: " + "; ".join(
+                        f"{Path(a).name} → {Path(b).name}" for a, b in [[plan["old"], plan["new"]], *plan["sidecars"]])
+                    + ". This is not undone by Undo: rename it back to undo it."
+                    + (f" {len(plan['other_projects'])} other project(s) lose the link." if plan["other_projects"]
+                       else ""), go, "Rename on disk")
+
+        def go():
+            try:
+                res = autosave(renaming.rename_file, p, m.id, inp.value or "")
+            except Exception as e:  # noqa: BLE001
+                error(e, "Not renamed")
+                return
+            dlg.close()
+            k = len(res["sidecars"])
+            ui.notify(f"Renamed {Path(res['old']).name} → {Path(res['new']).name}"
+                      + (f" (+ {k} sidecar file(s))" if k else "") + "; the project follows the new name.",
+                      type="positive", multi_line=True)
+            on_done()
+        inp.on("keydown.enter", ask)
+        with ui.row().classes("w-full justify-end"):
+            ui.button("Cancel", on_click=dlg.close).props("flat").mark("rn_cancel")
+            btn = ui.button("Rename…", icon="drive_file_rename_outline", on_click=ask).mark("rn_go")
+        show()
+    dlg.on("hide", lambda: dlg.delete())
     dlg.open()
 
 
@@ -693,21 +824,35 @@ def sample_sheet(p: Project, s: SampleInfo, on_rename, on_saved) -> None:
     if files:
         ui.label("Files").classes("font-semibold mt-2")
         for m in files:
-            ui.label(f"• {Path(m.file).name}").classes("text-sm")
+            ui.label(f"• {display_name(m)}").classes("text-sm")
 
 
 # ---- map sheet --------------------------------------------------------------------------------------------------
-def map_sheet(p: Project, gs: GuiState, m: MapInfo, on_saved, open_tool, relocate) -> None:
+def map_sheet(p: Project, gs: GuiState, m: MapInfo, on_saved, open_tool, relocate, rename=None,
+              set_display=None) -> None:
     s = p.sample_info(m.sample_id) if m.sample_id else None
     status = Project.file_status(m)
     with ui.row().classes("w-full items-center no-wrap gap-2"):
         ui.icon(KIND_ICON.get(m.kind, "description"), size="26px").classes("text-primary")
         with ui.column().classes("gap-0 grow min-w-0 overflow-hidden"):
             with ui.row().classes("items-center no-wrap gap-2 min-w-0"):
-                ui.label(f"{m.sample_id or 'Unassigned'} / {Path(m.file).name}") \
-                    .classes("text-lg font-semibold truncate").mark("sheet_map")
+                ui.label(file_label(m)).classes("text-lg font-semibold truncate").mark("sheet_map")
                 indexing.tag(m)
+            if m.display_name:                        # the original file name stays visible (fix 6.8.2 item 7)
+                ui.label(f"File name: {Path(m.file).name}").classes("text-sm").mark("sheet_file_name")
             ui.label(m.file).classes("text-xs ti-muted break-all")
+            if rename is not None or set_display is not None:
+                with ui.row().classes("items-center gap-1 mt-1"):
+                    if set_display is not None:
+                        ui.button("Display name…", icon="label", on_click=set_display) \
+                            .props("flat dense no-caps").mark("sheet_display_name") \
+                            .tooltip("Show another name for this file in the app and use it for export file names; "
+                                     "the file keeps its name on disk")
+                    if rename is not None and status != "missing":
+                        ui.button("Rename file…", icon="drive_file_rename_outline", on_click=rename) \
+                            .props("flat dense no-caps").mark("sheet_rename") \
+                            .tooltip("Rename the file on disk (with its JEOL .txt / PRIAS sidecars); the project "
+                                     "follows it")
         label = {"ang": "Open in EBSD tab", "image": "Open in View tab", "up2": "Open in View tab"}.get(m.kind)
         if label and status != "missing":
             ui.button(label, icon="open_in_new", on_click=open_tool).classes("shrink-0 whitespace-nowrap")                 .mark("open_tool")
@@ -1057,7 +1202,7 @@ def _stage(m: MapInfo) -> dict:
 def _metadata(p: Project, m: MapInfo) -> None:
     ui.label("File metadata").classes("font-semibold")
     f = Path(m.file)
-    rows: list[tuple[str, str]] = []
+    rows: list[tuple[str, str]] = [("file name", f.name), ("display name", m.display_name or "– (the file name)")]
     if f.is_file():
         st = f.stat()
         rows.append(("size", f"{st.st_size / 1e6:.1f} MB"))

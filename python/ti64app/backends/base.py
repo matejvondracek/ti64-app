@@ -321,6 +321,10 @@ class RenderSpec:
     ni_mask: np.ndarray | None = None
     ni_rgb: tuple[float, float, float] | None = None
     ni_transparent: bool = False
+    # fix 6.8.2 item 1: per-measurement colour overrides (n, 3) in 0..1, NaN rows = none (untransformed alpha of the
+    # prior-beta maps), and measurements drawn transparent (px_clear; the figure background in backend figures)
+    px_rgb: np.ndarray | None = None
+    px_clear: np.ndarray | None = None
     prims: list[dict] = field(default_factory=list)   # drawing primitives, see annotations.to_primitives:
     #   {"type": "line", "xy": (k,2) um, "rgb", "width": pt}   {"type": "poly", "xy": (k,2), "rgb"}
     #   {"type": "text", "xy": (x, y), "text", "rgb", "size": pt}
@@ -338,17 +342,50 @@ def rgb_to_rgba8(rgb: np.ndarray) -> np.ndarray:
 
 def apply_not_indexed(colors: np.ndarray, spec: "RenderSpec") -> np.ndarray:
     """Per-measurement RGBA (n, 4 uint8) with the not-indexed colour of `spec` (both backends, viewer and pixel
-    exports; fix 6.8.1 item 5)."""
+    exports; fix 6.8.1 item 5), and the per-measurement overrides px_rgb / px_clear (fix 6.8.2 item 1)."""
+    n = np.asarray(colors).shape[0]
+    out = colors
+    pr = getattr(spec, "px_rgb", None)
+    if pr is not None and np.asarray(pr).shape[0] == n:
+        pr = np.asarray(pr, float)
+        ok = np.all(np.isfinite(pr), axis=1)
+        if ok.any():
+            out = np.array(out, copy=True)
+            out[ok, :3] = np.round(255 * np.clip(pr[ok], 0, 1)).astype(np.uint8)
+            out[ok, 3] = 255
+    pc = getattr(spec, "px_clear", None)
+    if pc is not None and np.asarray(pc).size == n and np.any(pc):
+        out = np.array(out, copy=True)
+        out[np.asarray(pc, bool).ravel()] = (0, 0, 0, 0)
     m = spec.ni_mask
-    if m is None or not np.any(m) or np.asarray(colors).shape[0] != m.size:
-        return colors
-    out = np.array(colors, copy=True)
+    if m is None or not np.any(m) or n != m.size:
+        return out
+    out = np.array(out, copy=True)
     if spec.ni_transparent:
         out[m] = (0, 0, 0, 0)
     elif spec.ni_rgb is not None:
         out[m, :3] = np.round(255 * np.clip(np.asarray(spec.ni_rgb, float), 0, 1)).astype(np.uint8)
         out[m, 3] = 255
     return out
+
+
+def solid_legend(legend) -> list:
+    """Legend entries that have a colour (entries with rgb None are text-only rows of the app's legends)."""
+    return [(l, c) for l, c in (legend or []) if c is not None]
+
+
+def override_rgb(rgb: np.ndarray, spec: "RenderSpec") -> np.ndarray:
+    """(n, 3) colours 0..1 with px_rgb / px_clear (NaN = transparent) and the not-indexed colour applied: what the
+    backend figures draw (pymtex_plot, and the MATLAB render via the same arrays)."""
+    rgb = np.array(rgb, float, copy=True)
+    n = rgb.shape[0]
+    if spec.px_rgb is not None and np.asarray(spec.px_rgb).shape[0] == n:
+        pr = np.asarray(spec.px_rgb, float)
+        ok = np.all(np.isfinite(pr), axis=1)
+        rgb[ok] = pr[ok]
+    if spec.px_clear is not None and np.asarray(spec.px_clear).size == n:
+        rgb[np.asarray(spec.px_clear, bool).ravel()] = np.nan
+    return rgb
 
 
 def value_clim(values: np.ndarray, clim) -> tuple[float, float]:
@@ -473,6 +510,11 @@ class ElasticFigureSpec:
 
 # per-pixel reconstruction state (prop 'recon_state' of the parent map, same codes in both backends)
 RECON_NOT_INDEXED, RECON_REMOVED, RECON_TRANSFORMED, RECON_UNTRANSFORMED, RECON_RETAINED_BETA = 0, 1, 2, 3, 4
+# fix 6.8.2 item 11: a pixel removed by the reconstruction's own noise cleanup and filled with the parent orientation,
+# phase and parent grain of the grain it lies in (majority of its reconstructed neighbours, iterating inward)
+RECON_FILLED = 5
+RECON_STATE_NAMES = ("not_indexed", "removed_noise", "reconstructed_alpha", "untransformed_alpha", "retained_beta",
+                     "filled_noise")
 
 
 @dataclass
@@ -480,7 +522,8 @@ class ReconData:
     """Backend-neutral reconstruction result besides the parent map itself.
     The parent map (get_ebsd of the reconstruction handle) is the loaded map with parent (beta)
     orientations on reconstructed pixels, the child orientation on untransformed alpha, removed noise
-    = not indexed; props: parent_grain (id, 0 = none), recon_fit (deg, NaN), recon_state (codes above).
+    = filled from its parent grain (RECON_FILLED, fix 6.8.2); props: parent_grain (id, 0 = none), recon_fit (deg,
+    NaN), recon_state (codes above).
     grain: parent grains: id, n_px, area_um2, ecd_um, is_edge, mean_quat (n, 4).
     boundary: segments of the parent grains: x1 y1 x2 y2 length_um grain1 grain2 (0 = map edge or not
       a parent grain) mis_deg (between the two grains' MEAN parent orientations, NaN unless both sides
@@ -555,5 +598,12 @@ class ReconParams(BaseModel):
     misMapMin: float = 1.5                    # boundary misorientation map: shown from ...
     misMapMax: float = 8.0                    # ... colour scale max
     betaLattice: float = 3.32                 # parent beta a (A) ADDED when the map has no cubic phase (Settings)
+    # fix 6.8.2 item 2: second voting round for the grains left untransformed: votes from their boundaries to the
+    # parent grains already reconstructed (MTEX calcGBVotes 'p2c', as the MTEX 7.2 grain-graph / triple-point
+    # examples), parent where the fit is within the threshold (probability ramp threshold +- tolerance / 2), then
+    # mergeSimilar (mergeMode / mergeThreshold) and mergeInclusions again. Off = the first reconstruction only.
+    reconsider: bool = False
+    reconsiderThreshold: float = 2.5
+    reconsiderTolerance: float = 1.0
     sweep: list[tuple[str, float]] = [("single", 0.5), ("single", 3.0), ("single", 6.0), ("single", 8.0),
                                       ("progressive", 3.0)]

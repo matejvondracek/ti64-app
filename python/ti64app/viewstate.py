@@ -78,11 +78,12 @@ def shown_legends(items: list[dict], kind: str) -> list[dict]:
         k = next(i for i in items if i["kind"] == "ipf_key")
         items.append({**default_item("colorbar").model_dump(), "anchor": k.get("anchor"), "margin": k.get("margin"),
                       "x": k["x"], "y": k["y"]})
-    return [i for i in items if not (i["kind"] == "ipf_key" and not ipf) and not (i["kind"] == "colorbar" and ipf)]
+    # the prior-beta IPF map shows its IPF key and the legend of untransformed alpha / filled noise (fix 6.8.2)
+    return [i for i in items if not (i["kind"] == "ipf_key" and not ipf) and not (i["kind"] == "colorbar" and kind == "ipf")]
 
 
 def layer_params(project: Project, gs: dict, map_id: str, tab: str) -> dict:
-    """LayerParams of the view (as ebsd_tab.layer_params): kind, IPF keys of the 'Maps and IPF key' section,
+    """LayerParams of the view (as ebsd_tab.layer_params): kind, IPF keys of the 'Map colours' section,
     colour limits, not-indexed colour, highlight."""
     from .settings import load_settings  # noqa: PLC0415
 
@@ -107,6 +108,13 @@ def layer_params(project: Project, gs: dict, map_id: str, tab: str) -> dict:
     ni = _get(gs, "ni_color", map_id)
     if ni:
         d["ni_color"] = ni
+    if kind in ("parent_ipf", "recon_fit", "variant", "packet"):     # fix 6.8.2 items 1, 11
+        u = _get(gs, "untransformed", map_id)
+        if u:
+            d["untransformed"] = u
+        fn = _get(gs, "filled_noise", map_id)
+        if fn is not None:
+            d["filled_noise"] = bool(fn)
     return d
 
 
@@ -171,6 +179,11 @@ class LegendPatch(BaseModel):
     length_um: float | None = Field(None, ge=0, description="scale bar length um; 0 = automatic")
     opacity: float | None = Field(None, ge=0, le=1)
     margin: float | None = Field(None, ge=0, le=0.25)
+    look: dict | None = Field(None, description="legend style, keys of LegendStyle: font, font_pt (text size in points "
+                              "of the printed figure), bold, orientation horizontal/vertical, title, title_text, "
+                              "title_pos top/bottom, ticks, number_format ('.1f'), box, box_color, box_opacity, "
+                              "padding_pt; merged into the current look")
+    axes_shown: list[Literal["x", "y", "z"]] | None = Field(None, description="scale bar mtex_axes: arrows shown")
 
 
 def _place(it: dict, anchor: str, ratio_hw: float) -> None:
@@ -184,7 +197,8 @@ def _place(it: dict, anchor: str, ratio_hw: float) -> None:
 
 def set_view(project: Project, map_id: str | None = None, tab: str | None = None, kind: str | None = None,
              overlays: list[str] | None = None, legends: dict[str, LegendPatch | dict] | None = None,
-             ni_color: str | None = None, zoom_window_um: tuple[float, float, float, float] | None = None) -> dict:
+             ni_color: str | None = None, zoom_window_um: tuple[float, float, float, float] | None = None,
+             untransformed: str | None = None, filled_noise: bool | None = None) -> dict:
     """Change the view of a map tab (what get_view shows). Read-modify-write of gui_state.json; the EBSD tab, if open,
     redraws. Returns {view: get_view(...), notes: [...]} (e.g. a scale bar box widened to fit its bar)."""
     from . import layers as lay  # noqa: PLC0415
@@ -220,6 +234,16 @@ def set_view(project: Project, map_id: str | None = None, tab: str | None = None
             if lay.ni_color_rgb(c)[0] != c:
                 raise ValueError("ni_color: black, white, grey, transparent, '#rrggbb' or 'default'")
             gs.setdefault("ni_color", {})[mid] = c
+    if untransformed is not None:                      # prior-beta maps (fix 6.8.2 item 1)
+        c = untransformed.strip().lower()
+        if c in ("", "default"):
+            gs.setdefault("untransformed", {}).pop(mid, None)
+        else:
+            if c not in lay.UNTRANSFORMED_CHOICES and not (c.startswith("#") and len(c) == 7):
+                raise ValueError(f"untransformed: one of {sorted(lay.UNTRANSFORMED_CHOICES)}, '#rrggbb' or 'default'")
+            gs.setdefault("untransformed", {})[mid] = c
+    if filled_noise is not None:                       # fix 6.8.2 item 11
+        gs.setdefault("filled_noise", {})[mid] = bool(filled_noise)
     if zoom_window_um is not None:
         x0, x1, y0, y1 = (float(v) for v in zoom_window_um)
         gs.setdefault("view", {})[mid] = {"x0": x0, "x1": x1, "y0": y0, "y1": y1}
@@ -246,6 +270,11 @@ def set_view(project: Project, map_id: str | None = None, tab: str | None = None
                 cur["auto"] = False
             if "x" in pd or "y" in pd:
                 cur["anchor"] = None
+            if "look" in pd:
+                from .settings import LegendStyle  # noqa: PLC0415
+
+                base = cur.get("look") or default_item(k).look.model_dump(mode="json")
+                pd["look"] = LegendStyle.model_validate({**base, **pd["look"]}).model_dump(mode="json")
             cur.update(pd)
             if k == "scale_bar":
                 msg = bar_too_long(cur.get("style"), cur.get("length_um"), W)

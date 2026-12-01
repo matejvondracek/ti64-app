@@ -322,12 +322,14 @@ def test_scale_bar_styles_scale_with_resolution(style):
 
     a = scale_bar_image(200, 0.5, style, None, None, ["L", "S", "T"])
     b = scale_bar_image(800, 0.125, style, None, None, ["L", "S", "T"])     # the same bar at 4x the resolution
-    assert b.width == 4 * a.width and abs(b.height - 4 * a.height) <= 4
+    # fix 6.8.2: sizes in points, so rounding of the parts adds a few pixels at 4x
+    assert abs(b.width - 4 * a.width) <= 4 and abs(b.height - 4 * a.height) <= 6
     small = np.asarray(b.resize(a.size)).astype(float)
     assert np.abs(small[..., 3] - np.asarray(a)[..., 3].astype(float)).mean() < 12   # same picture
     assert bar_length(200, 0.5, style)[0] == bar_length(800, 0.125, style)[0]
     L, bar, W = bar_length(200, 0.5, style, 150.0)                      # typed length longer than the box
-    assert L == 150.0 and W > 200 and scale_bar_image(200, 0.5, style, 150.0).width == round(W)
+    # fix 6.8.2: the box fits its content - the 300 px bar plus padding, never clipped
+    assert L == 150.0 and W > 200 and 300 < scale_bar_image(200, 0.5, style, 150.0).width < 340
 
 
 def test_scale_bar_default_from_settings_and_in_region(monkeypatch):

@@ -8,7 +8,7 @@ from pathlib import Path
 from nicegui import ui
 
 from ..project import Project
-from ..sample import INDEXING_LABELS, needs_indexing_question
+from ..sample import INDEXING_LABELS, file_label, needs_indexing_question
 
 OPTIONS = {"": "no label", "hough": "Hough (microscope default)", "spherical": "Spherical (re-indexed in OIM)"}
 TAG_TIP = {"hough": "Indexed with the Hough transform (the microscope's default)",
@@ -36,7 +36,7 @@ def ask_pending(p: Project, on_done=None, only: list[str] | None = None) -> bool
     with ui.dialog().props("persistent") as dlg, ui.card().classes("w-[34rem] max-w-full gap-3") \
             .mark("indexing_dialog"):
         ui.label("Was this map re-indexed with spherical indexing?").classes("text-lg font-semibold")
-        ui.label(f"{m.sample_id or 'Unassigned'} / {Path(m.file).name}").classes("font-mono text-sm break-all")
+        ui.label(file_label(m)).classes("font-mono text-sm break-all")
         ui.label(f"It looks re-indexed in OIM Analysis: {reason}. The answer labels the map 'Spherical' or 'Hough' "
                  "(Files tab, map info, reports, exports). You can change or clear it later on the Files tab (file "
                  "details, or right-click the file).").classes("text-sm ti-muted")

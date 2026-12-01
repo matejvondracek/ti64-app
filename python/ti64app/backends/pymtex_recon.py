@@ -160,6 +160,7 @@ def reconstruct(ebsdRaw, par) -> tuple[dict, dict]:
     job.grains, job.mergeId = grainsPre, mergeIdPre.copy()
     _merge(job, par, par.mergeMode, par.mergeThreshold)
     job.mergeInclusions(maxSize=par.inclusionMaxSize)
+    res.update(_reconsider(job, par) if getattr(par, "reconsider", False) else {"reconsider": False})
     fin = _metrics(job, par, mergeIdPre, gidPairs, misPre, segLen)
 
     pg = job.parentGrains
@@ -185,11 +186,58 @@ def reconstruct(ebsdRaw, par) -> tuple[dict, dict]:
     return objs, res
 
 
+def _reconsider(job, par) -> dict:
+    """Second voting round (fix 6.8.2 item 2): the child grains left untransformed vote with their boundaries to the
+    parent grains already reconstructed (calcGBVotes p2c, MTEX 7.2 doc GrainGraphBasedReconstruction /
+    TriplePointBasedReconstruction), take the parent where the fit is within the threshold, then merge similar parents
+    and inclusions again (same mergeMode / mergeThreshold / inclusionMaxSize). Same steps as reconstruct.m."""
+    from mtex import degree  # noqa: PLC0415
+
+    npx = _a(job.grainsPrior.numPixel).ravel().astype(np.int64)
+    before = _a(job.isTransformed).ravel().astype(bool)
+    n_child0 = int(len(_a(job.childGrains.id)))
+    job.calcGBVotes(p2c=True, threshold=par.reconsiderThreshold * degree, tol=par.reconsiderTolerance * degree)
+    job.calcParentFromVote()
+    _merge(job, par, par.mergeMode, par.mergeThreshold)
+    job.mergeInclusions(maxSize=par.inclusionMaxSize)
+    after = _a(job.isTransformed).ravel().astype(bool)
+    new = after & ~before
+    return {"reconsider": True, "reconsider_grains": int(new.sum()), "reconsider_px": int(npx[new].sum()),
+            "reconsider_lost_grains": int((before & ~after).sum()), "reconsider_child_grains_before": n_child0,
+            "reconsider_child_grains_after": int(len(_a(job.childGrains.id)))}
+
+
+def fill_removed(state, pg_id, nbr, pid_beta, q, ph):
+    """Removed-noise pixels (RECON_REMOVED) take the parent orientation, phase and parent grain of the grain they lie
+    in: the majority of their reconstructed neighbours, iterating inward for clusters (hexgrid.dilation_fill, the same
+    algorithm as ti64.dilationFill in reconstruct.m). In place; returns the source index per pixel (-1 = none)."""
+    from .base import RECON_FILLED, RECON_REMOVED, RECON_TRANSFORMED  # noqa: PLC0415
+    from .hexgrid import dilation_fill  # noqa: PLC0415
+
+    to_fill = state == RECON_REMOVED
+    if not to_fill.any():
+        return np.full(state.size, -1, np.int64)
+    gid = pg_id.astype(np.int64).copy()
+    ok = (state == RECON_TRANSFORMED) & (pg_id > 0)
+    src, _ = dilation_fill(to_fill, gid, ok, nbr)
+    done = to_fill & (src >= 0)
+    s = src[done]
+    q[done] = q[s]
+    ph[done] = pid_beta
+    pg_id[done] = pg_id[s]
+    state[done] = RECON_FILLED
+    out = np.full(state.size, -1, np.int64)
+    out[done] = s
+    return out
+
+
 def parent_map(ebsdRaw, keep, pe):
-    """The loaded map (same grid) with the parent EBSD put back on the kept pixels; removed noise
-    = not indexed. Props ti64_parent_grain, ti64_recon_fit (deg), ti64_recon_state (base.py codes)."""
+    """The loaded map (same grid) with the parent EBSD put back on the kept pixels; removed noise filled from the
+    grain it lies in (fix 6.8.2 item 11; state RECON_FILLED, those it cannot reach stay removed = not indexed).
+    Props ti64_parent_grain, ti64_recon_fit (deg), ti64_recon_state (base.py codes)."""
     from .base import (RECON_NOT_INDEXED, RECON_REMOVED, RECON_RETAINED_BETA, RECON_TRANSFORMED,  # noqa: PLC0415
                        RECON_UNTRANSFORMED)
+    from .hexgrid import neighbour_table  # noqa: PLC0415
 
     P = ebsdRaw.copy()
     pad = _a(P.isPadding).ravel()
@@ -219,6 +267,9 @@ def parent_map(ebsdRaw, keep, pe):
     q[void] = np.nan
     fit[state != RECON_TRANSFORMED] = np.nan
     pg_id[(ph != pid_beta)] = 0
+    if (state == RECON_REMOVED).any():
+        nbr = neighbour_table(_a(P.x).ravel(), _a(P.y).ravel(), ~pad, hex_grid="hex" in str(P).lower())
+        fill_removed(state, pg_id, nbr, pid_beta, q, ph)
     for name, v in (("ti64_parent_grain", pg_id), ("ti64_recon_fit", fit), ("ti64_recon_state", state)):
         P.prop[name] = v.reshape(P.shape)
     return P

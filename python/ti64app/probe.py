@@ -45,6 +45,7 @@ def probe(project: Project, map_id: str, step_id: str, i: int) -> dict:
             pass
     out["setting"] = setting
     sheet = project.sample(map_id)
+    out["map_file"] = str(sheet.map_file)
     if str(sheet.map_file).lower().endswith(".ang"):
         e = frame.file_euler(sheet.map_file, project.cache_dir)
         if e.shape[0] == x.size:
@@ -55,18 +56,19 @@ def probe(project: Project, map_id: str, step_id: str, i: int) -> dict:
     return out
 
 
+def _euler(v) -> str:
+    return "(" + ", ".join(f"{x:.1f}" for x in v) + ")°"
+
+
 def probe_text(d: dict) -> str:
-    """One status line: 'row 86, col 305 | x 61.00, y 14.90 µm | file Euler (147.4, 34.1, 98.4)° | app frame (setting
-    2) Euler (302.6, 145.9, 278.4)° | IQ 78013.4 | CI 0.436 | α'."""
+    """One short status line (fix 6.8.2 item 12): 'row 86, col 305 | x 61.00, y 14.90 µm | Euler (302.6, 145.9,
+    278.4)° | IQ 78013.4 | CI 0.436 | α'. The Euler angles are the app-frame values (after the EDAX load setting; the
+    file / OIM values when there is no orientation); what they mean is in probe_tooltip()."""
     names = {0: "not indexed", 1: "α", 2: "β"}
     parts = [f"row {d['row']}, col {d['col']}", f"x {d['x_um']:.2f}, y {d['y_um']:.2f} µm"]
-    if "euler_file_deg" in d:
-        parts.append("file Euler (" + ", ".join(f"{v:.1f}" for v in d["euler_file_deg"]) + ")° as in OIM")
-    if "euler_app_deg" in d:
-        same = "euler_file_deg" in d and np.allclose(d["euler_app_deg"], d["euler_file_deg"], atol=0.05)
-        if not same:
-            parts.append(f"app frame (setting {d['setting']}) Euler ("
-                         + ", ".join(f"{v:.1f}" for v in d["euler_app_deg"]) + ")°")
+    e = d.get("euler_app_deg", d.get("euler_file_deg"))
+    if e is not None:
+        parts.append("Euler " + _euler(e))
     if "iq" in d:
         parts.append(f"IQ {d['iq']:.1f}")
     if "ci" in d:
@@ -76,3 +78,24 @@ def probe_text(d: dict) -> str:
         if k in d:
             parts.append(f"{k} {d[k]:.3g}")
     return " | ".join(parts)
+
+
+def probe_tooltip(d: dict, map_file: str | None = None) -> str:
+    """Hover text of the probe status line: which frame the Euler angles are in, the load setting and the Euler angles
+    as in the .ang file (the numbers OIM Analysis shows)."""
+    lines = []
+    if "euler_app_deg" in d:
+        lines.append(f"Euler {_euler(d['euler_app_deg'])} (Bunge φ1, Φ, φ2): app frame, i.e. the map frame after "
+                     f"loading the .ang with EDAX setting {d.get('setting', 2)} (x right, y down) - the values the "
+                     "backends compute with.")
+    if "euler_file_deg" in d:
+        same = "euler_app_deg" in d and np.allclose(d["euler_app_deg"], d["euler_file_deg"], atol=0.05)
+        lines.append(f"File Euler {_euler(d['euler_file_deg'])}: as written in the .ang file, the numbers OIM Analysis "
+                     "shows" + (" (the same as the app frame for this map)." if same else "."))
+    elif "euler_app_deg" not in d:
+        lines.append("No orientation at this point.")
+    lines.append(f"Measurement {d['index']} of the file, scan row {d['row']}, column {d['col']} (0-based).")
+    f = map_file or d.get("map_file")
+    if f:
+        lines.append(f"File: {f}")
+    return "\n".join(lines)

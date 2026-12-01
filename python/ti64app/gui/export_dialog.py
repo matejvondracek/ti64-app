@@ -9,7 +9,12 @@ Location by the Windows save dialog; the first default folder is the user's Pict
 used in the project. Exports are NOT recipe steps (fix 3.4): service.export runs the op unrecorded, keeps the file in
 exports/<id>/, copies it to the chosen file and adds an entry to the export log ("Export again" repeats one with the
 same settings). What is included (overlays, annotations, the microscope info bar) starts from what the view shows
-(view_state, fix 3.5: what you see is what you get); format and resolution are remembered (gui_state.json)."""
+(view_state, fix 3.5: what you see is what you get); format and resolution are remembered (gui_state.json).
+
+Fix 6.8.2 item 8: the last 'Save as' path (folder + file name) is remembered PER MAP (per image / mosaic) in the
+project (gui_state.json 'export_path') and proposed next time (another map kind of the same map: the kind in the name
+is swapped); Enter in 'Save as' starts the export; the JSON settings sidecar stays in the project (exports/<id>/,
+with the export log entry), not next to the picture. Default names start with the file's display name (item 7)."""
 from __future__ import annotations
 
 import math
@@ -20,6 +25,7 @@ from nicegui import ui
 
 from .. import exportlog, service
 from ..project import Project
+from ..sample import display_name, export_stem
 from ..settings import pictures_dir
 from . import dialogs
 from .shell import error, notify_actions
@@ -48,6 +54,22 @@ HEX_NOTE = ("Hexagonal map: native and 2× draw each measurement as a rectangle 
             "shifted by half a step, like hexRaster in EBSD_part2.m; exact, one pixel per measurement at native). "
             "4× and larger draw every measurement as its true regular hexagon (square pixels of step / scale). Figures "
             "by width use hexagons when they have ≥ 4 pixels per measurement.")
+
+
+def remembered_path(mem: dict | None, folder: str, base: str, ext: str, kind: str | None = None) -> Path:
+    """The 'Save as' proposal: the last path exported for this map / image / mosaic (folder + name; extension of the
+    current format) or <folder>/<base><ext>. Another map kind than last time: '_<old kind>' at the end of the name
+    becomes '_<kind>' (else the default name in the remembered folder), so an IPF export never proposes the KAM
+    file. A remembered folder that no longer exists falls back to `folder`."""
+    if not mem or not mem.get("path"):
+        return Path(folder) / (base + ext)
+    r = Path(mem["path"])
+    stem = r.stem
+    old = mem.get("kind")
+    if kind and old and old != kind:
+        stem = stem[: -len(old)] + kind if stem.endswith("_" + old) else base
+    d = r.parent if r.parent.is_dir() else Path(folder)
+    return d / (stem + ext)
 
 
 def fmt_bytes(n: float) -> str:
@@ -118,19 +140,28 @@ async def export_dialog(p: Project, gs: GuiState, kind: str, run_step, map_id: s
     geometry = geometry or {}
     legends = legends or []
     is_map = kind == "map"
+    mkind = (layer or {}).get("kind", "map") if is_map else None
     if is_map:
         sample_id = p.sample_of(map_id)
-        base = f"{map_id}_{(layer or {}).get('kind', 'map')}"
+        mfile = p.file(map_id)
+        base = f"{export_stem(mfile, map_id)}_{mkind}"
+        mem_key = map_id
     elif kind == "mosaic":
+        mfile = None
         base = f"mosaic_{detector}"
+        mem_key = f"mosaic:{stitch_step}:{detector}"
     else:
-        base = Path(image).stem if image else "image"
+        key = str(Path(image).absolute()).lower() if image else ""
+        mfile = next((m for m in p.files() if m.file.lower() == key), None) if image else None
+        base = export_stem(mfile, Path(image).stem) if image else "image"
+        mem_key = mfile.id if mfile is not None else f"image:{image}"
     if sample_id and not base.startswith(sample_id):
         base = f"{sample_id}_{base}"
+    start = remembered_path(gs.get("export_path", mem_key), folder, base, EXT.get(last["format"], ".png"), mkind)
     hexgrid = bool(geometry.get("hex"))
     with ui.dialog() as dlg, ui.card().classes("w-[40rem] max-w-full gap-3").mark("export_dialog"):
-        ui.label("Export " + (f"{map_id}" if is_map else f"{detector} mosaic" if kind == "mosaic"
-                              else Path(image or "").name)).classes("text-lg font-semibold")
+        ui.label("Export " + (display_name(mfile, map_id) if is_map else f"{detector} mosaic" if kind == "mosaic"
+                              else display_name(mfile, Path(image or "").name))).classes("text-lg font-semibold")
         with ui.row().classes("w-full items-center gap-2"):
             ui.label("Format").classes("w-24 ti-muted")
             fmt_opts = {"png": "PNG", "tiff": "TIFF", "svg": "SVG", "pdf": "PDF",
@@ -209,8 +240,9 @@ async def export_dialog(p: Project, gs: GuiState, kind: str, run_step, map_id: s
         if strip is not None:
             strip.on_value_change(legends_text)
         with ui.row().classes("w-full items-end gap-2 no-wrap"):
-            dest = ui.input("Save as", value=str(Path(folder) / (base + EXT.get(last["format"], ".png")))) \
-                .classes("grow").mark("exp_dest")
+            dest = ui.input("Save as", value=str(start)).classes("grow").mark("exp_dest") \
+                .tooltip((f"Proposed: the last export of this {'map' if is_map else kind} (folder and name). "
+                          if gs.get("export_path", mem_key) else "") + "Enter exports.")
 
             async def browse():
                 f = await dialogs.save_file("Export as", Path(dest.value).name, str(Path(dest.value).parent),
@@ -351,8 +383,9 @@ async def export_dialog(p: Project, gs: GuiState, kind: str, run_step, map_id: s
             dest.value = str(d.with_suffix(EXT[fmt.value]))
         fmt.on_value_change(fix_ext)
         info = ui.label().classes("text-xs ti-muted")
-        info.text = ("PNG / TIFF keep the pixel size in the file and a JSON sidecar; SVG / PDF are figures drawn by the "
-                     "backend renderer." if is_map else "A JSON sidecar with the pixel size is written next to it.")
+        info.text = (("PNG / TIFF keep the pixel size in the file; SVG / PDF are figures drawn by the backend renderer. "
+                      if is_map else "") + "The export settings (JSON, with the pixel size) are kept in the project "
+                     "with the export log ('Earlier exports' below), not next to the picture.")
         update()
 
         def choices() -> dict:
@@ -407,7 +440,9 @@ async def export_dialog(p: Project, gs: GuiState, kind: str, run_step, map_id: s
                 prm.update({"stitch": stitch_step} if kind == "mosaic" else {"image": image})
                 op = "sem.export"
             gs.set("export_folder", str(target.parent))           # remembered per project (fix 3.3)
+            gs.set("export_path", mem_key, {"path": str(target), "kind": mkind})     # per map (fix 6.8.2 item 8)
             await run_export(p, op, prm, target)
+        dest.on("keydown.enter", go)                              # Enter in 'Save as' = Export
 
         earlier = [e for e in reversed(exportlog.load(p.root))
                    if e.op == ("export.map" if is_map else "sem.export")

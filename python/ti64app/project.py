@@ -538,6 +538,9 @@ class Project:
         return {"name": info.name, "root": str(self.root), "backend": info.backend,
                 "counts": recipe_counts(r.steps),        # the same counting as History and the Claude panel
                 "maps": [s.map_id for s in self.samples()],
+                # names the user gave files in the app (fix 6.8.2 item 7): use them when talking about the maps
+                **({"display_names": dn} if (dn := {m.id: m.display_name for m in self.files() if m.display_name})
+                   else {}),
                 "samples": {s.id: [m.id for m in self.files() if m.sample_id == s.id] for s in self.sample_infos()},
                 "steps": [{"id": s.id, "op": s.op, "sample": s.sample_id, "backend": s.backend, "stale": s.stale}
                           for s in r.steps]}

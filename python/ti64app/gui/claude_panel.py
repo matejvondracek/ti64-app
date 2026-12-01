@@ -8,6 +8,8 @@
 - The terminal runs `claude` with only the ti64 tools (ti64app.claude_chat.launch); Claude's analyses are recipe steps
   tagged "by Claude" in the History and can be undone there.
 - The panel header shows the token use of the chat (from Claude Code's transcript) and "New chat".
+- Copy / paste (fix 6.8.2): Ctrl+C with a selection, Ctrl+V, Ctrl+Shift+C / V, Shift+Insert and a right-click menu;
+  the Windows clipboard is read and written on the Python side (see CLIP_JS). The terminal re-fits to the panel.
 The rest of the app never needs Claude Code.
 """
 from __future__ import annotations
@@ -28,6 +30,218 @@ from .state import GuiState, autosave
 log = logging.getLogger("ti64app.gui.claude")
 MAX_CHARS = 2_000_000              # terminal output kept for re-attaching a page (about a long chat's screens)
 _STATUS: dict = {"t": 0.0, "value": None}
+
+
+PASTE_MARKS = ("\x1b[200~", "\x1b[201~")
+
+
+def clean_paste(text: str) -> str:
+    """Clipboard text for the terminal (fix 6.8.2 item 9). xterm.js' paste() then turns line ends into Enter (CR) and
+    wraps the text in bracketed-paste marks when Claude Code asked for them, so a multi-line text arrives as ONE paste
+    and is not submitted line by line. Here: no NULs and no paste marks inside the text (they would end the bracketed
+    paste early and let the rest run as typed keys); every line end is LF; a trailing line end is dropped (it would
+    submit the prompt)."""
+    s = (text or "").replace("\x00", "")
+    for m in PASTE_MARKS:
+        s = s.replace(m, "")
+    s = s.replace("\r\n", "\n").replace("\r", "\n")
+    return s.rstrip("\n")
+
+
+def clipboard_get() -> str | None:
+    """Text on the Windows clipboard ('' when it holds no text); None when there is no Windows clipboard (then the page
+    uses the browser's clipboard). The app's server runs on the user's PC in both the desktop window and --browser
+    mode, so this is the same clipboard the user sees; it needs no WebView2 clipboard permission."""
+    try:
+        import ctypes  # noqa: PLC0415
+        from ctypes import wintypes  # noqa: PLC0415
+
+        u32, k32 = ctypes.windll.user32, ctypes.windll.kernel32
+    except (ImportError, AttributeError, OSError):
+        return None
+    u32.GetClipboardData.restype = wintypes.HANDLE
+    k32.GlobalLock.argtypes, k32.GlobalLock.restype = [wintypes.HGLOBAL], ctypes.c_void_p
+    k32.GlobalUnlock.argtypes = [wintypes.HGLOBAL]
+    if not _open_clipboard(u32):
+        return None
+    try:
+        h = u32.GetClipboardData(13)                     # CF_UNICODETEXT
+        if not h:
+            return ""
+        ptr = k32.GlobalLock(h)
+        if not ptr:
+            return ""
+        try:
+            return ctypes.wstring_at(ptr)
+        finally:
+            k32.GlobalUnlock(h)
+    finally:
+        u32.CloseClipboard()
+
+
+def clipboard_set(text: str) -> bool:
+    """Put text on the Windows clipboard; False when that is not possible (no Windows, clipboard busy)."""
+    try:
+        import ctypes  # noqa: PLC0415
+        from ctypes import wintypes  # noqa: PLC0415
+
+        u32, k32 = ctypes.windll.user32, ctypes.windll.kernel32
+    except (ImportError, AttributeError, OSError):
+        return False
+    k32.GlobalAlloc.argtypes, k32.GlobalAlloc.restype = [wintypes.UINT, ctypes.c_size_t], wintypes.HGLOBAL
+    k32.GlobalLock.argtypes, k32.GlobalLock.restype = [wintypes.HGLOBAL], ctypes.c_void_p
+    k32.GlobalUnlock.argtypes = [wintypes.HGLOBAL]
+    k32.GlobalFree.argtypes = [wintypes.HGLOBAL]
+    u32.SetClipboardData.argtypes, u32.SetClipboardData.restype = [wintypes.UINT, wintypes.HANDLE], wintypes.HANDLE
+    s = (text or "").replace("\r\n", "\n").replace("\n", "\r\n")        # Windows text: CRLF line ends
+    buf = ctypes.create_unicode_buffer(s)
+    n = ctypes.sizeof(buf)
+    h = k32.GlobalAlloc(0x0002, n)                                     # GMEM_MOVEABLE
+    if not h:
+        return False
+    ptr = k32.GlobalLock(h)
+    if not ptr:
+        k32.GlobalFree(h)
+        return False
+    ctypes.memmove(ptr, buf, n)
+    k32.GlobalUnlock(h)
+    if not _open_clipboard(u32):
+        k32.GlobalFree(h)
+        return False
+    try:
+        u32.EmptyClipboard()
+        if not u32.SetClipboardData(13, h):                            # the clipboard owns h only on success
+            k32.GlobalFree(h)
+            return False
+        return True
+    finally:
+        u32.CloseClipboard()
+
+
+def _open_clipboard(u32) -> bool:
+    for _ in range(20):                                  # another program may hold it for a moment
+        if u32.OpenClipboard(None):
+            return True
+        time.sleep(0.02)
+    return False
+
+
+# Copy / paste in the terminal (fix 6.8.2 item 9). xterm.js sends Ctrl+C / Ctrl+V to the process as ^C / ^V, so:
+# - Ctrl+C or Ctrl+Shift+C with a selection copies it (and clears the selection, like Windows Terminal); Ctrl+C
+#   without a selection still goes to Claude Code (interrupt). The text goes to the Windows clipboard from Python
+#   ('claude_copy') and, where the page may, to navigator.clipboard too.
+# - Ctrl+V / Ctrl+Shift+V / Shift+Insert: xterm.js leaves the key to the browser, whose own paste event reaches
+#   xterm.js' paste handler (bracketed paste, line ends as one paste). If no paste event comes within 150 ms (the
+#   WebView2 window or a headless browser gives none), the page asks Python ('claude_paste'), which reads the Windows
+#   clipboard and calls term.paste() with it.
+# - Right-click: a small menu Copy / Paste (Copy greyed without a selection) instead of the browser's menu.
+CLIP_JS = r"""
+(function attach(n) {
+  const el = getElement(%(id)s);
+  const t = el && el.terminal;
+  if (!t || !t.textarea) { if (n < 100) setTimeout(() => attach(n + 1), 100); return; }
+  if (el.ti64Clip) return;
+  el.ti64Clip = true;
+  const box = el.$el;
+  const copySel = () => {
+    const s = t.getSelection();
+    if (!s) return false;
+    emitEvent('claude_copy', s);
+    try { if (navigator.clipboard) navigator.clipboard.writeText(s).catch(() => {}); } catch (e) {}
+    return true;
+  };
+  const askPaste = () => { emitEvent('claude_paste', %(id)s); };
+  // the browser's paste event (Ctrl+V, Ctrl+Shift+V, Shift+Insert): the same clean-up as clean_paste() in Python,
+  // then xterm.js' paste() (bracketed paste, line ends as CR)
+  const clean = (s) => (s || '').replace(/\x00/g, '').split('\x1b[200~').join('').split('\x1b[201~').join('')
+    .replace(/\r\n?/g, '\n').replace(/\n+$/, '');
+  let pasted = 0;
+  t.textarea.addEventListener('paste', (ev) => {
+    pasted = Date.now();
+    const d = ev.clipboardData;
+    if (!d) return;                                  // let xterm.js handle it
+    ev.preventDefault();
+    ev.stopImmediatePropagation();
+    const s = clean(d.getData('text/plain'));
+    if (s) t.paste(s); else askPaste();             // no text from the browser: ask Python's clipboard
+  }, true);
+  const pasteSoon = () => { const t0 = Date.now(); setTimeout(() => { if (pasted < t0) askPaste(); }, 150); };
+  const keyOf = (ev) => {
+    const k = (ev.key || '').length === 1 ? ev.key.toLowerCase() : '';
+    return /^[a-z]$/.test(k) ? k : ({KeyC: 'c', KeyV: 'v'}[ev.code] || k);
+  };
+  t.attachCustomKeyEventHandler((ev) => {
+    if (ev.type !== 'keydown') return true;
+    if (ev.shiftKey && !ev.ctrlKey && !ev.altKey && ev.key === 'Insert') { pasteSoon(); return false; }
+    if (!ev.ctrlKey || ev.altKey || ev.metaKey) return true;
+    const k = keyOf(ev);
+    if (k === 'c' && (ev.shiftKey || t.hasSelection())) {
+      ev.preventDefault();
+      if (copySel()) t.clearSelection();
+      return false;
+    }
+    if (k === 'v') { pasteSoon(); return false; }    // no preventDefault: the browser's paste event goes to xterm.js
+    return true;
+  });
+  // right-click menu
+  let menu = null;
+  const close = () => { if (menu) { menu.remove(); menu = null; } };
+  const item = (label, keys, testid, enabled, fn) => {
+    const d = document.createElement('div');
+    d.dataset.testid = testid;
+    d.className = 'ti64-ctx-item' + (enabled ? '' : ' ti64-ctx-off');
+    d.innerHTML = '<span></span><span class="ti64-ctx-keys"></span>';
+    d.children[0].textContent = label;
+    d.children[1].textContent = keys;
+    d.setAttribute('aria-disabled', enabled ? 'false' : 'true');
+    d.addEventListener('mousedown', (e) => { e.preventDefault(); e.stopPropagation(); });
+    d.addEventListener('click', (e) => { e.stopPropagation(); if (!enabled) return; close(); fn(); t.focus(); });
+    return d;
+  };
+  box.addEventListener('contextmenu', (ev) => {
+    ev.preventDefault();
+    ev.stopPropagation();
+    close();
+    const has = t.hasSelection();
+    menu = document.createElement('div');
+    menu.className = 'ti64-ctx';
+    menu.dataset.testid = 'claude_ctx_menu';
+    menu.appendChild(item('Copy', 'Ctrl+C', 'claude_ctx_copy', has, () => { copySel(); }));
+    menu.appendChild(item('Paste', 'Ctrl+V', 'claude_ctx_paste', true, askPaste));
+    document.body.appendChild(menu);
+    const r = menu.getBoundingClientRect();
+    menu.style.left = Math.max(4, Math.min(ev.clientX, window.innerWidth - r.width - 4)) + 'px';
+    menu.style.top = Math.max(4, Math.min(ev.clientY, window.innerHeight - r.height - 4)) + 'px';
+  }, true);
+  document.addEventListener('mousedown', (e) => { if (menu && !menu.contains(e.target)) close(); }, true);
+  document.addEventListener('keydown', (e) => { if (menu && e.key === 'Escape') close(); }, true);
+  window.addEventListener('blur', close);
+  window.addEventListener('resize', close);
+  // fix 6.8.2 item 10: re-fit rows / cols whenever the panel's terminal area changes size (window, drawer width,
+  // header wrapping); xterm.js then reports the new size and Claude Code redraws with its input line at the bottom
+  let tm = null;
+  const fit = () => {
+    if (box.clientWidth < 60 || box.clientHeight < 40) return;   // panel closed / not laid out yet
+    try { el.fit_addon.fit(); } catch (e) {}
+  };
+  new ResizeObserver(() => { clearTimeout(tm); tm = setTimeout(fit, 60); }).observe(box);
+})(0);
+"""
+CLIP_CSS = """
+.ti64-ctx { position: fixed; z-index: 9000; min-width: 150px; padding: 4px 0; background: #2b2b2b; color: #eee;
+  border: 1px solid #555; border-radius: 4px; box-shadow: 0 4px 14px rgba(0,0,0,.45); font: 13px system-ui, sans-serif;
+  user-select: none; }
+.ti64-ctx-item { display: flex; justify-content: space-between; gap: 24px; padding: 5px 12px; cursor: pointer; }
+.ti64-ctx-item:hover { background: #3d3d3d; }
+.ti64-ctx-item.ti64-ctx-off { color: #777; cursor: default; }
+.ti64-ctx-item.ti64-ctx-off:hover { background: transparent; }
+.ti64-ctx-keys { color: #999; }
+.ti64-ctx-off .ti64-ctx-keys { color: #666; }
+"""
+
+
+def clip_js(element_id: int) -> str:
+    return CLIP_JS % {"id": int(element_id)}
 
 
 def claude_status(force: bool = False) -> dict:
@@ -251,23 +465,31 @@ def claude_drawer(p) -> None:
                 const up = (u) => {{ h.removeEventListener('pointermove', mv); h.removeEventListener('pointerup', up);
                   emitEvent('claude_resize_end', w(u)); }};
                 h.addEventListener('pointermove', mv); h.addEventListener('pointerup', up); }}); }})(0);""")
-        with ui.column().classes("w-full h-full no-wrap gap-0").style("color: #ddd"):
-            with ui.row().classes("w-full items-center no-wrap gap-1 px-2 py-1").style("background: #2b2b2b"):
+        # fix 6.8.2 item 10: the panel is a flex column of the drawer's height (never the viewport's): the header keeps
+        # one line, the terminal area takes the rest (flex 1, min-height 0) and xterm.js re-fits its rows to it, so
+        # Claude Code's input line at the bottom stays visible in any window size; older output scrolls in the terminal
+        ui.add_css(CLIP_CSS)
+        with ui.column().classes("w-full h-full no-wrap gap-0").style("color: #ddd; overflow: hidden") \
+                .mark("claude_panel_col"):
+            with ui.row().classes("w-full items-center no-wrap gap-1 px-2 py-1") \
+                    .style("background: #2b2b2b; flex: 0 0 auto"):
                 ui.icon(CHAT_ICON, size="20px").classes("text-orange-300")
                 ui.label("Claude").classes("font-semibold")
-                tokens = ui.label("").classes("text-xs grow truncate").style("color: #aaa; cursor: help") \
+                tokens = ui.label("").classes("text-xs grow truncate").style("color: #aaa; cursor: help; min-width: 0") \
                     .mark("claude_tokens")
                 with tokens:
                     ui.tooltip(cc.TOKENS_TIP).classes("text-sm").style("max-width: 34rem").mark("claude_tokens_tip")
                 ui.button("New chat", icon="add_comment", on_click=lambda: new_chat()) \
-                    .props("flat dense no-caps size=sm color=white").mark("claude_new") \
+                    .props("flat dense no-caps no-wrap size=sm color=white").classes("shrink-0").mark("claude_new") \
                     .tooltip("Start a new conversation (the current one stays in the chat folder as a readable copy)")
                 restart_btn = ui.button(icon="restart_alt", on_click=lambda: restart()) \
                     .props("flat round dense size=sm color=white").mark("claude_restart") \
                     .tooltip("Restart Claude Code (resumes this chat)")
                 ui.button(icon="close", on_click=lambda: toggle(p)).props("flat round dense size=sm color=white") \
                     .mark("claude_close").tooltip("Close the panel (Claude Code keeps running)")
-            body = ui.column().classes("w-full grow no-wrap gap-0 min-h-0").style("overflow: hidden")
+            # the guide may scroll in a low window; the terminal box fills this exactly and never makes it scroll
+            body = ui.column().classes("w-full no-wrap gap-0") \
+                .style("flex: 1 1 0; min-height: 0; overflow-x: hidden; overflow-y: auto").mark("claude_body")
 
     def resize_to(w: int) -> None:
         w = max(320, min(1400, w))
@@ -351,15 +573,19 @@ def claude_drawer(p) -> None:
                 await show()
 
     def terminal() -> None:
-        with body:
+        with body, ui.element("div").classes("w-full").style("position: relative; flex: 1 1 0; min-height: 0") \
+                .mark("claude_term_box"):
+            # absolutely placed in a flex child: its size is the panel's free space, and xterm.js' fit addon (which
+            # measures this element) never pushes the panel taller than the window
             x = ui.xterm({"cursorBlink": True, "fontSize": 13, "scrollback": 5000,
                           "fontFamily": "'Cascadia Mono', Consolas, 'Courier New', monospace",
-                          "theme": {"background": "#1e1e1e"}}).classes("w-full").mark("claude_term") \
-                .style("height: calc(100vh - 92px)")
+                          "theme": {"background": "#1e1e1e"}}).mark("claude_term") \
+                .style("position: absolute; inset: 0 0 0 4px; overflow: hidden")
         view["x"] = x
         view["pos"] = 0
         x.on_data(lambda e: term.write(e.data))
         x.on_resize(lambda e: term.resize(e.cols, e.rows))
+        ui.run_javascript(clip_js(x.id))
 
         async def first_fit():
             """Fit to the panel, then start Claude Code at that size (or re-attach: the size of the running one).
@@ -426,6 +652,28 @@ def claude_drawer(p) -> None:
             except Exception as ex:  # noqa: BLE001
                 x.writeln(f"Could not start Claude Code: {ex}")
         ui.timer(0.05, go, once=True)
+
+    async def copy_text(text: str) -> None:
+        if text and not await ng_run.io_bound(clipboard_set, text):
+            log.debug("Claude panel: Windows clipboard not available, the page's clipboard was used")
+
+    async def paste_clipboard() -> None:
+        x = view["x"]
+        if x is None or x.is_deleted:
+            return
+        text = await ng_run.io_bound(clipboard_get)
+        if text is None:                     # no Windows clipboard: the browser's (asks for permission once)
+            ui.run_javascript(f"navigator.clipboard.readText().then((s) => getElement({x.id}).terminal.paste(s))"
+                              ".catch(() => {});")
+            return
+        text = clean_paste(text)
+        if text:
+            x.run_terminal_method("paste", text)
+        else:
+            ui.notify("The clipboard holds no text to paste into the Claude panel.", type="info")
+
+    ui.on("claude_copy", lambda e: copy_text(str(e.args or "")))
+    ui.on("claude_paste", lambda _e: paste_clipboard())
 
     async def refresh() -> None:
         await show()

@@ -56,6 +56,29 @@ class ScaleBarSettings(BaseModel):
     opacity: float | None = Field(None, ge=0, le=1)
 
 
+LegendSlot = Literal["scale_bar", "colorbar", "ipf_key"]
+
+
+class LegendStyle(BaseModel):
+    """Look of one legend (fix 6.8.2 items 3-4, reports 2017 / 1835 / 1351), shared by the scale bar, the colour bar /
+    swatch legend (KAM, GROD, GOS, GND, CI, IQ, fit; phase, ID and boundary legends) and the IPF key. Sizes are in
+    points of the printed figure: the map printed at Settings > figure width (or the export width in mm), so text,
+    arrows and bars keep their size whatever the box or the zoom (legends.py). Empty / None = the legend's default."""
+    font: str = ""                                    # family ('' = MTEX styles Times New Roman bold, others Arial)
+    font_pt: float = Field(8.0, ge=3, le=72)          # text size; arrows, bar thickness and padding follow it
+    bold: bool | None = None                          # None = default (bold for the MTEX scale bars)
+    orientation: Literal["horizontal", "vertical"] = "horizontal"
+    title: bool = True                                # scale bar: the length label; colour bar: its quantity
+    title_text: str = ""                              # '' = automatic (colour bar label; none for swatches / key)
+    title_pos: Literal["top", "bottom"] = "top"
+    ticks: int = Field(2, ge=2, le=11)                # colour bar tick labels (2 = both ends)
+    number_format: str = ""                           # '' = 3 significant digits, else a Python format ('.1f', '.0f')
+    box: bool = True
+    box_color: str = ""                               # '' = default (white; dark for the MTEX scale bars), '#rrggbb'
+    box_opacity: float | None = Field(None, ge=0, le=1)
+    padding_pt: float | None = Field(None, ge=0, le=40)   # None = a third of the font size (as MTEX's scaleBar)
+
+
 class FigureStyle(BaseModel):
     """Shared by both renderers (MATLAB +ti64/+plot and backends/pymtex_plot.py)."""
     ipf: dict[str, IpfKeySetting] = Field(
@@ -67,8 +90,14 @@ class FigureStyle(BaseModel):
     scale_bar: bool = True
     scale_bar_style: ScaleBarSettings = Field(default_factory=ScaleBarSettings)   # default of new views (fix 6.7.2)
     # colour of not-indexed measurements on screen and in every export (fix 6.8.1 item 5): black | white | grey |
-    # transparent | '#rrggbb'; each map can override it (Maps and IPF key section)
+    # transparent | '#rrggbb'; each map can override it (Map colours section)
     not_indexed_color: str = "white"
+    # fix 6.8.2: default look of new legends per kind ('Save as default' in the legend-style editor) and how the
+    # prior-beta maps draw alpha that got no parent (untransformed) and the reconstruction's removed noise
+    legend_styles: dict[str, LegendStyle] = Field(default_factory=dict)
+    scale_bar_axes: list[Literal["x", "y", "z"]] = Field(default_factory=lambda: ["x", "y", "z"])
+    untransformed_color: str = "grey"   # grey | black | white | transparent | alpha_ipf | '#rrggbb'
+    filled_noise: bool = True           # show removed noise filled with its parent grain (False: as not indexed)
     width_cm: float = 12.0
     dpi: int = 600
 

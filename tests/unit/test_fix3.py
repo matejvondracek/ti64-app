@@ -28,7 +28,8 @@ def test_export_is_not_a_recipe_step(loaded, tmp_path):
     target = tmp_path / "out" / "ju02_ipf.png"
     step, e = service.export(loaded, "export.map", {"map_id": "JU02_c300", "layer": {"kind": "ipf"}}, target=target)
     assert len(loaded.recipe().steps) == n                     # not recorded
-    assert target.is_file() and target.with_suffix(".json").is_file()
+    assert target.is_file() and not target.with_suffix(".json").exists()     # JSON in the project (fix 6.8.2)
+    assert (loaded.root / e.sidecar).is_file() and e.sidecar.startswith("exports/")
     assert (loaded.root / e.project_file).is_file() and e.project_file.startswith("exports/")
     log = exportlog.load(loaded.root)
     assert [x.id for x in log] == [e.id] and log[0].file == str(target) and log[0].params["map_id"] == "JU02_c300"

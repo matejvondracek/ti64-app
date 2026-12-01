@@ -1211,3 +1211,80 @@
     one-time view / export-log migration instead of failing; the next open does it.
   - Figures are views, so tests that counted figure steps now look in views.json; map sheets are not counted as steps
     in the Claude panel's app state either.
+
+## D40 (2026-12-01) Phase 6.8 fix 2: untransformed alpha, filled noise, legends in points, file names, Claude panel
+
+Reports 2026-11-21 2009 - 2026-11-27 1351.
+
+- **Untransformed alpha** (item 1). Alpha grains the reconstruction gave no parent (recon_state 3) keep their alpha
+  orientation, as in MTEX. Every prior-beta map (parent IPF, fit, variant, packet), on screen and in exports, draws
+  them grey (default), black, white, hidden (transparent) or in their alpha IPF colours (the child map's IPF colours
+  from the backend). Per map in 'Map colours' (view state, like the not-indexed colour), default in Settings > Figure
+  style; recon.figure / set_view / export_map take `untransformed` too. Retained beta stays beta. Mechanism: RenderSpec
+  `px_rgb` (per-measurement colours, NaN = none) and `px_clear`, honoured by apply_not_indexed (viewer, pixel exports),
+  pymtex_plot (override_rgb) and +ti64/render.m (/px_rgb, /px_clear), so both backends draw it the same way. Legend rows
+  (`layers.recon_display`); a row with rgb None is text only and is left out of the backends' own figure legends
+  (`solid_legend`). The reconstruction summary, map info line and reconstruct_beta give `untransformed_pct` (% of the
+  indexed pixels) and `state_counts`. The colour / legend item is now allowed on the prior-beta IPF map.
+- **Second voting round** (item 2, `ReconParams.reconsider`, off by default; `reconsiderThreshold` 2.5 deg,
+  `reconsiderTolerance` 1.0 deg). After the chosen merge: `calcGBVotes('p2c', threshold, tolerance)` +
+  `calcParentFromVote` (MTEX 7.2 doc GrainGraphBasedReconstruction / TriplePointBasedReconstruction use the same p2c
+  growth with thresholds 2.5 / 5 / 7.5 deg; pymtex `calcGBVotes(p2c=True, threshold=, tol=)`), then mergeSimilar
+  (mergeMode / mergeThreshold) and mergeInclusions again. One round, not the doc's three: the user asked for one
+  threshold. Tolerance is passed explicitly because the defaults differ (MATLAB 1.5 deg, pymtex = threshold).
+  Reported: reconsider_grains / _px (prior child grains that got a parent), lost grains, child grains before / after.
+  JU04_A (pymtex): 26 grains / 162 px, untransformed 0.917 -> 0.911 %, grains >= 5 um 65 -> 63. Conformance
+  (tests/conformance/test_fix682.py): the three 1000 px crops with the option on and off (states incl. filled noise
+  equal on >= 99.9 %); JU02 full map, option off: MATLAB 47 grains >= 5 um and ECDaw 93.9 um (reference kept), pymtex
+  unchanged (53); JU04_area1 (raw export): the backends differ by 0.011 in reconstructed fraction already with the
+  option off (0.375 / 0.386; a raw map, nearly all noise); the round gives the same in both (2 grains / 6 px,
+  untransformed 161 -> 155 px). On the OIM-cleaned Area 1 map the round assigns nothing at 2.5 deg in either backend.
+- **Filled noise** (item 11). The reconstruction's own cleanup removes indexed grains <= noiseMaxIndexed (2) px at
+  cleanAngle; the grains cover those pixels, the parent map did not (white spots: JU04_A 35 767 px = 1.4 %). Now each
+  removed pixel takes the parent orientation, phase and parent-grain id of the grain it lies in: majority of its
+  reconstructed neighbours, sweeping inward for clusters - the existing `hexgrid.dilation_fill` / `ti64.dilationFill`
+  (identical in both backends, D21), sources = reconstructed alpha with a parent grain. State 5 'filled_noise' (new
+  RECON_FILLED; counts in the summary). Not reached (no reconstructed neighbour) stays removed. JU04_A: 35 664 filled,
+  103 left; white pixels of the parent IPF export 37 523 -> 970. 'fill removed noise from its grain' (Map colours,
+  default on) unticked draws them as not indexed as before; the fit map always does (noise has no fit). Variant /
+  packet maps give a filled pixel the variant of its own measured orientation in its grain. Grain statistics do not
+  change: grain numbers / ECD come from the parent grains; per-pixel statistics (calipers, intercepts, variant
+  statistics, prior-beta texture) ignore state 5 (`ops_recon.stats_grain_ids`; tested: the same grain table as
+  without the fill). JU04_A reproduces the user's run exactly (65 grains, ECDaw 90.85 um, 23 852 untransformed px).
+- **Legends in points** (items 3-5). Before, every size followed the box width (report 2017: the JU04_A_3 KAM legend
+  covered 17 % x 30 % of the image). Now `LegendStyle` (settings.py): font, font_pt (default 8), bold, orientation,
+  title on/off / text / position, ticks, number format, box on/off / colour / opacity, padding. A point is a point of
+  the printed figure: the whole map at Settings > figure width (viewer, native / 2x exports) or the exported region at
+  width_mm (width mode, true points); `info["pt_um"]` = um of map per point. 8 pt on the 12 cm figure gives the
+  text-to-map ratio of MTEX's default 14 pt on its ~21 cm screen figure (mtex_settings.m: FontSize 15 * ppi / 100).
+  Layout as MTEX's scaleBar: gap = font / 3, bar as thick as the gap, label a gap above the bar, padding one gap; MTEX
+  with axes: arrows 1.45 font long, regular-weight axis letters (data/reference/JU04/scalebar_with_axes_MTEX_example.png).
+  The box fits its content; `w` is only the colour-bar length, the IPF-key width and the longest automatic scale bar.
+  The same report export is now 12 % x 22 %. Item 5: `LegendItem.axes_shown` (any of x / y / z; default Settings).
+  One editor for every legend (`gui/legend_style.py`, 'Style…' in the legend layout menu; text size and arrows also
+  directly there), 'Save as default' -> Settings `legend_styles[kind]` / `scale_bar_axes`. Swatch legends: vertical =
+  one column, horizontal = rows of four. The viewer no longer draws legends in HTML: /api/ti64/legend.png draws each
+  with `legends.item_image` at 4 px per point and the browser scales it, so screen and file are the same picture;
+  whole-map exports place anchored items by their real size (`legends.place`).
+- **Names** (items 6-7). 'Maps and IPF key' -> 'Map colours'. 'Rename file…' renames a linked file ON DISK with its
+  sidecars (JEOL <image>.txt, <map>_prias*.txt) and rewrites every stored absolute path of the project (files, recipe,
+  export log, views, GUI state, annotations, undo snapshots); same content, so no step becomes stale; not an undo
+  entry (rename back); refused when a target exists, the name is invalid or the file is locked (rolled back); other
+  projects linking the file are listed (they lose the link). The Claude tool `rename_file` plans first and renames
+  only with apply=true; it is not pre-approved in the panel (it changes files on disk). 'Display name'
+  (MapInfo.display_name) is shown everywhere through sample.display_name() / file_label() and starts export names
+  (export_stem); the file name stays in the file details.
+- **Exports** (item 8): last 'Save as' path remembered per map in gui_state.json, Enter exports; the JSON settings of
+  picture exports stay in exports/<id>/ with the log entry (ODF exports keep theirs next to the .odf: it holds the
+  halfwidth needed to read the file).
+- **Claude panel** (items 9-10). xterm.js would send Ctrl+C / Ctrl+V to the process, so a key handler takes them:
+  Ctrl+C (or Ctrl+Shift+C) copies only when text is selected, otherwise ^C still interrupts Claude Code. The Windows
+  clipboard is read and written on the Python side (ctypes CF_UNICODETEXT): the server runs on the user's PC in both
+  modes, so WebView2 needs no clipboard permission. Paste uses the browser's paste event when there is one (Python's
+  clipboard after 150 ms otherwise) and always goes through xterm's term.paste() (bracketed paste when Claude Code asks
+  for it); line ends unified, a trailing line end dropped (a paste never submits), NULs and paste markers removed.
+  Right-click: a small Copy / Paste menu. Layout: flex column of the drawer's height (header one line, terminal flex
+  1 / min-height 0, no 100vh); a ResizeObserver refits rows / cols, so the input line stays at the bottom (checked at
+  1920x1032, 1366x768, 960x1040, 1366x600 in --browser mode; the WebView2 window itself could not be automated).
+- **Probe status line** (item 12): 'Euler (...)°' in the app frame only; frame, setting and the file / OIM Euler
+  angles are in its tooltip.

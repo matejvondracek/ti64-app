@@ -87,7 +87,7 @@ backends. Therefore:
 | z (into the screen) | −A3 | = IPF along A3 = OIM [001] |
 
 - This agrees with the OIM screen: A1 up, A2 left, with Setting 2.
-- It is stated in the EBSD tab, section "Maps and IPF key" (text line plus tooltip of "reference direction").
+- It is stated in the EBSD tab, section "Map colours" (text line plus tooltip of "reference direction").
 - Check at the probe point, both backends: the app's IPF-X / IPF-Y / IPF-Z colour (TSL key) equals the colour of
   the file orientation along A2 / A1 / A3 within 0.005 (5-decimal Euler angles in the file). The swapped axis
   differs by more than 0.05.

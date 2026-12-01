@@ -34,7 +34,7 @@ from .. import __version__
 from ..settings import REPO_ROOT, load_settings, logs_dir
 from .base import (BackendUnavailable, ChartSpec, CleanupParams, ColonyParams, CleanupReport, EBSDData, EBSDHandle,
                    EngineRestarted, GrainParams, GrainsData, GrainsHandle, LoadParams, MapParams, ReconData,
-                   RenderSpec)
+                   RenderSpec, solid_legend)
 
 MATLAB_DIR = REPO_ROOT / "matlab"
 START_OPTIONS = "-nodesktop -nosplash"
@@ -465,6 +465,10 @@ class MatlabBackend:
                     f["values"] = np.asarray(spec.values, float)
                 if spec.ni_mask is not None and np.any(spec.ni_mask):     # not-indexed colour (fix 6.8.1 item 5)
                     f["ni"] = np.asarray(spec.ni_mask, np.uint8).ravel()
+                if spec.px_rgb is not None:                    # per-measurement overrides (fix 6.8.2 item 1)
+                    f["px_rgb"] = np.asarray(spec.px_rgb, float).reshape(-1, 3)
+                if spec.px_clear is not None and np.any(spec.px_clear):
+                    f["px_clear"] = np.asarray(spec.px_clear, np.uint8).ravel()
                 if spec.seg is not None and len(spec.seg["x1"]):
                     f["seg"] = np.stack([spec.seg[k] for k in ("x1", "y1", "x2", "y2")], 1).astype(float)
                     f["seg_rgb"] = np.asarray(spec.seg_rgb, float).reshape(-1, 3)
@@ -474,8 +478,8 @@ class MatlabBackend:
             o = {"cmap": spec.cmap, "clim": self._num(spec.clim if spec.clim else [float("nan")] * 2),
                  "colorbar_label": spec.colorbar_label, "seg_width": float(spec.seg_width), "title": spec.title,
                  "width_cm": float(spec.width_cm), "dpi": float(spec.dpi), "scale_bar": bool(spec.scale_bar),
-                 "legend_labels": [l for l, _ in spec.legend],
-                 "legend_rgb": self._num([c for _, rgb in spec.legend for c in rgb]),
+                 "legend_labels": [l for l, _ in solid_legend(spec.legend)],
+                 "legend_rgb": self._num([c for _, rgb in solid_legend(spec.legend) for c in rgb]),
                  "exact": bool(spec.exact),
                  "ni_rgb": self._num(list(spec.ni_rgb) if spec.ni_rgb is not None and not spec.ni_transparent
                                      else [float("nan")] * 3),
@@ -581,6 +585,11 @@ class MatlabBackend:
         for k in ("n_noise_px", "n_child_grains", "n_grains_min_ecd", "n_grains_all"):
             out[k] = int(out[k])
         out["beta_added"] = bool(out.get("beta_added", False))
+        out["reconsider"] = bool(out.get("reconsider", False))          # second voting round (fix 6.8.2 item 2)
+        for k in ("reconsider_grains", "reconsider_px", "reconsider_lost_grains", "reconsider_child_grains_before",
+                  "reconsider_child_grains_after"):
+            if k in out:
+                out[k] = int(out[k])
         return EBSDHandle(self.name, str(rid), handle.n_points), out
 
     def get_recon(self, handle: EBSDHandle) -> ReconData:

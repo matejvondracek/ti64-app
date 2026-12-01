@@ -209,7 +209,11 @@ def _export_map(ctx: OpContext) -> None:
     p = ExportParams.model_validate(ctx.params)
     style = load_settings().figure
     sheet = ctx.project.sample(p.map_id)
-    stem = re.sub(r"[^A-Za-z0-9_.-]+", "_", p.name or sample_prefixed(ctx.step.sample_id, f"{p.map_id}_{p.layer.kind}"))
+    from .sample import export_stem  # noqa: PLC0415
+
+    # default name: <sample>_<display name or map ID>_<kind> (display name: fix 6.8.2 item 7)
+    stem = re.sub(r"[^A-Za-z0-9_.-]+", "_", p.name or sample_prefixed(
+        ctx.step.sample_id, f"{export_stem(ctx.project.file(p.map_id), p.map_id)}_{p.layer.kind}"))
     roi = tuple(p.roi) if p.roi else (roi_box(find(ctx.project, p.roi_id)) if p.roi_id else None)
     if p.mode != "width" and p.format in ("svg", "pdf"):
         raise ValueError("SVG / PDF are figures: use mode 'width' (pixel-exact exports are PNG or TIFF)")
@@ -236,6 +240,12 @@ def _export_map(ctx: OpContext) -> None:
     from .legends import in_region  # noqa: PLC0415
 
     legend_items = in_region(p.legends, (x0, x1, y0, y1), roi) if p.legends else None   # map-anchored -> region
+    if p.legends:
+        # legend sizes in points (fix 6.8.2): pixel exports = the whole map printed at Settings > figure width (as the
+        # viewer); width mode = true points of the exported figure (region printed width_mm wide)
+        from .legends import pt_um_for  # noqa: PLC0415
+
+        legend_info["pt_um"] = (view_w / (72.0 * p.width_mm / 25.4) if p.mode == "width" else pt_um_for(x1 - x0))
     prims = to_primitives(items, view_w, include_roi=p.roi_outlines)
     # the resolved steps (recorded in the params, so replay draws exactly the same data)
     lay = p.layer.model_dump(mode="json")

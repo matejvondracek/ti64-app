@@ -10,7 +10,7 @@ function [rid, res] = reconstruct(id, par)
 %   badFit, histMinECD, stepAngle, noiseAngle, sweep (n x 2 cell {mode, deg}), logFile ('' = none).
 %   Stores struct(ebsd = PARENT MAP, job, parentGrains, parentEBSD, ebsdKept, childGrains, ebsdRaw, gBpre,
 %   misPre) under rid. The parent map is the loaded map with the parent EBSD on the kept pixels (removed
-%   noise = not indexed) and props ti64_parent_grain, ti64_recon_fit (deg), ti64_recon_state (codes as
+%   noise filled from its parent grain, state 5, fix 6.8.2) and props ti64_parent_grain, ti64_recon_fit (deg), ti64_recon_state (codes as
 %   RECON_* in python/ti64app/backends/base.py). res: summary numbers.
 %   MTEX 7 changes vs EBSD_part2.m: noise grains with 'alpha', 0 (MTEX 7 calcGrains would otherwise
 %   swallow small voids, decisions D7); [grains, ebsd] = calcGrains syntax; how2plot read-only.
@@ -100,6 +100,8 @@ end
 job.grains = grainsPre; job.mergeId = mergeIdPre;
 doMerge(job, par, par.mergeMode, par.mergeThreshold * deg);
 job.mergeInclusions('maxSize', par.inclusionMaxSize);
+res.reconsider = isfield(par, 'reconsider') && logical(par.reconsider);
+if res.reconsider, res = reconsiderRound(job, par, res); end
 fin = mergeMetrics(job, par, mergeIdPre, pairFull, misPre, segLen);
 
 % --- results ---
@@ -149,6 +151,26 @@ end
 for st = steps, job.mergeSimilar('threshold', st); end
 end
 
+function res = reconsiderRound(job, par, res)
+% Second voting round (fix 6.8.2 item 2, same steps as pymtex_recon._reconsider): the child grains left untransformed
+% vote with their boundaries to the parent grains already reconstructed (calcGBVotes 'p2c', MTEX 7.2 doc
+% GrainGraphBasedReconstruction / TriplePointBasedReconstruction), take the parent where the fit is within the
+% threshold, then merge similar parents and inclusions again.
+npx = job.grainsPrior.numPixel;
+before = job.isTransformed;
+res.reconsider_child_grains_before = numel(job.childGrains);
+job.calcGBVotes('p2c', 'threshold', par.reconsiderThreshold * degree, 'tolerance', par.reconsiderTolerance * degree);
+job.calcParentFromVote;
+doMerge(job, par, par.mergeMode, par.mergeThreshold * degree);
+job.mergeInclusions('maxSize', par.inclusionMaxSize);
+after = job.isTransformed;
+isNew = after & ~before;
+res.reconsider_grains = nnz(isNew);
+res.reconsider_px = sum(npx(isNew));
+res.reconsider_lost_grains = nnz(before & ~after);
+res.reconsider_child_grains_after = numel(job.childGrains);
+end
+
 function m = mergeMetrics(job, par, mergeIdPre, pairFull, misPre, segLen)
 % [grains >= histMinECD, area-weighted ECD (um), bridged steps (%), split noise (%)]
 pg = job.parentGrains; A = area(pg); E = 2 * sqrt(A / pi);
@@ -188,6 +210,19 @@ P.phaseId(st == 0 & real) = niId;    % MTEX 7 calcGrains marks voids inside grai
 ph = P.phaseId(:);
 fit(st ~= 2) = NaN;
 pgId(ph ~= betaId) = 0;
+% removed noise filled from the grain it lies in (fix 6.8.2 item 11): majority of the reconstructed neighbours,
+% iterating inward (ti64.dilationFill = hexgrid.dilation_fill); state 5, those it cannot reach stay removed
+toFill = st == 1;
+if any(toFill)
+  nbr = ti64.neighbourTable(P.x(:), P.y(:), real, isa(P, 'EBSDhex'));
+  src = ti64.dilationFill(toFill, pgId, st == 2 & pgId > 0, nbr);
+  done = find(toFill & src > 0);
+  s = src(done);
+  P.rotations(done) = P.rotations(s);
+  P.phaseId(done) = betaId;
+  pgId(done) = pgId(s);
+  st(done) = 5;
+end
 P.prop.ti64_parent_grain = reshape(pgId, size(P));
 P.prop.ti64_recon_fit = reshape(fit, size(P));
 P.prop.ti64_recon_state = reshape(st, size(P));

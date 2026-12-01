@@ -86,6 +86,13 @@ TIPS: dict[str, str] = {
                  "(single) or in steps (progressive).",
     "mergeThreshold": "Neighbouring prior-β grains closer than this are merged (Yang 2025: ~3°).",
     "inclusionMaxSize": "Prior-β grains smaller than this (in points) inside another grain are merged into it.",
+    "reconsider": "Second voting round (off by default): alpha grains left without a parent vote again with their "
+                  "boundaries to the β grains already reconstructed (MTEX calcGBVotes 'p2c') and take a parent where "
+                  "the fit is within the threshold; then similar parents and inclusions are merged again. The summary "
+                  "says how many grains / pixels changed.",
+    "reconsiderThreshold": "Second voting round: largest misfit [°] between an untransformed alpha grain and the "
+                           "variant of a reconstructed neighbour for it to take that parent (probability 1/2 here, "
+                           "ramp ± 0.5°).",
     "sweep_thr": "Thresholds to try in the parameter sweep (comma-separated, °).",
     "sweep_merge": "Merge thresholds to try in the sweep (comma-separated, °).",
     "recon_fig": "Which reconstruction figure to draw with the backend.",

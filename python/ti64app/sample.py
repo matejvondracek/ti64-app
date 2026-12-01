@@ -247,11 +247,54 @@ class MapInfo(BaseModel):
     # None = no label. Metadata only (reports, exports, MCP); it changes no result.
     indexing: Literal["hough", "spherical"] | None = None
     indexing_asked: bool = False              # the 're-indexed with spherical indexing?' question was answered
+    # fix 6.8.2 item 7: the name the app shows for this file (file lists, selectors, map info, reports, MCP results,
+    # export names) while the file keeps its name on disk; None = the file name. See display_name().
+    display_name: str | None = None
 
     @field_validator("id")
     @classmethod
     def _safe(cls, v: str) -> str:
         return _check_id(v, "map ID")
+
+    @field_validator("display_name")
+    @classmethod
+    def _display(cls, v: str | None) -> str | None:
+        v = " ".join((v or "").split())
+        if not v:
+            return None
+        if len(v) > 120:
+            raise ValueError("display name: at most 120 characters")
+        return v
+
+
+def display_name(m: "MapInfo | None", fallback: str = "") -> str:
+    """THE name of a linked file in the app (fix 6.8.2 item 7): the display name the user gave it, else the file name.
+    Every list, selector, title, report and MCP result uses this (or file_label), so the name is the same everywhere;
+    the real file name stays visible in the file details (Files tab)."""
+    if m is None:
+        return fallback
+    return m.display_name or Path(m.file).name
+
+
+def file_label(m: "MapInfo") -> str:
+    """'<sample> / <display name>' for the 'Sample / file' selectors and headers."""
+    return f"{m.sample_id or 'Unassigned'} / {display_name(m)}"
+
+
+_WIN_BAD = re.compile(r'[\\/:*?"<>|\x00-\x1f]+')
+
+
+def export_stem(m: "MapInfo | None", map_id: str) -> str:
+    """Start of export file names: the display name (Windows-safe, without the file's extension) when one is set,
+    else the map ID (as before)."""
+    if m is None or not m.display_name:
+        return map_id
+    name = m.display_name
+    suf = Path(m.file).suffix
+    if suf and name.lower().endswith(suf.lower()):
+        name = name[: -len(suf)]
+    name = _WIN_BAD.sub("_", name).strip(" .")
+    return name or map_id
 
 
 INDEXING_LABELS = {"hough": "Hough", "spherical": "Spherical"}

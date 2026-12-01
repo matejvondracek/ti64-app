@@ -206,6 +206,61 @@ def _scalebar(w_um: float, style: str = "app", length: float | None = None, op: 
     return Response(_cached(key, make), media_type="image/png", headers=HEADERS)
 
 
+LEGEND_PX_PER_PT = 4                          # viewer legend pictures: 4 px per point, scaled in the browser
+_KEYS: dict[str, list[str]] = {}
+
+
+def register_key_pngs(pngs: list) -> str:
+    """Token for the IPF key PNG(s) of a layer, drawn by /api/ti64/legend.png."""
+    import hashlib  # noqa: PLC0415
+
+    t = hashlib.sha1("|".join(str(p) for p in pngs).encode()).hexdigest()[:16]
+    _KEYS[t] = [str(p) for p in pngs]
+    return t
+
+
+def legend_png(d: dict) -> bytes | None:
+    """One legend as the viewer shows it (fix 6.8.2): the SAME picture as in exports (legends.item_image) at
+    LEGEND_PX_PER_PT pixels per point. d = {item, map_w_um, pt_um, info: {colorbar, clim, colorbar_label, legend, axes},
+    key}."""
+    import io  # noqa: PLC0415
+
+    from ..legends import LegendItem, item_image  # noqa: PLC0415
+
+    it = LegendItem.model_validate({**d["item"], "frame": "image", "anchor": None})
+    pt_um = float(d["pt_um"])
+    pix = pt_um / LEGEND_PX_PER_PT
+    image_w = int(round(float(d["map_w_um"]) / pix))
+    info = dict(d.get("info") or {})
+    info["pt_um"] = pt_um
+    if it.kind == "ipf_key":
+        info["ipf_key_pngs"] = _KEYS.get(d.get("key") or "", [])
+    if info.get("colorbar") is not None and not len(info["colorbar"]):
+        info["colorbar"] = None
+    im = item_image(it, image_w, pix, info)
+    if im is None:
+        return None
+    buf = io.BytesIO()
+    im.save(buf, "PNG")
+    return buf.getvalue()
+
+
+@app.get("/api/ti64/legend.png")
+def _legend(d: str) -> Response:
+    import base64  # noqa: PLC0415
+    import json  # noqa: PLC0415
+
+    try:
+        raw = base64.urlsafe_b64decode(d + "=" * (-len(d) % 4)).decode("utf-8")
+        data = json.loads(raw)
+        png = _cached(("LG", raw), lambda: legend_png(data) or b"")
+    except Exception:  # noqa: BLE001
+        return Response(status_code=400)
+    if not png:
+        return Response(status_code=404)
+    return Response(png, media_type="image/png", headers=HEADERS)
+
+
 @app.get("/api/ti64/tiles/{token}/{z}/{x}/{y}.png")
 def _tile(token: str, z: float, x: int, y: int) -> Response:
     kind, obj = _TOKENS.get(token, (None, None))
