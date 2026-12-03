@@ -87,7 +87,7 @@ def test_reuss_hill_voigt_order_and_elastic_step(proj):
     assert all(r["sd_hill"] > 0 for r in rows.values())
     assert 100 < rows["beam axis"]["E_hill"] < 130
     assert summ["phases"]["alpha"]["doi"] == "10.1103/PhysRev.135.A482"
-    assert any("porosity is ignored" in n for n in summ["notes"])
+    assert any(n.startswith("porosity 0 %") for n in summ["notes"]) and summ["porosity_pct"] == 0
     assert summ["anisotropy"]["hill"]["ratio"] >= 1.0
     tab = __import__("ti64app.ops_texture", fromlist=["sample_E_table"]).sample_E_table(proj, "EBMX-1")
     assert tab[0]["map"] == MID and tab[0]["E_hill"] == rows["beam axis"]["E_hill"]

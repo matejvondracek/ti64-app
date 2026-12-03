@@ -256,8 +256,9 @@ def run_desktop(project: str | None = None, port: int | None = None) -> None:
     if not _wait(port):
         fatal("The app's local server did not start (see the log).", log_file)
         return
+    # maximised, not full screen (fix 6.8.3 item 3, report 1402); 1366 x 820 is the size after 'Restore down'
     window = webview.create_window(TITLE, f"http://127.0.0.1:{port}/", width=1366, height=820, min_size=(1024, 640),
-                                   text_select=True)
+                                   text_select=True, maximized=True)
     WIN["window"] = window
     dialogs.WINDOW["w"] = window
     if STATE.get("project"):

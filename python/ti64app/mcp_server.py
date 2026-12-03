@@ -29,7 +29,7 @@ from .project import Project, list_projects, projects_dir
 from .sample import (BuildDirection, FourPointBending, MapPosition, SampleSheet, map_id_from_file,
                      suggest_input_state)
 from .settings import FigureStyle, load_settings, save_preferences
-from .viewstate import LegendPatch
+from .viewstate import LegendPatch, MapColoursPatch
 
 Backend = Literal["pymtex", "matlab"]
 
@@ -61,8 +61,13 @@ def _project(name: str, create: bool = False) -> Project:
 
 
 def _step_summary(step) -> dict[str, Any]:
-    return {"step_id": step.id, "op": step.op, "backend": step.backend, "versions": step.versions,
-            "metrics": step.metrics, "outputs": {k: v.path for k, v in step.outputs.items()}}
+    out = {"step_id": step.id, "op": step.op, "backend": step.backend, "versions": step.versions,
+           "metrics": step.metrics, "outputs": {k: v.path for k, v in step.outputs.items()}}
+    if step.metrics.get("superseded"):          # single result applied again (fix 6.8.3 item 1)
+        out["note"] = (f"replaced {int(step.metrics['superseded'])} earlier result(s) of the same kind on this map "
+                       f"(restorable from History > Deleted steps / undo); {int(step.metrics.get('made_stale', 0))} "
+                       "later step(s) that used it are now stale")
+    return out
 
 
 def _view_summary(p: Project, step) -> dict[str, Any]:
@@ -147,6 +152,7 @@ TOOL_FOR_OP = {
     "ebsd.crop": "crop_map", "export.map": "export_map", "compare.backends": "compare_backends",
     "sem.stitch": "stitch", "sem.export": "export_stitch", "texture.run": "texture",
     "texture.export_odf": "export_odf", "elastic.run": "elastic_properties",
+    "ebsd.scratch_repair": "scratch_repair",
 }
 
 
@@ -509,18 +515,73 @@ def elastic_properties(project: str, map_id: str, region: Literal["map", "roi", 
                        roi_id: str | None = None, weighting: Literal["pixel", "grain"] = "pixel",
                        preset_alpha: str | None = None, preset_beta: str | None = None, include_beta: bool = True,
                        directions: list[str] | None = None, custom_vector: tuple[float, float, float] | None = None,
-                       bootstrap_runs: int = 200, backend: Backend | None = None) -> dict[str, Any]:
+                       bootstrap_runs: int = 200, porosity_pct: float = 0.0,
+                       backend: Backend | None = None) -> dict[str, Any]:
     """Young's modulus from texture (phase 6.7): single-crystal constants (Settings presets, GPa; list them with
     elastic_presets) rotated into the specimen frame and averaged: Voigt / Reuss / Hill 6x6 matrices, E along the
     directions (names from map_directions, e.g. the user's axis labels L / S / T; default = the map's defaults) with
-    +- SD from a bootstrap over grains, Emax / Emin, stereographic + 3D plot. Alpha + retained beta mixed by area
-    fraction (a map without beta: alpha only); porosity ignored."""
+    +- SD from a bootstrap over grains, Emax / Emin; two figures: the stereographic projection and the 3D sphere
+    (style and orientation: set_figure_style). Alpha + retained beta mixed by area fraction (a map without beta:
+    alpha only). porosity_pct (0 = dense): homogeneous, random, near-spherical pores reduce the texture-averaged
+    stiffness by the Mori-Tanaka estimate = Hashin-Shtrikman upper bound (doi:10.1016/0001-6160(73)90064-3,
+    doi:10.1016/0022-5096(63)90060-7); the summary reports the factors and the density used. Only from the user:
+    never guess a porosity."""
     p = _project(project)
     step = service.apply(p, "elastic.run", _clean({
         "map_id": map_id, "region": region, "roi_id": roi_id, "weighting": weighting, "preset_alpha": preset_alpha,
         "preset_beta": preset_beta, "include_beta": include_beta, "directions": directions,
-        "custom_vector": custom_vector, "bootstrap_runs": bootstrap_runs}), backend=backend)
-    return {**_step_summary(step), "summary": _json_out(p, step, "summary"), "figure": _path(p, step, "figure")}
+        "custom_vector": custom_vector, "bootstrap_runs": bootstrap_runs, "porosity_pct": porosity_pct}),
+        backend=backend)
+    return {**_step_summary(step), "summary": _json_out(p, step, "summary"),
+            "figures": {k: _path(p, step, k) for k in ("projection", "sphere")}}
+
+
+@server.tool()
+def scratch_repair(project: str, map_id: str, polyline: list[tuple[float, float]], width_um: float,
+                   search_um: float = 5.0, min_parent_um2: float = 50.0, exclude_from_statistics: bool = False,
+                   preview: bool = False) -> dict[str, Any]:
+    """EXPERIMENTAL (pymtex only): repair a scratch on the current map. polyline = the scratch in map coordinates (um,
+    x right, y down; e.g. from a drawn line annotation, get_annotations), width_um = full band width. Needs a prior-beta
+    reconstruction of the map: the parent grains (>= min_parent_um2) next to the band are extended across it, nearest
+    wins, then each band point gets the retained beta of that grain or the Burgers variant of its parent that best
+    matches the alpha outside the band. A recipe step 'Scratch repair (experimental)' (undo takes it back; the loaded
+    map is never changed); reconstruct again afterwards. preview=True only counts the band points. Only when the user
+    asks for it."""
+    from . import ops_repair  # noqa: PLC0415
+
+    p = _project(project)
+    if preview:
+        return {"preview": ops_repair.preview(p, map_id, polyline, width_um)}
+    step = service.apply(p, "ebsd.scratch_repair", {
+        "map_id": map_id, "polyline": [list(v) for v in polyline], "width_um": width_um, "search_um": search_um,
+        "min_parent_um2": min_parent_um2, "exclude_from_statistics": exclude_from_statistics}, backend="pymtex")
+    return {**_step_summary(step), "report": _json_out(p, step, "report")}
+
+
+@server.tool()
+def set_figure_style(
+project: str, figure: Literal["pf", "ipf", "elastic"], colormap: str | None = None,
+                     cbar_height: float | None = None, show_values: bool | None = None,
+                     view_right: str | None = None, view_up: str | None = None,
+                     save_as_default: bool = False) -> dict[str, Any]:
+    """Style of the pole figures (pf), inverse pole figures (ipf) or E(direction) figures (elastic) of a project, as
+    the figure options on the GUI's Pole figures / Inverse pole figures / Elastic tabs: colormap (turbo, viridis,
+    parula, jet, plasma, inferno, magma, cividis, hot, gray, coolwarm), cbar_height (0.2-1, colour bar / plot
+    height), elastic only: show_values (E at the axis ends), view_right / view_up (+x -x +y -y +z -z of the map
+    frame; out of the page = right x up). Changes no analysis: the figures are drawn again in the new style (GUI,
+    exports). save_as_default: also the default of new projects (Settings)."""
+    from . import figstyle  # noqa: PLC0415
+
+    p = _project(project)
+    kw = _clean({"colormap": colormap, "cbar_height": cbar_height, "show_values": show_values,
+                 "view_right": view_right, "view_up": view_up})
+    try:
+        st = figstyle.set_project_style(p, figure, **kw)
+    except ValueError as e:
+        return {"ok": False, "error": str(e)}
+    if save_as_default:
+        figstyle.save_as_default(figure, st)
+    return {"ok": True, "figure": figure, "style": st.model_dump(), "saved_as_default": save_as_default}
 
 
 @server.tool()
@@ -850,7 +911,7 @@ def crop_map(project: str, map_id: str, new_map_id: str, roi: tuple[float, float
 def export_map(project: str, map_id: str | None = None, tab: Literal["alpha", "beta"] | None = None,
                use_view: bool = True, kind: str | None = None,
                overlays: list[Literal["hagb", "lagb", "interface", "burgers", "beta_gb", "crack"]] | None = None,
-               mode: Literal["native", "scale", "width"] | None = None, scale: Literal[2, 4, 8] | None = None,
+               mode: Literal["native", "scale", "width", "raw"] | None = None, scale: Literal[2, 4, 8] | None = None,
                width_mm: float | None = None, dpi: int | None = None,
                format: Literal["png", "tiff", "svg", "pdf"] | None = None,
                region: str | None = None, roi: tuple[float, float, float, float] | None = None,
@@ -859,8 +920,12 @@ def export_map(project: str, map_id: str | None = None, tab: Literal["alpha", "b
     """Export a map. use_view (default): exactly what the EBSD tab's Export button gives for the map tab on screen:
     the map kind, overlays, legends (scale bar position / size / style / length), not-indexed colour and the Export
     dialog's last choices; any argument given replaces that one choice. use_view=False: kind (default ipf) and the
-    arguments only. mode native = 1 px per measurement, scale = 2/4/8x; width = width_mm at dpi drawn by the backend
-    (also svg / pdf). region 'map' | 'view' (zoom window) | ROI id; roi = x0, y0, x1, y1 um. file = also save there.
+    arguments only. mode native = 1 px per step (hex maps: square pixels, nearest measurement, true aspect), scale =
+    2/4/8x; raw = 1 px per measurement point of the file grid (hex maps: distorted, rows 0.866 x step apart drawn 1 px
+    apart); width = width_mm at dpi drawn by the backend (pdf, png, tiff). svg is always vector (mode width): every
+    measurement a hexagon / square, same-colour neighbours merged, boundaries as lines; very large for per-pixel maps
+    of full scans (check the sidecar's vector.bytes). region 'map' | 'view' (zoom window) | ROI id; roi = x0, y0, x1,
+    y1 um. file = also save there.
     Logged in the export log; returns the file and its JSON sidecar."""
     from . import viewstate  # noqa: PLC0415
 
@@ -884,7 +949,9 @@ def export_map(project: str, map_id: str | None = None, tab: Literal["alpha", "b
         if not map_id:
             raise ValueError("map_id is needed with use_view=False")
         lay = {**_set(LayerParams, layer), "kind": kind or "ipf"}
-        params = {"map_id": map_id, "layer": lay, "overlays": overlays or [], "mode": mode or "native",
+        params = {"map_id": map_id, "layer": lay, "overlays": overlays or [],
+                  "mode": "width" if format in ("svg", "pdf") else (mode or "native"),
+
                   "scale": scale or 2, "width_mm": width_mm or 120.0, "dpi": dpi or 600, "format": format or "png",
                   "roi": roi, "roi_id": region if region not in (None, "map", "view") else None,
                   "crop_hex_edges": True,             # as the GUI: straight left / right edges on hex maps
@@ -1077,18 +1144,21 @@ def set_view(project: str, map_id: str | None = None, tab: Literal["alpha", "bet
              legends: dict[Literal["scale_bar", "colorbar", "ipf_key"], LegendPatch] | None = None,
              ni_color: str | None = None,
              zoom_window_um: tuple[float, float, float, float] | None = None,
-             untransformed: str | None = None, filled_noise: bool | None = None) -> dict[str, Any]:
+             untransformed: str | None = None, filled_noise: bool | None = None,
+             map_colours: MapColoursPatch | None = None) -> dict[str, Any]:
     """Change the EBSD map view (the open EBSD tab redraws): kind (viewer_layers lists them), overlays, legends
     {scale_bar | colorbar | ipf_key: {visible, anchor tl/tc/tr/bl/bc/br, x, y, w (fractions of the map: colour-bar
     length / key width / longest automatic bar), style app/mtex/mtex_axes, length_um (0 = automatic), opacity, margin,
     look {font, font_pt, orientation, title, ticks, number_format, box, box_color, padding_pt ...}, axes_shown
     [x, y, z]}}, ni_color (black / white / grey / transparent / #rrggbb / default), prior-beta maps: untransformed
-    (grey / black / white / transparent / alpha_ipf / default) and filled_noise, zoom_window_um (x0, x1, y0, y1).
+    (grey / black / white / transparent / alpha_ipf / default) and filled_noise, zoom_window_um (x0, x1, y0, y1),
+    map_colours {key_alpha / key_beta (ipfHKLKey ...), dir_alpha / dir_beta (X Y Z BD custom), cv_x/y/z, opacity, lw
+    (overlay line width px), cmin / cmax (colour limits of the shown map kind); null = default}: kept per map.
     Display only, not a recipe step. Returns the new view."""
     from . import viewstate  # noqa: PLC0415
 
     return viewstate.set_view(_project(project), map_id, tab, kind, overlays, legends, ni_color, zoom_window_um,
-                              untransformed, filled_noise)
+                              untransformed, filled_noise, map_colours)
 
 
 @server.tool()
@@ -1123,10 +1193,12 @@ def view_screenshot(project: str, map_id: str | None = None, max_px: int = 1568)
 
 @server.tool()
 def export_result(project: str, result: str, format: Literal["png", "jpg", "tif", "svg", "pdf", "csv", "xlsx"] = "png",
-                  file: str | None = None, variant: Literal["pf", "ipf"] | None = None,
+                  file: str | None = None, variant: Literal["pf", "ipf", "projection", "sphere"] | None = None,
                   table: str | None = None) -> dict[str, Any]:
     """Export a result as the Results / Pole figures / Elastic tabs do: a figure (step or figure id: map figures,
-    reconstruction figures, histograms, pole figures (texture: variant pf / ipf), elastic E(direction)) as png / jpg /
+    reconstruction figures, histograms, pole figures (texture: variant pf / ipf), elastic E(direction) (variant
+    projection / sphere), in the project's figure style (set_figure_style)) as png / jpg /
+
     tif / svg / pdf drawn again by its backend, or a table as csv / xlsx (grain-size tables: table = summary_table /
     alpha_grains / colonies / prior_beta, xlsx = the workbook; elastic E table; texture / reconstruction / grains
     summaries). file default: the Export folder of the GUI. Logged in the export log (export_again repeats it)."""

@@ -426,7 +426,22 @@ class AnalysisBackend(Protocol):
 
     def ipf_colors_quat(self, handle: EBSDHandle, phase: str, quat: np.ndarray, key: str, vec) -> np.ndarray: ...
 
+    # EXPERIMENTAL scratch repair (fix 6.8.3 item 13): pymtex only until the user approves it, then MATLAB
+    def burgers_pick(self, handle: EBSDHandle, parent_quat: np.ndarray, neigh_quat: np.ndarray,
+                     neigh_w: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """For m parent (beta) orientations and k alpha neighbours each ((m, k, 4), NaN rows = no neighbour, weights
+        (m, k)): the Burgers variant (orientation.Burgers(beta, alpha), 12 per parent) with the smallest weighted
+        mean misorientation to the neighbours. Returns (quat (m, 4), that mean misorientation in deg (m))."""
+        ...
+
+    def replace_points(self, handle: EBSDHandle, idx: np.ndarray, quat: np.ndarray, phase: list[str] | np.ndarray,
+                       flag: int) -> EBSDHandle:
+        """A new map: the points idx (FILE order) get these orientations and phases (phase names), cleanup flag
+        `flag` and prop 'repaired' = 1; every other point and the input map stay unchanged."""
+        ...
+
     def render_chart(self, spec: "ChartSpec", out_png: Path) -> Path: ...
+
 
     # map viewer + pixel-exact export (phase 5)
     def cell_image(self, x: np.ndarray, y: np.ndarray, colors: np.ndarray, grid, background) -> np.ndarray:
@@ -486,16 +501,20 @@ class TextureFigureSpec:
     axis_labels: dict[str, str] = field(default_factory=lambda: {"x": "x", "y": "y", "z": "z"})
     clim: tuple[float, float] | None = None  # shared colour range (MRD); None = 0 .. max over all panels
     title: str = ""
-    colormap: str = "turbo"
+    colormap: str = "turbo"                  # figstyle.COLORMAPS (fix 6.8.3 item 10)
     width_cm: float = 16.0
     dpi: int = 300
     marker_size: float = 2.0
+    cbar_height: float = 0.8                 # colour bar height / panel height
 
 
 @dataclass
 class ElasticFigureSpec:
-    """E(direction) of a stiffness matrix as a stereographic (equal-area, upper hemisphere) plot in the style of
-    stereograph_settings.m and a 3D surface. E on direction_grid(); directions = labelled markers."""
+    """E(direction) of a stiffness matrix: the stereographic projection (upper hemisphere of the out-of-page axis) in
+    the style of stereograph_settings.m, or the 3D surface: one figure each (fix 6.8.3 item 8, part). All vectors are
+    in VIEW coordinates (x = right, y = up, z = out of the page; the op rotates the frame, figstyle.view_basis), so
+    the renderers only draw. E on direction_grid(); named directions = markers; an axis that is also a named
+    direction is labelled once, at the axis end (item 9)."""
     E: np.ndarray                            # (n_rho, n_phi) GPa on elastic.direction_grid
     rho_phi: np.ndarray                      # (2, n_rho, n_phi) rad
     E_surface: np.ndarray                    # (n_theta, n_phi) GPa over the full sphere (3D surface)
@@ -506,6 +525,12 @@ class ElasticFigureSpec:
     colormap: str = "turbo"
     width_cm: float = 18.0
     dpi: int = 300
+    part: Literal["projection", "sphere"] = "projection"
+    axis_E: dict[str, float] = field(default_factory=dict)   # E along the view axes x / y / z (GPa)
+    show_values: bool = True                 # E next to the axis labels and markers
+    cbar_height: float = 0.8
+    clim: tuple[float, float] | None = None  # shared by both parts (None = min .. max of E_surface)
+
 
 
 # per-pixel reconstruction state (prop 'recon_state' of the parent map, same codes in both backends)

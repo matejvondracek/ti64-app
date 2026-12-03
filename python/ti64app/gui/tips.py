@@ -189,6 +189,33 @@ TIPS.update({
                "width along BD). Not set: steps that need BD say so.",
 })
 
+# fix 6.8.3: porosity (report 1433) and figure styles (reports 1431, 1433)
+TIPS.update({
+    "el_porosity": "Volume fraction of pores in %, 0 = fully dense. Assumes the pores are spread homogeneously, placed "
+                   "at random and nearly spherical, so they lower the stiffness equally in every direction and add no "
+                   "anisotropy of their own. The texture-averaged stiffness is reduced with the Mori-Tanaka estimate "
+                   "for spherical voids, which equals the Hashin-Shtrikman upper bound (Mori & Tanaka 1973, "
+                   "doi:10.1016/0001-6160(73)90064-3; Hashin & Shtrikman 1963, doi:10.1016/0022-5096(63)90060-7). "
+                   "The result lists the factors used and the density, 4.43 g/cm³ × (1 − porosity). Elongated or "
+                   "aligned pores (lack of fusion) would lower E more along some directions: not modelled.",
+    "fig_cmap": "Colour scale of this figure type. Changing it redraws the figure (no new analysis step); exports use "
+                "it too. 'Save as default' makes it the start value of new projects.",
+    "fig_cbar": "Height of the colour bar as a share of the plot height.",
+    "fig_values": "Write E (GPa) next to the axis labels and the named directions.",
+    "scratch_width": "Full width of the band around the scratch line (µm); every point in it is repaired.",
+    "scratch_reach": "How far beyond the band edge (µm) parent grains and α neighbours are taken from.",
+    "scratch_min_parent": "Only prior-β grains at least this large (µm²) fill the band: the reconstruction breaks the "
+                          "damaged fringe next to a scratch into many small wrong parent grains, which would otherwise "
+                          "be extended across it.",
+    "scratch_exclude": "Leave the repaired points out of texture and elastic results (they are estimated, not "
+                       "measured). They stay on the map and in later reconstructions.",
+    "fig_view": "Which axis of the map / specimen points to the right and which up, in the projection and in the 3D "
+
+                "sphere. The third axis points out of the page (right-handed: right × up); a '−' means the negative "
+                "direction.",
+})
+
+
 
 def tip(key: str) -> str:
     return TIPS.get(key, "")

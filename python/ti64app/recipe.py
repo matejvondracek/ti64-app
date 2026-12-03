@@ -125,7 +125,7 @@ def recipe_versions(project_root: Path) -> list[Path]:
 # Steps that produce a map: load, the old one-step cleanup (kept for existing recipes) and the single cleanup
 # operations (ebsd.clean). Each cleanup works on the output of the step before it; the CURRENT map of a map id is
 # the newest non-stale of these steps in recipe order (a 'Load again' after cleanups starts again from the loaded map).
-MAP_CHAIN_OPS = ("ebsd.load", "ebsd.cleanup", "ebsd.clean")
+MAP_CHAIN_OPS = ("ebsd.load", "ebsd.cleanup", "ebsd.clean", "ebsd.scratch_repair")   # + scratch repair (fix 6.8.3)
 
 
 def current_map_step(steps: list[RecipeStep], map_id: str) -> RecipeStep | None:

@@ -89,7 +89,7 @@ def layer_params(project: Project, gs: dict, map_id: str, tab: str) -> dict:
 
     kind = _get(gs, "layer", map_id, tab) or ("parent_ipf" if tab == "beta" else "ipf")
     d: dict[str, Any] = {"kind": kind}
-    dr = _get(gs, "drafts", "ipf", default={}) or {}
+    dr = map_colours(gs, map_id)                      # per map (fix 6.8.3 item 2)
     if kind in IPF_KINDS:
         s = load_settings().figure
         keys = {}
@@ -101,8 +101,9 @@ def layer_params(project: Project, gs: dict, map_id: str, tab: str) -> dict:
                         "custom_vector": ([float(dr.get(f"cv_{c}", 0) or 0) for c in "xyz"]
                                           if dr.get(f"dir_{short}") == "custom" else None)}
         d["ipf_keys"] = keys
-    if dr.get("cmin") is not None and dr.get("cmax") is not None:
-        d["clim"] = (float(dr["cmin"]), float(dr["cmax"]))
+    cl = clim_of(gs, map_id, kind)
+    if cl:
+        d["clim"] = cl
     if gs.get("highlight_ni"):
         d["highlight_ni"] = True
     ni = _get(gs, "ni_color", map_id)
@@ -116,6 +117,57 @@ def layer_params(project: Project, gs: dict, map_id: str, tab: str) -> dict:
         if fn is not None:
             d["filled_noise"] = bool(fn)
     return d
+
+
+# ---- map colours per map (fix 6.8.3 item 2, report 1422) ------------------------------------------------------------
+# 'Map colours' values are view state of ONE map: gui_state.json map_colours[map_id] = {key_alpha, dir_alpha, key_beta,
+# dir_beta, cv_x, cv_y, cv_z, opacity, lw, clim: {map kind: [min, max]}}; written on every change, never cleared by
+# Apply, restored when the map is opened again and after a restart. Missing values: the old project-wide drafts of the
+# section (projects from before fix 6.8.3), then Settings. Colour limits are kept per map kind (KAM and IQ differ).
+MAP_COLOUR_FIELDS = ("key_alpha", "dir_alpha", "key_beta", "dir_beta", "cv_x", "cv_y", "cv_z", "opacity", "lw")
+
+
+def map_colours(gs: dict, map_id: str | None) -> dict:
+    """The stored 'Map colours' values of a map (only those set; see MAP_COLOUR_FIELDS)."""
+    legacy = _get(gs, "drafts", "ipf", default={}) or {}
+    own = (_get(gs, "map_colours", map_id, default={}) or {}) if map_id else {}
+    out = {k: legacy[k] for k in MAP_COLOUR_FIELDS if legacy.get(k) is not None}
+    out.update({k: v for k, v in own.items() if k in MAP_COLOUR_FIELDS and v is not None})
+    return out
+
+
+def clim_of(gs: dict, map_id: str | None, kind: str | None) -> tuple[float, float] | None:
+    """Colour limits of a map kind of a map, None = automatic."""
+    v = _get(gs, "map_colours", map_id, "clim", kind) if map_id and kind else None
+    if isinstance(v, (list, tuple)) and len(v) == 2 and v[0] is not None and v[1] is not None:
+        return float(v[0]), float(v[1])
+    return None
+
+
+def set_map_colours(gs: dict, map_id: str, kind: str | None = None, **values) -> dict:
+    """Merge values into map_colours[map_id] (None = back to the default); cmin / cmax go to clim[kind]."""
+    cur = dict(_get(gs, "map_colours", map_id, default={}) or {})
+    for k, v in values.items():
+        if k in ("cmin", "cmax"):
+            if not kind:
+                continue
+            cl = dict(cur.get("clim") or {})
+            pair = list(cl.get(kind) or [None, None])
+            pair[0 if k == "cmin" else 1] = None if v is None else float(v)
+            if pair == [None, None]:
+                cl.pop(kind, None)
+            else:
+                cl[kind] = pair
+            cur["clim"] = cl
+        elif k in MAP_COLOUR_FIELDS:
+            if v is None:
+                cur.pop(k, None)
+            else:
+                cur[k] = v
+        else:
+            raise ValueError(f"unknown map colour {k!r}; known: {MAP_COLOUR_FIELDS + ('cmin', 'cmax')}")
+    gs.setdefault("map_colours", {})[map_id] = cur
+    return cur
 
 
 def get_view(project: Project, map_id: str | None = None, tab: str | None = None) -> dict:
@@ -160,6 +212,7 @@ def get_view(project: Project, map_id: str | None = None, tab: str | None = None
                                   "settings_default": load_settings().figure.not_indexed_color},
             "highlight_not_indexed": bool(gs.get("highlight_ni")),
             "ipf_keys": lp.get("ipf_keys"), "clim": lp.get("clim"),
+            "map_colours": {**map_colours(gs, mid), "clim_per_kind": _get(gs, "map_colours", mid, "clim") or {}},
             "map_extent_um": list(ext) if ext else None,
             "zoom_window_um": view, "export_choices": {**EXPORT_DEFAULTS, **(_get(gs, "export", "map") or {})},
             "notes": "legend x / y / w = fractions of the map extent (left, top, width); box_um = the same in um. "
@@ -167,6 +220,21 @@ def get_view(project: Project, map_id: str | None = None, tab: str | None = None
 
 
 # ---- changing the view --------------------------------------------------------------------------------------------
+class MapColoursPatch(BaseModel):
+    """'Map colours' of one map (fix 6.8.3 item 2); a field set to null goes back to the default, unset = keep."""
+    key_alpha: Literal["ipfHKLKey", "ipfTSLKey", "ipfHSVKey", "ipfSpotKey"] | None = None
+    key_beta: Literal["ipfHKLKey", "ipfTSLKey", "ipfHSVKey", "ipfSpotKey"] | None = None
+    dir_alpha: str | None = Field(None, description="IPF reference direction: X Y Z BD custom")
+    dir_beta: str | None = Field(None, description="IPF reference direction: X Y Z BD custom")
+    cv_x: float | None = Field(None, description="custom reference vector, x")
+    cv_y: float | None = Field(None, description="custom reference vector, y")
+    cv_z: float | None = Field(None, description="custom reference vector, z")
+    opacity: float | None = Field(None, ge=0, le=1, description="map opacity 0-1")
+    lw: float | None = Field(None, gt=0, description="overlay line width [px]")
+    cmin: float | None = Field(None, description="colour limit (min) of the shown map kind")
+    cmax: float | None = Field(None, description="colour limit (max) of the shown map kind")
+
+
 class LegendPatch(BaseModel):
     """Changes of one legend (scale_bar, colorbar, ipf_key); None = keep."""
     visible: bool | None = None
@@ -198,7 +266,8 @@ def _place(it: dict, anchor: str, ratio_hw: float) -> None:
 def set_view(project: Project, map_id: str | None = None, tab: str | None = None, kind: str | None = None,
              overlays: list[str] | None = None, legends: dict[str, LegendPatch | dict] | None = None,
              ni_color: str | None = None, zoom_window_um: tuple[float, float, float, float] | None = None,
-             untransformed: str | None = None, filled_noise: bool | None = None) -> dict:
+             untransformed: str | None = None, filled_noise: bool | None = None,
+             map_colours_: dict | None = None) -> dict:
     """Change the view of a map tab (what get_view shows). Read-modify-write of gui_state.json; the EBSD tab, if open,
     redraws. Returns {view: get_view(...), notes: [...]} (e.g. a scale bar box widened to fit its bar)."""
     from . import layers as lay  # noqa: PLC0415
@@ -242,6 +311,11 @@ def set_view(project: Project, map_id: str | None = None, tab: str | None = None
             if c not in lay.UNTRANSFORMED_CHOICES and not (c.startswith("#") and len(c) == 7):
                 raise ValueError(f"untransformed: one of {sorted(lay.UNTRANSFORMED_CHOICES)}, '#rrggbb' or 'default'")
             gs.setdefault("untransformed", {})[mid] = c
+    if map_colours_:                                   # fix 6.8.3 item 2: per map; cmin / cmax for the shown kind
+        if isinstance(map_colours_, BaseModel):
+            map_colours_ = map_colours_.model_dump(exclude_unset=True)
+        shown = _get(gs, "layer", mid, t) or ("parent_ipf" if t == "beta" else "ipf")
+        set_map_colours(gs, mid, shown, **map_colours_)
     if filled_noise is not None:                       # fix 6.8.2 item 11
         gs.setdefault("filled_noise", {})[mid] = bool(filled_noise)
     if zoom_window_um is not None:
@@ -301,7 +375,7 @@ def set_view(project: Project, map_id: str | None = None, tab: str | None = None
 def export_params(project: Project, map_id: str | None = None, tab: str | None = None, **over) -> dict:
     """export.map parameters exactly as the Export button of the EBSD tab builds them from the current view and the
     Export dialog's last choices (format, resolution, region, crop hex edges, overlays, annotations). `over` changes
-    single choices: format, res ('native' | 2 | 4 | 8 | 'width'), width_mm, dpi, region ('map' | 'view' | ROI id),
+    single choices: format, res ('native' | 2 | 4 | 8 | 'width' | 'raw' = 1 px per hex point, distorted), width_mm, dpi, region ('map' | 'view' | ROI id),
     crop_hex, overlays (bool), annotations (bool), name."""
     gs = _gs(project)
     mid, t = _map_and_tab(project, gs, map_id, tab)
@@ -325,9 +399,12 @@ def export_params(project: Project, map_id: str | None = None, tab: str | None =
     if c.get("name"):
         prm["name"] = c["name"]
     res = str(c["res"])
-    if res == "native":
-        prm["mode"] = "native"
+    if c["format"] in ("svg", "pdf"):                 # figures of a width (fix 6.8.3 item 5)
+        res = "width"
+    if res in ("native", "raw"):
+        prm["mode"] = res
     elif res in ("width", "px"):
+
         prm.update(mode="width", width_mm=float(c["width_mm"]), dpi=int(c["dpi"]))
     else:
         prm.update(mode="scale", scale=int(res))

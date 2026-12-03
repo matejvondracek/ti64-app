@@ -128,4 +128,10 @@ def test_export_8x_hexagons_native_brick(backend, project, crop300_ju02):
     s1 = service.run(project, "export.map", {"map_id": "JU02_c300", "layer": {"kind": "phase"}, "mode": "native",
                                              "roi": roi}, backend=backend)
     side1 = json.loads((project.root / s1.outputs["sidecar"].path).read_text(encoding="utf-8"))
-    assert side1["cells"].startswith("brick") and side1["scale"] == 1
+    # fix 6.8.3 item 4: native keeps the true aspect (square pixels of one step); the brick layout is 'raw'
+    assert side1["cells"].startswith("nearest measurement") and side1["scale"] == 1
+    assert side1["pixel_size_um"][0] == pytest.approx(side1["pixel_size_um"][1])
+    sr = service.run(project, "export.map", {"map_id": "JU02_c300", "layer": {"kind": "phase"}, "mode": "raw",
+                                             "roi": roi}, backend=backend)
+    sider = json.loads((project.root / sr.outputs["sidecar"].path).read_text(encoding="utf-8"))
+    assert sider["cells"].startswith("raw grid: brick") and any("distorted" in w for w in sider["warnings"])

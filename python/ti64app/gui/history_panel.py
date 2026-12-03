@@ -77,7 +77,8 @@ OP_LABEL = {"ebsd.load": "Load map", "ebsd.cleanup": "Cleanup", "grains.calc": "
             "grainsize.run": "Grain size", "grainsize.figure": "Grain-size figure",
             "grainsize.compare_oim": "Grain size vs OIM", "compare.oim": "Compare with OIM", "sample.set": "Map sheet",
             "ebsd.crop": "Crop", "compare.backends": "Compare backends", "texture.run": "Texture",
-            "elastic.run": "Elastic properties (E from texture)"}
+            "elastic.run": "Elastic properties (E from texture)",
+            "ebsd.scratch_repair": "Scratch repair (experimental)"}
 RECON_OPS = ("recon.run", "recon.figure", "recon.sweep")
 
 
@@ -134,6 +135,14 @@ def tab_steps(p: Project, map_id: str | None, tab: str, include_stale: bool = Tr
     return [s for s in out if is_beta(s) == (tab == "beta")]
 
 
+HISTORY_TIP = ("The steps of this map, oldest first. Single-result analyses (prior-β reconstruction, grain size, texture "
+               "per phase and region, elastic properties, KAM / GROD / GOS / GND maps, grains) exist once per map: "
+               "applying one again replaces the earlier one even when other steps lie in between. The old step goes "
+               "to 'Deleted steps' at the bottom of History (Undo or 'Restore' brings it back); later steps that used "
+               "it are marked stale (crossed out) until you apply them again. Other steps (cleanup operations) are "
+               "replaced only when they are the newest step of the map (tuning their parameters).")
+
+
 def history_section(p: Project, run_step, current_map=None, current_tab=None, on_changed=None):
     """History of the map shown in the current map tab: undo / redo, the steps (newest last; drag a step onto
     another to reorder; invalid orders are refused with the reason, a valid one re-runs from the first changed step
@@ -171,7 +180,7 @@ def history_section(p: Project, run_step, current_map=None, current_tab=None, on
         live = [s for s in steps if not s.stale]
         ui.label(("Prior-β map" if tab == "beta" else "Map") + f" {mid or ''}: {len(live)} step{'' if len(live) == 1 else 's'}"
                  + (f" (+ {len(steps) - len(live)} stale)" if len(steps) > len(live) else "")
-                 + ". Drag a step onto another to change the order; right-click a step to delete it.").classes("text-xs ti-muted").mark("history_info")
+                 + ". Drag a step onto another to change the order; right-click a step to delete it.").classes("text-xs ti-muted").mark("history_info")             .tooltip(HISTORY_TIP)
         with ui.row().classes("w-full items-center gap-1 no-wrap"):
             ui.button("Delete all steps…", icon="delete_sweep", on_click=lambda: confirm_delete(False)) \
                 .props("flat dense no-caps size=sm color=negative").mark("delete_all_steps") \

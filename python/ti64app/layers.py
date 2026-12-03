@@ -33,7 +33,7 @@ LayerKind = Literal["ipf", "phase", "ci", "iq", "fit", "prias", "prias_top", "pr
 MAP_KINDS = ("ipf", "phase", "ci", "iq", "fit", "prias", "prias_top", "prias_center", "prias_bottom", "kam", "grod", "gos", "gnd")
 PRIAS_KINDS = ("prias_top", "prias_center", "prias_bottom")
 RECON_KINDS = ("parent_ipf", "recon_fit", "variant", "packet")
-DATA_OPS = ("ebsd.load", "ebsd.cleanup", "ebsd.clean", "grains.calc", "map.compute", "recon.run")   # steps a layer depends on
+DATA_OPS = ("ebsd.load", "ebsd.cleanup", "ebsd.clean", "ebsd.scratch_repair", "grains.calc", "map.compute", "recon.run")   # steps a layer depends on
 OVERLAYS = ("hagb", "lagb", "interface", "burgers", "beta_gb", "crack")
 LAYER_LABELS = {"ipf": "IPF (alpha / beta)", "phase": "phase", "ci": "CI", "iq": "IQ", "fit": "Fit", "prias": "PRIAS",
                 "prias_top": "PRIAS top strip", "prias_center": "PRIAS centre square",
@@ -62,6 +62,10 @@ class LayerParams(BaseModel):
     # '#rrggbb' (None = Settings default) and removed noise shown filled from its grain (None = Settings default)
     untransformed: str | None = None
     filled_noise: bool | None = None
+    # EXPERIMENTAL scratch repair (fix 6.8.3 item 13): preview of the band {polyline [(x, y) um], width_um} drawn
+    # orange over the map, and repaired points drawn cyan (else only listed in the legend with their count)
+    band: dict | None = None
+    mark_repaired: bool = False
 
 
 NI_RGBA = (255, 0, 255, 255)
@@ -168,6 +172,61 @@ def recon_display(spec, st: np.ndarray, kind: str, untransformed: str | None, fi
     return {"untransformed": choice, "filled_noise": show_filled, "untransformed_px": int(u.sum()),
             "untransformed_pct": round(100.0 * float(u.sum()) / max(int((st != 0).sum()), 1), 3),
             "filled_px": int(f.sum())}
+
+
+BAND_RGB = (1.0, 0.5, 0.0)
+REPAIRED_RGB = (0.0, 0.85, 0.85)
+
+
+def map_points(project: Project, src: str) -> dict[str, np.ndarray]:
+    """x, y, phase and the 'repaired' flag (fix 6.8.3) of a layer source; a reconstruction's repaired flag comes
+    from the map it was run on."""
+    s = project.recipe().step(src)
+    out = {}
+    with np.load(project.root / s.outputs["ebsd"].path, allow_pickle=False) as z:
+        out.update(x=z["x"], y=z["y"], phase=z["phase"])
+        if "prop_repaired" in z.files:
+            out["repaired"] = z["prop_repaired"].astype(bool)
+    if "repaired" not in out and s.op == "recon.run" and s.params.get("source"):
+        try:
+            m = project.recipe().step(s.params["source"])
+            with np.load(project.root / m.outputs["ebsd"].path, allow_pickle=False) as z:
+                if "prop_repaired" in z.files and z["prop_repaired"].size == out["x"].size:
+                    out["repaired"] = z["prop_repaired"].astype(bool)
+        except (KeyError, OSError):
+            pass
+    return out
+
+
+def mark_scratch(project: Project, src: str, lp: "LayerParams", colors: np.ndarray, legend: list) -> np.ndarray:
+    """Repaired points (legend entry with their count; cyan if lp.mark_repaired) and the preview band (orange,
+    half transparent) of the scratch repair."""
+    try:
+        pts = map_points(project, src)
+    except (KeyError, OSError):
+        return colors
+    out = colors
+    rep = pts.get("repaired")
+    if rep is not None and rep.any() and rep.size == colors.shape[0]:
+        n = int(rep.sum())
+        if lp.mark_repaired:
+            out = np.array(out, copy=True)
+            out[rep, :3] = np.round(255 * np.array(REPAIRED_RGB)).astype(out.dtype)
+            out[rep, 3] = 255
+            legend.append((f"repaired (experimental): {n:,} points", REPAIRED_RGB))
+        else:
+            legend.append((f"repaired (experimental): {n:,} points", None))
+    if lp.band and lp.band.get("polyline") and len(lp.band["polyline"]) >= 2:
+        from .scratch import band_mask  # noqa: PLC0415
+
+        m = band_mask(pts["x"], pts["y"], lp.band["polyline"], float(lp.band.get("width_um") or 0) or 1e-9)
+        if m.size == colors.shape[0] and m.any():
+            out = np.array(out, copy=True)
+            c = np.array(BAND_RGB) * 255
+            out[m, :3] = np.round(0.45 * out[m, :3] + 0.55 * c).astype(out.dtype)
+            out[m, 3] = 255
+            legend.append((f"scratch band (preview): {int(m.sum()):,} points", BAND_RGB))
+    return out
 
 
 def _highlight(project: Project, src: str, colors: np.ndarray) -> np.ndarray:
@@ -416,7 +475,7 @@ def get_layer(project: Project, map_id: str, lp: LayerParams, backend: str | Non
     f = project.cache_dir / "viewer" / f"layer_{key}.npz"
     if f.is_file():
         src_op = _op_of(project, lp.source or (layer_deps(project.recipe().steps, map_id, lp) or [None])[0])
-        progress.report("cleanup from cache" if src_op in ("ebsd.cleanup", "ebsd.clean") else "reading cached map",
+        progress.report("cleanup from cache" if src_op in ("ebsd.cleanup", "ebsd.clean", "ebsd.scratch_repair") else "reading cached map",
                         0.5)
         with np.load(f, allow_pickle=False) as z:
             colors = z["colors"]
@@ -431,6 +490,10 @@ def get_layer(project: Project, map_id: str, lp: LayerParams, backend: str | Non
         if lp.highlight_ni and lp.kind not in RECON_KINDS:
             colors = _highlight(project, src, colors)
             spec.legend = list(spec.legend) + [("not indexed", (1.0, 0.0, 1.0))]
+        leg = list(spec.legend)
+        colors = mark_scratch(project, src, lp, colors, leg)
+        spec.legend = leg
+
         info = {"title": spec.title, "colorbar_label": spec.colorbar_label,
                 "clim": list(cinfo["clim"]) if cinfo.get("clim") else None, "cmap": cinfo.get("cmap"),
                 "colorbar": [_hex(c / 255.0) for c in cinfo["colorbar"]] if cinfo.get("colorbar") is not None else None,
@@ -607,7 +670,7 @@ def _any_map_handle(ctx, map_id: str):
     from .service import SESSION, latest_step  # noqa: PLC0415
 
     steps = [s for s in ctx.project.recipe().steps if not s.stale and s.params.get("map_id") == map_id
-             and s.op in ("ebsd.clean", "ebsd.cleanup", "ebsd.load")]
+             and s.op in ("ebsd.clean", "ebsd.cleanup", "ebsd.load", "ebsd.scratch_repair")]
     alive = set(ctx.backend.handles())
     for s in reversed(steps):
         h = SESSION.get((str(ctx.project.root), s.id, ctx.backend.name))

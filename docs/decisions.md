@@ -1288,3 +1288,64 @@ Reports 2026-11-21 2009 - 2026-11-27 1351.
   1920x1032, 1366x768, 960x1040, 1366x600 in --browser mode; the WebView2 window itself could not be automated).
 - **Probe status line** (item 12): 'Euler (...)°' in the app frame only; frame, setting and the file / OIM Euler
   angles are in its tooltip.
+
+## D41 (2026-12-03) Phase 6.8 fix 3: single results, map colours, exports, figures, porosity, scratch repair
+
+- **Single results** (item 1, report 1418). Reconstruction, grain size (per target), texture (per phase and region /
+  ROI), elastic properties, KAM / GROD / GOS / GND (per kind) and grains are single results per map: applying one again
+  replaces the earlier one even with other steps in between (service.SINGLE_RESULT_OPS, single_key, run(supersede=)).
+  The earlier step goes to History > 'Deleted steps' (one Undo brings it back); steps that used it, directly or not,
+  are marked stale and the notification says how many. Replay never supersedes (the recipe stays as recorded).
+  Exception: a scratch repair used the reconstruction only to compute its points, so replacing that reconstruction
+  does not make the repair stale (it rebuilds from its recorded points).
+- **Map colours per map** (item 2, report 1422): IPF key / reference direction per phase, colour range, opacity, line
+  width and not-indexed colour are stored per map in gui_state.json at every change (Map colours section, MCP
+  set_view map_colours) and restored on opening the map and after a restart; exports and get_view use them.
+- **Window** (item 3): native window opens maximised (not full screen).
+- **Native export on hex grids** (item 4, report 1407): 1 px per step horizontally, rows resampled to square pixels
+  (true aspect, hexagon geometry from raster.hexagon_grid); the old 1 px per point is kept as 'raw grid (1 px per
+  point, distorted)' with a warning in the dialog and in the sidecar.
+- **Only compatible options** (item 5, report 1408): SVG / PDF switch resolution to a width in mm and hide pixel modes
+  and scale factors (and DPI for SVG); PNG / TIFF show them again; no combination offered by the dialog ends in an
+  error.
+- **Vector SVG** (item 6, report 1411). Every measurement is a hexagon (square on square grids) on an integer
+  lattice (hex unit dx/2 x dy/3), edges between neighbours of exactly the same colour are dropped and the rest chained
+  into closed loops (one path per colour, fill-rule evenodd, a 0.12-unit stroke of the same colour hides
+  anti-aliasing seams); boundaries / crack paths / annotations are lines, legends and the scale bar vector shapes +
+  text (the IPF key stays the backend's own image). Size is estimated before writing; above 100 MB the dialog says so
+  and offers PDF or a 600 DPI PNG. JU04_A IPF (2.6 M points): 52 MB, 8 s. One SVG setting, no extra choices.
+- **Miller-Bravais labels** (item 7, report 1426): pole-figure titles without braces, one digit per index, bar over
+  negative ones (1 0 1̄ 0); crystal directions keep square brackets ([2 1̄ 1̄ 0]) in IPF corners and keys
+  (ti64app.miller: mathtext for matplotlib, LaTeX for MATLAB). MATLAB: MTEX's own X / Y / Z letters next to the
+  specimen labels are removed (findall -regexp does not work on 'String' in R2025b, so they were never removed).
+- **Elastic figures** (items 8, 9, 11; reports 1428, 1431, 1433): projection and 3D sphere are two figures, exported
+  separately (variants projection / sphere). Colour bar in its own axes, tight bounding box: no label is cut. An axis
+  that is also a named direction is labelled once, at the axis end, with its E when 'values at the axis ends' is on.
+  Decimal points everywhere (the commas of stereograph_settings.m are gone). Orientation: the user picks which frame
+  axis points right and up; out of the page = right x up (right-handed). The op computes E in view coordinates, so
+  both backends draw the same.
+- **Figure styles** (item 10): colour scale (turbo, viridis, parula, jet, plasma, inferno, magma, cividis, hot, gray,
+  coolwarm) and colour-bar height per figure type (pf, ipf, elastic) in the project (gui_state 'fig_style'); 'Save as
+  default' -> Settings figure.figure_styles for new projects. A style change redraws the figure (service.
+  styled_figure, cached in cache/figstyle) without a new analysis step; the step records the style it was drawn with,
+  exports record theirs in the export log. parula exists only in MATLAB: pymtex draws viridis.
+- **Porosity** (item 12, report 1433). Assumption: homogeneous, randomly placed, near-spherical pores. Model: Mori-
+  Tanaka for empty spheres = Hashin-Shtrikman upper bound (Mori & Tanaka 1973, doi:10.1016/0001-6160(73)90064-3;
+  Hashin & Shtrikman 1963, doi:10.1016/0022-5096(63)90060-7): K*/K = (1-p)/(1+p 3K/4G), G*/G = (1-p)/(1+p 6(K+2G)/
+  (9K+8G)) with the Hill K, G of the texture-averaged stiffness. Applied to the anisotropic tensor as: isotropic bulk
+  part J:C:J scaled by K*/K, the rest by G*/G (exact for an isotropic C; keeps the texture anisotropy in proportion).
+  Bootstrap SDs are scaled by the same E ratio per direction. Density reported: 4.43 g/cm3 x (1 - p) (nominal
+  Ti-6Al-4V). Elongated / aligned lack-of-fusion pores are not modelled (tooltip says so). JU04_A, 5 %: E -9.5 %.
+- **Scratch repair, EXPERIMENTAL** (item 13, report 1417; pymtex only, MATLAB after the user approves the method).
+  A map step like a cleanup operation (ebsd.scratch_repair): band = points within width/2 of a drawn line / polyline.
+  Parent grain per band point = that of the nearest point outside the band with a parent grain of at least
+  min_parent_um2 (default 50 um²: the reconstruction breaks the damaged fringe beside a scratch into small wrong
+  parent grains, which otherwise produced stripes across the band); then retained beta (parent mean orientation) if
+  the k = 6 nearest indexed neighbours outside the band in that grain are mostly beta, else the Burgers variant of the
+  parent mean orientation with the smallest 1/d-weighted mean misorientation to the alpha neighbours. pymtex
+  orientation.variants(Burgers(beta, alpha), parent) returns (n, 12) row-major; checked on JU04_A: the best variant's
+  angle equals the reconstruction's own recon_fit for every tested point. The input map is never changed; the band's
+  original points are kept in the step's 'original' output; repaired points carry prop 'repaired' (legend entry with
+  their count, optional cyan marking) and can be left out of texture / elastic results. JU04_A, 6 um band along the
+  scratch, reconstructed again: in the band untransformed alpha 6,613 -> 198 points, filled noise 2,775 -> 86.
+  Replay: a repair whose reconstruction no longer exists rebuilds from its recorded points.

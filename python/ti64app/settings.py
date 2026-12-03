@@ -98,6 +98,10 @@ class FigureStyle(BaseModel):
     scale_bar_axes: list[Literal["x", "y", "z"]] = Field(default_factory=lambda: ["x", "y", "z"])
     untransformed_color: str = "grey"   # grey | black | white | transparent | alpha_ipf | '#rrggbb'
     filled_noise: bool = True           # show removed noise filled with its parent grain (False: as not indexed)
+    # fix 6.8.3 item 10: default style of new projects per figure type (pf | ipf | elastic): colour scale, colour-bar
+    # height, values at the axis ends, view orientation (figstyle.FigStyle; 'Save as default' on the result tabs)
+    figure_styles: dict[str, dict] = Field(default_factory=dict)
+
     width_cm: float = 12.0
     dpi: int = 600
 

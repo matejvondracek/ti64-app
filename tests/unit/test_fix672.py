@@ -293,8 +293,8 @@ def test_export_crop_hex_edges_real_map(project, crop300_ju02, tmp_path):
     service.run(project, "ebsd.load", {"map_id": MID})
     out = {}
     for crop in (False, True):
-        for scale in ("native", 2):
-            prm = {"map_id": MID, "mode": "native" if scale == "native" else "scale", "scale": 2,
+        for scale in ("raw", 2):
+            prm = {"map_id": MID, "mode": "raw" if scale == "raw" else "scale", "scale": 2,
                    "crop_hex_edges": crop, "name": f"e_{crop}_{scale}",
                    "legends": [{"kind": "scale_bar", "x": 0.0, "y": 0.9, "w": 0.3, "frame": "map", "anchor": "bl",
                                 "style": "mtex_axes"}]}
@@ -304,8 +304,9 @@ def test_export_crop_hex_edges_real_map(project, crop300_ju02, tmp_path):
             out[(crop, scale)] = (Image.open(f).size, side)
     # the crop file has rows of equal length (crop_ang): odd rows stick out half a cell on the right. At 1x they are
     # drawn dx/2 left, so nothing is jagged; at 2x half a cell is cut at each side
-    (w0, h0), _ = out[(False, "native")]
-    (w1, h1), s1 = out[(True, "native")]
+    # (fix 6.8.3 item 4: the old 1 px per point layout is the 'raw' mode now; native resamples to square pixels)
+    (w0, h0), _ = out[(False, "raw")]
+    (w1, h1), s1 = out[(True, "raw")]
     assert (w1, h1) == (w0, h0) and s1["crop_hex_edges"] and s1["hex_edge_cut_px"] == [0, 0]
     (w2, _), _ = out[(False, 2)]
     (w3, _), s3 = out[(True, 2)]

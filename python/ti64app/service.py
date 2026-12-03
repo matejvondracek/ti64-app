@@ -343,11 +343,14 @@ def _backend(project: Project, spec: OpSpec, backend: str | None):
 
 def run(project: Project, op_name: str, params: dict[str, Any] | BaseModel,
         backend: str | None = None, record: bool = True, step_id: str | None = None,
-        out_dir: Path | None = None, replace: str | None = None) -> RecipeStep:
+        out_dir: Path | None = None, replace: str | None = None,
+        supersede: list[str] | None = None) -> RecipeStep:
     """Execute one operation, write its outputs and (by default) append it to the recipe.
     `step_id` is only given by replay, so references between steps stay valid. Exports are not recipe steps: an
     export op called with record=True is run through export() (export log) instead. `replace` = id of a step the new
-    one takes the place of in the recipe (tuning, see apply()); undo brings the old one back."""
+    one takes the place of in the recipe (tuning, see apply()); undo brings the old one back. `supersede` = ids of
+    earlier single results the new step replaces (apply(), fix 6.8.3 item 1): they leave the recipe (listed under
+    'Deleted steps'), the new step is appended, and the steps that used them are marked stale."""
     if op_name in EXPORT_OPS and record:
         return export(project, op_name, params, backend)[0]
     if op_name in VIEW_OPS and record:
@@ -411,23 +414,54 @@ def run(project: Project, op_name: str, params: dict[str, Any] | BaseModel,
             pred = stale_on_sheet_change(mid, prev[-1].params if prev else None, params)
             r.mark_stale(lambda s: (s.op == "sample.set" and s.params.get("map_id") == mid) or pred(s))
         old = next((k for k, s in enumerate(r.steps) if s.id == replace), None) if replace else None
-        if old is None:
+        gone = [i for i in (supersede or []) if any(s.id == i for s in r.steps)]
+        stale_deps: list[str] = []
+        if gone:
+            from .recipe import references  # noqa: PLC0415
+
+            known = {s.id for s in r.steps}
+            bad = set(gone)
+            changed = True
+            while changed:                       # everything that used a replaced result, directly or not
+                changed = False
+                for s in r.steps:
+                    refs = references(s, known)
+                    if s.op == "ebsd.scratch_repair":     # used the reconstruction only to compute its points
+                        refs.discard(s.params.get("recon"))
+                    if s.id not in bad and refs & bad:
+                        bad.add(s.id)
+                        changed = True
+
+            r.steps = [s for s in r.steps if s.id not in set(gone)]
+            for s in r.steps:
+                if s.id in bad and not s.stale:
+                    s.stale = True
+                    stale_deps.append(s.id)
+            step.metrics["superseded"] = float(len(gone))
+            step.metrics["made_stale"] = float(len(stale_deps))
+            r.add(step)
+        elif old is None:
             r.add(step)
         else:
             r.steps[old] = step
         project.save_recipe(r)
         history.commit(project, f"{op_name} {step.params.get('map_id', '')} ({step.id})".replace("  ", " ")
-                       + (f", replaces {replace}" if old is not None else "")
+                       + (f", replaces {replace}" if old is not None and not gone else "")
+                       + (f", supersedes {' '.join(gone)}" if gone else "")
+                       + (f", {len(stale_deps)} later step(s) stale" if stale_deps else "")
                        + (" by Claude" if ACTOR == "claude" else ""), before)
-        if old is not None:
+        if old is not None and not gone:
             _release_steps(project, [replace])
+        if gone:
+            _release_steps(project, gone)
         if step_id is None:
             release_stale(project)
     return step
 
 
 # ---- tuning replaces, not appends (phase 6.6 fix 5) -------------------------------------------------------------
-NOT_TUNED = ("sample.set", "annotations.set", "ebsd.crop", "compare.backends", "compare.oim")
+NOT_TUNED = ("sample.set", "annotations.set", "ebsd.crop", "compare.backends", "compare.oim",
+             "ebsd.scratch_repair")      # each repair is its own scratch (fix 6.8.3)
 
 
 def tune_key(project: Project, op_name: str, params: dict) -> tuple | None:
@@ -478,13 +512,48 @@ def apply(project: Project, op_name: str, params: dict[str, Any] | BaseModel, ba
           tune: bool = True) -> RecipeStep:
     """Run a step from the GUI / MCP: like run(), but when the newest step of the map is the same operation (the
     user is tuning its parameters), the new step REPLACES it instead of being appended (undo restores the previous
-    parameters). A replaced cleanup / load keeps the source map of the step it replaces. Recorded recipes are never
-    rewritten this way: replay and run_recipe use run()."""
+    parameters). A replaced cleanup / load keeps the source map of the step it replaces. Single-result analyses
+    (SINGLE_RESULT_OPS, fix 6.8.3 item 1) replace every earlier step with the same single_key of the map even when
+    other steps lie in between; see run(supersede=). Recorded recipes are never rewritten this way: replay and
+    run_recipe use run()."""
     params = params.model_dump(mode="json") if isinstance(params, BaseModel) else dict(params)
+    if tune and single_key(project, op_name, params) is not None:
+        full = OPS[op_name].params.model_validate(params).model_dump(mode="json")   # defaults count (target='all')
+        old_ids = [s.id for s in superseded_by(project, op_name, full)]
+        return run(project, op_name, params, backend, supersede=old_ids)
     old = tuning_target(project, op_name, params) if tune else None
     if old is not None and op_name in ("ebsd.clean",) and not params.get("source") and old.params.get("source"):
         params["source"] = old.params["source"]
     return run(project, op_name, params, backend, replace=old.id if old is not None else None)
+
+
+# ---- single-result analyses (fix 6.8.3 item 1) ------------------------------------------------------------------
+# One current result per map (and per phase / region / kind): applying it again replaces the earlier one wherever it
+# is in the recipe. The old step leaves the recipe (History > 'Deleted steps', Undo brings it back); later steps that
+# used it are marked stale (Apply them again to bring them up to date).
+SINGLE_RESULT_OPS = ("recon.run", "grainsize.run", "texture.run", "elastic.run", "map.compute", "grains.calc")
+
+
+def single_key(project: Project, op_name: str, params: dict) -> tuple | None:
+    """What makes two steps of a map the same single result: reconstruction (one per map, whatever its source),
+    grain size per target (alpha / prior beta), texture and elastic properties per phase and region (ROI id), the
+    KAM / GROD / GOS / GND map per kind, grains per alpha / prior-beta grains. None = not a single-result op."""
+    if op_name not in SINGLE_RESULT_OPS or not params.get("map_id"):
+        return None
+    if op_name in ("texture.run", "elastic.run"):
+        region = params.get("region") or "map"
+        return (op_name, params.get("phase") or "alpha", region, params.get("roi_id") if region == "roi" else None)
+    return tune_key(project, op_name, params)
+
+
+def superseded_by(project: Project, op_name: str, params: dict) -> list[RecipeStep]:
+    """The steps of the same map with the same single_key (current or stale) that applying this step replaces."""
+    key = single_key(project, op_name, params)
+    if key is None:
+        return []
+    mid = params["map_id"]
+    return [s for s in project.recipe().steps if s.op == op_name and s.params.get("map_id") == mid
+            and single_key(project, s.op, s.params) == key]
 
 
 from .sample import SHEET_RESULT_KEYS  # noqa: E402  (kept importable from here)
@@ -564,23 +633,39 @@ def export_again(project: Project, entry_id: str, target: str | Path | None = No
             from .panel_ops import export_table  # noqa: PLC0415
 
             return None, export_table(project, e.params["step"], e.params["format"], t, e.params.get("table"))
-        return None, export_result(project, e.params["step"], e.params["format"], t, e.params.get("variant"))
+        return None, export_result(project, e.params["step"], e.params["format"], t, e.params.get("variant"),
+                                   e.params.get("style"))
+
     return export(project, e.op, e.params, backend or e.backend, t)
 
 
 # ---- results: save the figure in the backend's editable format, export as an image (fix 3.14) ---------------
 FIGURE_OPS = ("figure", "recon.figure", "grainsize.figure", "texture.run", "elastic.run")
 # figure ops with several figures: the one to draw again ('only' param of texture.run)
-FIGURE_VARIANTS = {"texture.run": ("pf", "ipf")}
+FIGURE_VARIANTS = {"texture.run": ("pf", "ipf"), "elastic.run": ("projection", "sphere")}
+# figure types with a figure style (figstyle.py, fix 6.8.3 item 10) per op
+STYLED_OPS = {"texture.run": ("pf", "ipf"), "elastic.run": ("elastic",)}
+
+
+def current_style(project: Project, op_name: str) -> dict | None:
+    """The project's current figure style of every figure type of a styled op ({type: FigStyle fields})."""
+    from . import figstyle  # noqa: PLC0415
+
+    if op_name not in STYLED_OPS:
+        return None
+    return {t: figstyle.project_style(project, t).model_dump() for t in STYLED_OPS[op_name]}
 RESULT_EXPORT = "result.export"
 EDITABLE_FORMATS = {"matlab": ("fig", "svg", "pdf"), "pymtex": ("svg", "pdf")}
 EXPORT_FORMATS = ("png", "jpg", "tif", "svg", "pdf")
 
 
-def render_figure_as(project: Project, step_id: str, fmt: str, variant: str | None = None) -> Path:
+def render_figure_as(project: Project, step_id: str, fmt: str, variant: str | None = None,
+                     style: dict | None = None) -> Path:
     """Draw a recorded figure step again (same op, parameters and backend, not recorded) as `fmt`: png, tif, svg,
     pdf, fig (MATLAB only); jpg is converted from the PNG. variant = which figure of a step with several (texture.run:
-    'pf' / 'ipf'). Returns the file (in cache/save/)."""
+    'pf' / 'ipf'; elastic.run: 'projection' / 'sphere'). style = figure style per figure type (texture / elastic;
+    None = the project's current style, so a colour-scale change shows without re-running the analysis). Returns the
+    file (in cache/save/)."""
     import uuid  # noqa: PLC0415
 
     s = find_step(project, step_id)
@@ -588,6 +673,9 @@ def render_figure_as(project: Project, step_id: str, fmt: str, variant: str | No
         if variant not in FIGURE_VARIANTS[s.op]:
             raise ValueError(f"{s.op}: choose the figure: {FIGURE_VARIANTS[s.op]}")
         s = s.model_copy(update={"params": {**s.params, "only": variant}})
+    if s.op in STYLED_OPS:
+        style = style if style is not None else current_style(project, s.op)
+        s = s.model_copy(update={"params": {**s.params, "style": {**(s.params.get("style") or {}), **style}}})
     if s.op not in FIGURE_OPS:
         raise ValueError(f"step {step_id} ({s.op}) is not a figure")
     be = get_backend(s.backend or project.info().backend)
@@ -614,23 +702,47 @@ def render_figure_as(project: Project, step_id: str, fmt: str, variant: str | No
     return f
 
 
-def save_figure(project: Project, step_id: str, fmt: str, target: str | Path, variant: str | None = None) -> Path:
+def styled_figure(project: Project, step: RecipeStep, variant: str) -> Path:
+    """PNG of one figure of a texture / elastic step in the project's CURRENT figure style (fix 6.8.3 item 10): the
+    step's own output when it was drawn with that style, else drawn again (not recorded) and cached under
+    cache/figstyle/ by step, figure and style. Older elastic steps (one combined figure) get the two new figures."""
+    import hashlib  # noqa: PLC0415
+
+    t = variant if step.op == "texture.run" else "elastic"
+    cur = current_style(project, step.op)[t]
+    if (step.params.get("style") or {}).get(t) == cur and variant in step.outputs:
+        return project.root / step.outputs[variant].path
+    key = hashlib.md5(json.dumps([step.id, variant, cur], sort_keys=True).encode()).hexdigest()[:16]
+    f = project.cache_dir / "figstyle" / f"{step.id}_{variant}_{key}.png"
+    if not f.is_file():
+        f.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(render_figure_as(project, step.id, "png", variant, {t: cur}), f)
+    return f
+
+
+def save_figure(project: Project, step_id: str, fmt: str, target: str | Path, variant: str | None = None,
+
+                style: dict | None = None) -> Path:
     """'Save' of a figure result: the backend's editable format (MATLAB .fig; pymtex / MATLAB .svg or .pdf vector)."""
     t = Path(target)
     t.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(render_figure_as(project, step_id, fmt, variant), t)
+    shutil.copy2(render_figure_as(project, step_id, fmt, variant, style), t)
     return t
 
 
 def export_result(project: Project, step_id: str, fmt: str, target: str | Path,
-                  variant: str | None = None) -> ExportEntry:
-    """'Export' of a figure result as png / jpg / tif / svg / pdf, logged in the export log (not a recipe step)."""
+                  variant: str | None = None, style: dict | None = None) -> ExportEntry:
+    """'Export' of a figure result as png / jpg / tif / svg / pdf, logged in the export log (not a recipe step) with
+    the figure style used (texture / elastic), so 'export again' draws it the same way."""
     if fmt not in EXPORT_FORMATS:
         raise ValueError(f"format {fmt!r}; choose one of {EXPORT_FORMATS}")
-    t = save_figure(project, step_id, fmt, target, variant)
     s = find_step(project, step_id)
+    if s.op in STYLED_OPS and style is None:
+        style = current_style(project, s.op)
+    t = save_figure(project, step_id, fmt, target, variant, style)
     return exportlog.append(project.root, ExportEntry(op=RESULT_EXPORT, params={"step": step_id, "format": fmt,
                                                                                  **({"variant": variant} if variant else {}),
+                                                                                 **({"style": style} if style else {}),
                                                                                  "figure_op": s.op, **{k: v for k, v in s.params.items() if k in ("map_id", "kind")}},
                                                       backend=s.backend, versions=s.versions, file=str(t),
                                                       sample_id=s.sample_id, map_id=s.params.get("map_id")))
@@ -1249,4 +1361,6 @@ from . import ops_grainsize  # noqa: E402,F401  (registers the grain-size operat
 from . import ops_export  # noqa: E402,F401  (registers annotations, crop and export, phase 5)
 from . import ops_compare  # noqa: E402,F401  (registers compare.backends, phase 6)
 from . import ops_stitch  # noqa: E402,F401  (registers sem.stitch, phase 6.5)
+from . import ops_repair  # noqa: E402,F401  (registers ebsd.scratch_repair, experimental, fix 6.8.3)
+
 from . import ops_texture  # noqa: E402,F401  (registers texture.run, texture.export_odf, elastic.run, phase 6.7)

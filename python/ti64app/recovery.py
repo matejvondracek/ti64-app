@@ -75,7 +75,7 @@ def deleted_steps(project: Project) -> list[dict]:
         return cache[sid]
     for e in entries:                                             # oldest first: a later deletion wins
         if ", replaces " in e["label"]:                           # re-applied with new parameters: not a deletion
-            continue
+            continue                                              # (', supersedes ' = a replaced single result: is)
         before, after = snap(e["before"]), snap(e["after"])
         for i in set(before) - set(after):
             s = before[i]

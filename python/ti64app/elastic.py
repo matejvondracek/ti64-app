@@ -180,7 +180,51 @@ def isotropic_moduli(C: np.ndarray) -> dict[str, float]:
     return {"voigt": E(KV, GV), "reuss": E(KR, GR), "hill": E(KH, GH)}
 
 
-def mix_phases(parts: list[tuple[float, np.ndarray, np.ndarray]]) -> tuple[np.ndarray, np.ndarray]:
+# ---- porosity (fix 6.8.3 item 12, report 1433) ----------------------------------------------------------------------
+TI64_DENSITY_G_CM3 = 4.43        # nominal fully dense Ti-6Al-4V (ASM Handbook vol. 2, 1990: 4.43 g/cm3)
+
+
+def hill_KG(C: np.ndarray) -> tuple[float, float]:
+    """Bulk and shear modulus (Hill = mean of Voigt and Reuss bounds of the 6x6 stiffness C, GPa)."""
+    S = np.linalg.inv(C)
+    KV = (C[0, 0] + C[1, 1] + C[2, 2] + 2 * (C[0, 1] + C[1, 2] + C[0, 2])) / 9
+    GV = (C[0, 0] + C[1, 1] + C[2, 2] - (C[0, 1] + C[1, 2] + C[0, 2]) + 3 * (C[3, 3] + C[4, 4] + C[5, 5])) / 15
+    KR = 1 / (S[0, 0] + S[1, 1] + S[2, 2] + 2 * (S[0, 1] + S[1, 2] + S[0, 2]))
+    GR = 15 / (4 * (S[0, 0] + S[1, 1] + S[2, 2]) - 4 * (S[0, 1] + S[1, 2] + S[0, 2])
+               + 3 * (S[3, 3] + S[4, 4] + S[5, 5]))
+    return float((KV + KR) / 2), float((GV + GR) / 2)
+
+
+def porosity_factors(C: np.ndarray, phi: float) -> tuple[float, float]:
+    """K*/K and G*/G of a matrix with a volume fraction phi of homogeneously dispersed, randomly placed spherical pores:
+    Mori-Tanaka estimate for empty spheres, identical to the Hashin-Shtrikman upper bound for a porous solid
+    (Mori & Tanaka 1973, doi:10.1016/0001-6160(73)90064-3; Hashin & Shtrikman 1963,
+    doi:10.1016/0022-5096(63)90060-7):  K* = K (1-phi) / (1 + phi 3K / 4G),
+    G* = G (1-phi) / (1 + phi 6(K+2G) / (9K+8G)), with K, G the Hill moduli of the texture-averaged matrix."""
+    if phi <= 0:
+        return 1.0, 1.0
+    K, G = hill_KG(C)
+    return ((1 - phi) / (1 + phi * 3 * K / (4 * G)),
+            (1 - phi) / (1 + phi * 6 * (K + 2 * G) / (9 * K + 8 * G)))
+
+
+def porous_stiffness(C: np.ndarray, phi: float) -> np.ndarray:
+    """The texture-averaged stiffness C (6x6) reduced for porosity phi (0..1): its isotropic bulk part J:C:J is scaled
+    by K*/K and the rest by G*/G (porosity_factors). For an isotropic C this is exactly the Mori-Tanaka /
+    Hashin-Shtrikman result; the texture anisotropy is kept in proportion (pores assumed spherical and random, so
+    they add no anisotropy of their own)."""
+    if phi <= 0:
+        return C
+    fK, fG = porosity_factors(C, phi)
+    T = voigt_to_tensor(C)
+    d = np.eye(3)
+    J = np.einsum("ij,kl->ijkl", d, d) / 3
+    JTJ = np.einsum("ijmn,mnpq,pqkl->ijkl", J, T, J)
+    return tensor_to_voigt(fK * JTJ + fG * (T - JTJ))
+
+
+def mix_phases(
+parts: list[tuple[float, np.ndarray, np.ndarray]]) -> tuple[np.ndarray, np.ndarray]:
     """Phases mixed by their area fractions: [(fraction, mean C, mean S)] -> (mean C, mean S) of the polycrystal."""
     f = np.array([p[0] for p in parts], float)
     f = f / f.sum()

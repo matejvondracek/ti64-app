@@ -50,10 +50,18 @@ INFO_BAR_TIP = ("The JEOL-style data bar below the image: detector, accelerating
                 "magnification, a scale bar, the image number(s) and the date, as recorded in the .txt files. With "
                 "it, the scale bar placed on the view is left out (only one scale bar).")
 LEGEND_NAMES = {"scale_bar": "scale bar", "colorbar": "colour bar / colour legend", "ipf_key": "IPF colour key"}
-HEX_NOTE = ("Hexagonal map: native and 2× draw each measurement as a rectangle (brick layout: one step wide, rows "
-            "shifted by half a step, like hexRaster in EBSD_part2.m; exact, one pixel per measurement at native). "
-            "4× and larger draw every measurement as its true regular hexagon (square pixels of step / scale). Figures "
-            "by width use hexagons when they have ≥ 4 pixels per measurement.")
+HEX_NOTE = ("Hexagonal map: the rows are 0.866 × step apart. Native, 2×, 4× and 8× use square pixels of step / scale "
+            "and give every pixel the colour of the nearest measurement, so the picture has the true aspect at every "
+            "scale (4× and larger draw each measurement as its regular hexagon). 'raw grid' writes one pixel per "
+            "measurement point as stored in the file: the rows come out 0.866× too close, so the picture is squashed "
+            "(only for programs that need the grid itself).")
+RAW_WARN = ("Raw grid: one pixel per measurement point; the hex rows are 0.866 × step apart but drawn one pixel apart, "
+            "so the picture is about 13 % too short (distorted). Use 'native' for the true aspect.")
+VECTOR_FORMATS = ("svg", "pdf")         # map exports: figures of a width in mm, no pixel modes (fix 6.8.3 item 5)
+SVG_NOTE = ("SVG: real vector graphics. Every measurement is its hexagon (square on square grids) in its colour; "
+            "neighbours of exactly the same colour are merged into one polygon (grain-mean and phase maps stay "
+            "small); boundaries are lines, legends shapes and text. Only the width matters.")
+PDF_NOTE = "PDF: figure of this width; the map is embedded at the DPI, overlays, annotations and legends are vector."
 
 
 def remembered_path(mem: dict | None, folder: str, base: str, ext: str, kind: str | None = None) -> Path:
@@ -90,12 +98,12 @@ def export_size(res: str, region_um: tuple[float, float], step: tuple[float, flo
         W, H = -(-native_px[0] // k), -(-native_px[1] // k)          # PIL reduce rounds up
         px = py = w_um / max(native_px[0], 1) * k
         return {"W": W, "H": H, "px_um": px, "py_um": py, "w_um": w_um, "h_um": h_um}
-    if res == "native" or res in ("2", "4", "8"):
-        k = 1 if res == "native" else int(res)
+    if res in ("native", "raw") or res in ("2", "4", "8"):
+        k = 1 if res in ("native", "raw") else int(res)
         if native_px is not None and k == 1:
             W, H = native_px
             px = py = w_um / max(W, 1)
-        elif hexgrid and k >= 4:
+        elif hexgrid and res != "raw":           # square pixels, true aspect at every scale (fix 6.8.3 item 4)
             px = py = dx / k
             W, H = math.ceil(w_um / px - 1e-6), math.ceil(h_um / py - 1e-6)
         else:
@@ -168,7 +176,8 @@ async def export_dialog(p: Project, gs: GuiState, kind: str, run_step, map_id: s
                         **({} if is_map else {"bigtiff": "BigTIFF (tiled)"})}
             fmt = ui.toggle(fmt_opts, value=last["format"] if last["format"] in fmt_opts else "png") \
                 .props("no-caps rounded unelevated toggle-color=primary").mark("exp_fmt")
-        res_opts = ({"native": "native (1 px per measurement)", "2": "2×", "4": "4×", "8": "8×",
+        res_opts = ({"native": "native (1 px per step, true aspect)", "2": "2×", "4": "4×", "8": "8×",
+                     **({"raw": "raw grid (1 px per point, distorted)"} if geometry and geometry.get("hex") else {}),
                      "px": "size in pixels", "width": "width in mm at DPI"} if is_map else
                     {"native": "1 (native, 1 px per image pixel)", "1/2": "1/2 of the original",
                      "1/4": "1/4 of the original", "1/8": "1/8 of the original", "px": "size in pixels",
@@ -177,6 +186,8 @@ async def export_dialog(p: Project, gs: GuiState, kind: str, run_step, map_id: s
             ui.label("Resolution").classes("w-24 ti-muted pb-2")
             res = ui.select(res_opts, value=last["res"] if last["res"] in res_opts else "native").classes("w-56") \
                 .mark("exp_mode")
+            res_fixed = ui.label("width in mm").classes("w-56 pb-2").mark("exp_mode_fixed")
+            res_fixed.set_visibility(False)
             if hexgrid:
                 ui.icon("info", size="20px").classes("text-primary pb-2 cursor-help").tooltip(HEX_NOTE) \
                     .mark("exp_hex_info")
@@ -188,6 +199,10 @@ async def export_dialog(p: Project, gs: GuiState, kind: str, run_step, map_id: s
         with ui.row().classes("w-full items-end gap-2 no-wrap pl-24") as mm_row:
             wmm = ui.number("width [mm]", value=last["width_mm"], step=10, min=10).classes("w-32").mark("exp_wmm")
             dpi = ui.number("DPI", value=last["dpi"], step=50, min=72).classes("w-28").mark("exp_dpi")
+        raw_lab = ui.label(RAW_WARN).classes("text-xs text-amber-800 pl-24").mark("exp_raw_warn")
+        raw_lab.set_visibility(False)
+        fmt_note = ui.label().classes("text-xs ti-muted pl-24").mark("exp_fmt_note")
+        fmt_note.set_visibility(False)
         region = None
         if is_map:
             reg_opts = {"map": "whole map", "view": "current view", **{k: v for k, v in (rois or {}).items()}}
@@ -280,7 +295,26 @@ async def export_dialog(p: Project, gs: GuiState, kind: str, run_step, map_id: s
                     bx0, bx1 = nx0, nx1
             return bx0, bx1, by0, by1
 
-        state = {"lock": False}
+        state = {"lock": False, "res_px": res.value if res.value != "width" else "native", "svg_est": {}}
+
+        def fmt_changed(_=None):
+            """Map exports: SVG / PDF are figures of a width (fix 6.8.3 item 5): the resolution is 'width in mm' and
+            the pixel modes are hidden; PNG / TIFF bring them back (the last pixel choice)."""
+            if not is_map:
+                return
+            vec = fmt.value in VECTOR_FORMATS
+            if vec:
+                if res.value != "width":
+                    state["res_px"] = res.value
+                    res.value = "width"
+            elif state.get("was_vec") and state.get("res_px"):
+                res.value = state["res_px"]
+            state["was_vec"] = vec
+            res.set_visibility(not vec)
+            res_fixed.set_visibility(vec)
+            dpi.set_visibility(fmt.value != "svg")           # SVG: vector, only the width matters
+            fmt_note.text = SVG_NOTE if fmt.value == "svg" else PDF_NOTE if fmt.value == "pdf" else ""
+            fmt_note.set_visibility(vec)
 
         def size() -> dict:
             step = tuple(geometry.get("step") or (geometry.get("pixel_size_um") or 1.0,) * 2)
@@ -290,6 +324,7 @@ async def export_dialog(p: Project, gs: GuiState, kind: str, run_step, map_id: s
         def update(_=None):
             px_row.set_visibility(res.value == "px")
             mm_row.set_visibility(res.value == "width")
+            raw_lab.set_visibility(res.value == "raw")
             if res.value == "px" and not pw.value:          # start from the native width
                 nat = export_size("native", region_um(), tuple(geometry.get("step") or (1, 1)), hexgrid, 1, 1, None,
                                   None if is_map else tuple(geometry.get("size_px") or (1, 1)))
@@ -303,11 +338,19 @@ async def export_dialog(p: Project, gs: GuiState, kind: str, run_step, map_id: s
                 ("" if abs(s["px_um"] - s["py_um"]) < 1e-9 else f" × {s['py_um']:.4g} µm (not square)")
             size_lab.text = (f"Final size: {s['W']:,} × {s['H']:,} px · {s['w_um']:.4g} × {s['h_um']:.4g} µm · pixel "
                              f"{ps_txt} · ≈ {fmt_bytes(estimate_bytes(fmt.value, s['W'], s['H'], kind))} (estimate)")
+            if is_map and fmt.value == "svg":
+                est = state["svg_est"].get(svg_key())
+                size_lab.text = (f"Final size: {float(wmm.value or 120):.4g} mm wide (vector) · {s['w_um']:.4g} × "
+                                 f"{s['h_um']:.4g} µm · " + (f"≈ {fmt_bytes(est['bytes'])} ({est['cells']:,} cells "
+                                 f"in {est['colours']:,} colours)" if est else "file size: estimating …"))
+                if not est:
+                    ui.timer(0.05, svg_estimate_now, once=True)
             if hexgrid:
-                k = (1 if res.value == "native" else int(res.value) if res.value in ("2", "4", "8") else
+                k = (1 if res.value in ("native", "raw") else int(res.value) if res.value in ("2", "4", "8") else
                      (geometry.get("step") or (1,))[0] / max(s["px_um"], 1e-12))
-                hex_lab.text = ("Cells drawn as true hexagons." if k >= 4 else
-                                "Cells drawn in the brick layout (rectangles, odd rows shifted by half a step).") + \
+                hex_lab.text = ("Cells drawn as true hexagons." if k >= 4 or fmt.value == "svg" else
+                                "Raw grid: brick layout, squashed (see the warning)." if res.value == "raw" else
+                                "Square pixels, nearest measurement (true aspect).") + \
                     " Hover the ⓘ next to Resolution for the difference."
             else:
                 hex_lab.text = ""
@@ -370,6 +413,7 @@ async def export_dialog(p: Project, gs: GuiState, kind: str, run_step, map_id: s
                 return
             w_um, h_um = region_um()
             pw.value = max(1, int(round(float(e.value) * w_um / max(h_um, 1e-9))))
+        fmt.on_value_change(fmt_changed)
         for w in (res, wmm, dpi, pw, fmt):
             w.on_value_change(update)
         if region is not None:
@@ -383,9 +427,73 @@ async def export_dialog(p: Project, gs: GuiState, kind: str, run_step, map_id: s
             dest.value = str(d.with_suffix(EXT[fmt.value]))
         fmt.on_value_change(fix_ext)
         info = ui.label().classes("text-xs ti-muted")
-        info.text = (("PNG / TIFF keep the pixel size in the file; SVG / PDF are figures drawn by the backend renderer. "
-                      if is_map else "") + "The export settings (JSON, with the pixel size) are kept in the project "
-                     "with the export log ('Earlier exports' below), not next to the picture.")
+        info.text = (("PNG / TIFF keep the pixel size in the file; SVG is vector graphics, PDF a figure drawn by the "
+                      "backend renderer. " if is_map else "") + "The export settings (JSON, with the pixel size) are "
+                     "kept in the project with the export log ('Earlier exports' below), not next to the picture.")
+
+        def svg_key() -> tuple:
+            return (region.value if region else "map", bool(crop_cb.value) if crop_cb is not None else False,
+                    bool(ov.value) if ov is not None else False, bool(ann.value) if ann is not None else False)
+
+        async def svg_estimate_now() -> dict | None:
+            """Expected SVG size (ops_export.svg_estimate: the backend's colours, the merged cells), cached."""
+            key = svg_key()
+            if key in state["svg_est"] or state.get("estimating") == key:
+                return state["svg_est"].get(key)
+            state["estimating"] = key
+            try:
+                from ..ops_export import svg_estimate  # noqa: PLC0415
+
+                prm = map_params(choices(), "estimate")
+                est = await ng_run.io_bound(svg_estimate, p, prm)
+            except Exception as e:  # noqa: BLE001
+                est = None
+                size_lab.text += f" (size estimate failed: {e})"
+            finally:
+                state["estimating"] = None
+            if est:
+                state["svg_est"][key] = est
+                if fmt.value == "svg":
+                    update()
+            return est
+
+        def map_params(c: dict, stem: str) -> dict:
+            prm = {"map_id": map_id, "layer": layer, "overlays": overlays if c["overlays"] else [],
+                   "annotations": c["annotations"], "format": c["format"], "name": stem,
+                   "scale_bar": False, "colorbar": False, "legend": False, "title": False,
+                   "legends": legends, "overlay_style": overlay_style or {},
+                   "crop_hex_edges": bool(c.get("crop_hex", False)) and hexgrid}
+            if c["format"] in VECTOR_FORMATS or c["res"] == "width":
+                prm.update(mode="width", width_mm=c["width_mm"], dpi=c["dpi"])
+            elif c["res"] in ("native", "raw"):
+                prm["mode"] = c["res"]
+            else:
+                prm.update(mode="scale", scale=int(c["res"]))
+            if c["region"] == "view" and view:
+                prm["roi"] = (view["x0"], view["y0"], view["x1"], view["y1"])
+            elif c["region"] not in ("map", "view"):
+                prm["roi_id"] = c["region"]
+            return prm
+
+        async def too_big(est: dict) -> str:
+            """Large SVG: 'pdf', 'png', 'svg' (anyway) or '' (back to the dialog)."""
+            with ui.dialog() as d2, ui.card().classes("w-[34rem] gap-3").mark("svg_too_big"):
+                ui.label(f"This SVG would be about {fmt_bytes(est['bytes'])}").classes("text-lg font-semibold")
+                ui.label(f"{est['cells']:,} measurements in {est['colours']:,} different colours: most neighbours "
+                         "differ in colour (a per-pixel map such as IPF or KAM), so almost every hexagon is its own "
+                         "shape. Files above ~100 MB open slowly or not at all in Inkscape, Illustrator or a "
+                         "browser.").classes("text-sm")
+                ui.label("PDF keeps overlays, annotations and legends as vectors and embeds the map at its DPI; a "
+                         "600-DPI PNG is the same picture as pixels.").classes("text-sm ti-muted")
+                with ui.row().classes("w-full justify-end gap-2"):
+                    ui.button("Back", on_click=lambda: d2.submit("")).props("flat").mark("svg_big_back")
+                    ui.button("Export SVG anyway", on_click=lambda: d2.submit("svg")).props("outline") \
+                        .mark("svg_big_anyway")
+                    ui.button("PNG, 600 DPI", on_click=lambda: d2.submit("png")).props("outline").mark("svg_big_png")
+                    ui.button("PDF instead", on_click=lambda: d2.submit("pdf")).mark("svg_big_pdf")
+            return await d2 or ""
+
+        fmt_changed()
         update()
 
         def choices() -> dict:
@@ -401,11 +509,26 @@ async def export_dialog(p: Project, gs: GuiState, kind: str, run_step, map_id: s
 
         async def go():
             c = choices()
-            gs.set("export", kind, {k: v for k, v in c.items() if k in DEFAULTS})
             target = Path(dest.value)
             if not target.parent.is_dir():
                 ui.notify(f"Folder {target.parent} does not exist.", type="warning")
                 return
+            if is_map and c["format"] == "svg":           # estimate first; offer PDF / PNG above ~100 MB (item 6)
+                from ..svg_vector import SVG_WARN_BYTES  # noqa: PLC0415
+
+                est = await svg_estimate_now()
+                if est and est["bytes"] > SVG_WARN_BYTES:
+                    ans = await too_big(est)
+                    if not ans:
+                        return
+                    if ans in ("pdf", "png"):
+                        fmt.value = ans                     # fix_ext / fmt_changed follow
+                        if ans == "png":
+                            res.value = "width"
+                            dpi.value = max(600, int(dpi.value or 600))
+                        c = choices()
+                        target = Path(dest.value)
+            gs.set("export", kind, {k: v for k, v in c.items() if k in DEFAULTS})
             s = size()
             if not is_map and (state.get("est") or {}).get("level") == "refuse":
                 ui.notify("This size cannot be exported: press 'Use 1/2', 'Use 1/4', 'Use 1/8' or 'Use BigTIFF "
@@ -415,22 +538,9 @@ async def export_dialog(p: Project, gs: GuiState, kind: str, run_step, map_id: s
             if c["res"] == "px":                            # an exact pixel width = a figure / resize of that width
                 c["res"], c["dpi"], c["width_mm"] = "width", 300, s["W"] / 300 * 25.4
             if is_map:
-                prm = {"map_id": map_id, "layer": layer, "overlays": overlays if c["overlays"] else [],
-                       "annotations": c["annotations"], "format": c["format"], "name": target.stem,
-                       "scale_bar": False, "colorbar": False, "legend": False, "title": False,
-                       "legends": legends, "overlay_style": overlay_style or {},
-                       "crop_hex_edges": bool(c.get("crop_hex", False)) and hexgrid}
-                if c["res"] == "native":
-                    prm["mode"] = "native"
-                elif c["res"] == "width":
-                    prm.update(mode="width", width_mm=c["width_mm"], dpi=c["dpi"])
-                else:
-                    prm.update(mode="scale", scale=int(c["res"]))
-                if c["region"] == "view" and view:
-                    prm["roi"] = (view["x0"], view["y0"], view["x1"], view["y1"])
-                elif c["region"] not in ("map", "view"):
-                    prm["roi_id"] = c["region"]
+                prm = map_params(c, target.stem)
                 op = "export.map"
+
             else:
                 prm = {"detector": detector, "format": c["format"],
                        "mode": ("native" if c["res"] == "native" else "scale" if c["res"] in FRACTIONS else "width"),

@@ -32,7 +32,7 @@ import numpy as np
 
 from .. import __version__
 from ..settings import REPO_ROOT, load_settings, logs_dir
-from .base import (BackendUnavailable, ChartSpec, CleanupParams, ColonyParams, CleanupReport, EBSDData, EBSDHandle,
+from .base import (BackendFeatureUnavailable, BackendUnavailable, ChartSpec, CleanupParams, ColonyParams, CleanupReport, EBSDData, EBSDHandle,
                    EngineRestarted, GrainParams, GrainsData, GrainsHandle, LoadParams, MapParams, ReconData,
                    RenderSpec, solid_legend)
 
@@ -687,14 +687,27 @@ class MatlabBackend:
         return (np.stack([tensor_to_voigt(t) for t in C]),
                 np.stack([tensor_to_voigt(t, compliance=True) for t in S]))
 
+    # EXPERIMENTAL scratch repair (fix 6.8.3 item 13): pymtex first; MATLAB after the user approves the pymtex version
+    def burgers_pick(self, handle, parent_quat, neigh_quat, neigh_w):
+        raise BackendFeatureUnavailable("scratch repair (experimental, pymtex only for now)", self.name)
+
+    def replace_points(self, handle, idx, quat, phase, flag):
+        raise BackendFeatureUnavailable("scratch repair (experimental, pymtex only for now)", self.name)
+
     def render_texture(self, odfh, spec, out):
+
         sc = ""
         if spec.mode in ("scatter", "both") and spec.scatter_quat is not None:
             sc = self._h5_arrays(quat=np.asarray(spec.scatter_quat, float).reshape(-1, 4))
+        from .. import miller  # noqa: PLC0415
+        from ..figstyle import colormap_rgb  # noqa: PLC0415
+
         st = {"kind": spec.kind, "labels": [p["label"] for p in spec.panels], "mode": spec.mode,
+              "titlesLatex": [miller.title(p["label"], "latex") for p in spec.panels],
               "axisLabels": [spec.axis_labels.get(k, k) for k in ("x", "y", "z")],
               "clim": self._num(list(spec.clim)) if spec.clim else self._num([]), "title": spec.title,
-              "widthCm": float(spec.width_cm), "dpi": float(spec.dpi)}
+              "widthCm": float(spec.width_cm), "dpi": float(spec.dpi), "colormap": spec.colormap,
+              "cmap": self._mat(colormap_rgb(spec.colormap).tolist()), "cbarHeight": float(spec.cbar_height)}
         if spec.kind == "pf":
             st["hkl"] = [self._num([float(v) for v in p["hkl"]]) for p in spec.panels]
         else:
@@ -707,14 +720,22 @@ class MatlabBackend:
         return Path(out)
 
     def render_elastic(self, spec, out):
+        from ..figstyle import colormap_rgb  # noqa: PLC0415
+
         th, ph = spec.theta_phi
         tmp = self._h5_arrays(E=spec.E, rho=spec.rho_phi[0], phi=spec.rho_phi[1], E3=spec.E_surface, theta3=th,
-                              phi3=ph)
-        st = {"axisLabels": [spec.axis_labels.get(k, k) for k in ("x", "y", "z")],
+                              phi3=ph, cmap=colormap_rgb(spec.colormap))
+        lo, hi = spec.clim or (float(np.nanmin(spec.E_surface)), float(np.nanmax(spec.E_surface)))
+        st = {"part": spec.part, "axisLabels": [spec.axis_labels.get(k, k) for k in ("x", "y", "z")],
+              "axisE": self._num([float(spec.axis_E.get(k, 0.0)) for k in "xyz"]),
+              "showValues": bool(spec.show_values and spec.axis_E),
               "markerLabels": [m[0] for m in spec.markers],
               "markerVectors": self._mat([m[1] for m in spec.markers] or [[0, 0, 1]]),
               "markerE": self._num([float(m[2]) for m in spec.markers] or [0.0]),
-              "title": spec.title, "widthCm": float(spec.width_cm), "dpi": float(spec.dpi)}
+              "clim": self._num([float(lo), float(hi)]), "cbarHeight": float(spec.cbar_height),
+              "colormap": spec.colormap, "title": spec.title, "widthCm": float(spec.width_cm),
+              "dpi": float(spec.dpi)}
+
         try:
             self.call("ti64.renderElastic", tmp, st, str(out), nargout=0)
         finally:

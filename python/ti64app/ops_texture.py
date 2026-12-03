@@ -8,7 +8,8 @@ texture.export_odf  the ODF of a texture.run step in MTEX's text format (export 
 elastic.run       Voigt / Reuss / Hill stiffness of the polycrystal (alpha + retained beta mixed by area fraction;
                   single-crystal presets from Settings), E along BD / beam axis / width / custom directions with a
                   bootstrap over grains (+- standard deviation), anisotropy Emax / Emin, stereographic + 3D E plot.
-Units GPa; porosity ignored.
+Units GPa; porosity: Mori-Tanaka / Hashin-Shtrikman upper bound for homogeneous spherical pores (fix 6.8.3).
+
 """
 from __future__ import annotations
 
@@ -46,6 +47,7 @@ class TextureParams(TextureInput):
     plot: Literal["density", "scatter", "both"] = "density"
     scatter_points: int = Field(5000, ge=100, le=200_000)
     only: Literal["pf", "ipf"] | None = None          # Save / Export of one figure
+    style: dict | None = None                         # {pf|ipf: figstyle.FigStyle} (filled in: the style drawn with)
 
 
 def _maps_of(ctx: OpContext, p: TextureInput) -> list[str]:
@@ -87,7 +89,21 @@ def _handle(ctx: OpContext, s: tx.OrientationSet):
     return _any_map_handle(ctx, s.maps[0])
 
 
+def _styles(ctx: OpContext, given: dict | None, types: tuple[str, ...]) -> dict:
+    """The figure styles to draw with: the step's own (replay, redraw with a new style) or the project's current one
+    per figure type (figstyle); recorded in the step's params."""
+    from . import figstyle  # noqa: PLC0415
+
+    out = {}
+    for t in types:
+        g = (given or {}).get(t)
+        out[t] = figstyle.FigStyle.model_validate(g) if g else figstyle.project_style(ctx.project, t)
+    ctx.params["style"] = {**(given or {}), **{t: v.model_dump() for t, v in out.items()}}
+    return out
+
+
 def _phase_name(phase: str) -> str:
+
     from .phases import ALPHA, BETA  # noqa: PLC0415
 
     return ALPHA if phase == "alpha" else BETA
@@ -119,12 +135,15 @@ def _texture_run(ctx: OpContext) -> None:
         k = min(len(src_q), p.scatter_points)
         sc = src_q[np.sort(rng.choice(len(src_q), k, replace=False))]
     common = {"mode": p.plot, "scatter_quat": sc, "axis_labels": s.frame.labels, "dpi": min(style.dpi, 300)}
+    sty = _styles(ctx, p.style, ("pf", "ipf"))
     pf = TextureFigureSpec("pf", [{"label": k_, "hkl": v} for k_, v in poles.items()],
                            title=f"{'α' if p.phase == 'alpha' else 'prior β'} pole figures, {s.frame.kind} frame",
-                           width_cm=4.2 * len(poles) + 2, **common)
+                           width_cm=4.2 * len(poles) + 2, colormap=sty["pf"].colormap,
+                           cbar_height=sty["pf"].cbar_height, **common)
     ipf = TextureFigureSpec("ipf", [{"label": lab, "vector": v} for lab, v in ipfs],
                             title=f"{'α' if p.phase == 'alpha' else 'prior β'} inverse pole figures",
-                            width_cm=4.2 * len(ipfs) + 2, **common)
+                            width_cm=4.2 * len(ipfs) + 2, colormap=sty["ipf"].colormap,
+                            cbar_height=sty["ipf"].cbar_height, **common)
     ext = ctx.figure_ext
     if p.only:
         progress.report("drawing", 0.8)
@@ -212,6 +231,10 @@ class ElasticParams(TextureInput):
     bootstrap_runs: int = Field(200, ge=0, le=5000)
     seed: int = 0
     constants: dict | None = None                     # filled in: the constants used (replay exact)
+    # fix 6.8.3 item 12: homogeneous porosity (random, near-spherical pores), 0 = fully dense
+    porosity_pct: float = Field(0.0, ge=0, le=40)
+    style: dict | None = None                         # {elastic: figstyle.FigStyle} (filled in)
+    only: Literal["projection", "sphere"] | None = None   # Save / Export of one figure
 
 
 @op("elastic.run", ElasticParams, uses_backend=True)
@@ -220,7 +243,9 @@ def _elastic_run(ctx: OpContext) -> None:
     for every orientation and averaged (Voigt = mean stiffness, Reuss = inverse mean compliance, Hill = their mean;
     area weighted; alpha and retained beta mixed by area fraction). Outputs the 6x6 matrices (Voigt notation, specimen
     frame), E along BD / beam axis / width / custom (+- standard deviation from a bootstrap over grains), Emax / Emin
-    and a stereographic + 3D plot of E(direction) drawn by the backend. Porosity is ignored."""
+    and the E(direction) projection and 3D sphere drawn by the backend (two figures, oriented as the figure style
+    says). Porosity (fix 6.8.3): homogeneous, randomly placed near-spherical pores reduce the texture-averaged
+    stiffness by the Mori-Tanaka estimate (= Hashin-Shtrikman upper bound), elastic.porous_stiffness."""
     from .settings import load_settings  # noqa: PLC0415
 
     p = ElasticParams.model_validate(ctx.params)
@@ -258,11 +283,20 @@ def _elastic_run(ctx: OpContext) -> None:
     dirs = tx.pick_directions(sa.frame, p.directions, p.custom_vector, notes)
     D = np.array([v for _n, v in dirs], float).reshape(-1, 3)
     E = {m: el.youngs_modulus(av[m], D) if len(D) else np.zeros(0) for m in av}
+    phi = p.porosity_pct / 100
+    E_dense, av_dense = E, av
+    if phi > 0:
+        av = {m: el.porous_stiffness(av_dense[m], phi) for m in av_dense}
+        E = {m: el.youngs_modulus(av[m], D) if len(D) else np.zeros(0) for m in av}
     boot = None
-    if p.bootstrap_runs and sa.grain_quat is not None and len(sa.grain_quat) > 1 and len(D):
+    if p.only:
+        pass                                          # one figure again (Save / Export): no bootstrap needed
+    elif p.bootstrap_runs and sa.grain_quat is not None and len(sa.grain_quat) > 1 and len(D):
         progress.report(f"bootstrap ({p.bootstrap_runs} runs)", 0.6)
         Cg, Sg = ctx.backend.stiffness_rotate(h, _phase_name("alpha"), sa.grain_quat, consts["alpha"].matrix())
         boot = el.bootstrap(Cg, Sg, sa.grain_weights, D, p.bootstrap_runs, p.seed, extra)
+        if phi > 0:                                   # the porosity factor scales every bootstrap run alike
+            boot = {m: b * (E[m] / E_dense[m])[None, :] for m, b in boot.items()}
     elif p.bootstrap_runs:
         notes.append("no bootstrap: grains are needed (run 'Grains and boundaries')")
     aniso = {m: el.anisotropy(av[m]) for m in av}
@@ -273,23 +307,53 @@ def _elastic_run(ctx: OpContext) -> None:
             row[f"E_{m}"] = round(float(E[m][i]), 2)
             if boot is not None:
                 row[f"sd_{m}"] = round(float(boot[m][:, i].std(ddof=1)), 2)
+        if phi > 0:
+            row["E_hill_dense"] = round(float(E_dense["hill"][i]), 2)
         table.append(row)
-    # figure: Hill E(direction)
+    ctx.params["constants"] = {k: v.model_dump(mode="json") for k, v in consts.items()}
+    # figures: Hill E(direction), projection and 3D sphere (fix 6.8.3 items 8, 9, 11), in view coordinates
     progress.report("drawing", 0.85)
+    from . import figstyle  # noqa: PLC0415
+
+    sty = _styles(ctx, p.style, ("elastic",))["elastic"]
+    B = figstyle.view_basis(sty.view_right, sty.view_up)       # rows: right, up, out (frame coordinates)
     dg, rp = el.direction_grid(46, 181)
-    Eg = el.youngs_modulus(av["hill"], dg.reshape(-1, 3)).reshape(dg.shape[:2])
+    Eg = el.youngs_modulus(av["hill"], dg.reshape(-1, 3) @ B).reshape(dg.shape[:2])
     th = np.linspace(0, np.pi, 61)
     ph = np.linspace(0, 2 * np.pi, 121)
     TH, PH = np.meshgrid(th, ph, indexing="ij")
     ds = np.stack([np.sin(TH) * np.cos(PH), np.sin(TH) * np.sin(PH), np.cos(TH)], -1)
-    Es = el.youngs_modulus(av["hill"], ds.reshape(-1, 3)).reshape(TH.shape)
-    spec = ElasticFigureSpec(Eg, rp, Es, np.stack([TH, PH]), sa.frame.labels,
-                             [(n, v, float(E["hill"][i])) for i, (n, v) in enumerate(dirs)],
-                             title=f"E (Hill), {', '.join(sa.maps)}; {consts['alpha'].source.split(',')[0]}")
-    out = ctx.out_dir / f"figure{ctx.figure_ext}"
+    Es = el.youngs_modulus(av["hill"], ds.reshape(-1, 3) @ B).reshape(TH.shape)
+    E_ax = el.youngs_modulus(av["hill"], B)
+    title = (f"E (Hill), {', '.join(sa.maps)}; {consts['alpha'].source.split(',')[0]}"
+             + (f"; porosity {p.porosity_pct:g} %" if phi > 0 else ""))
+    spec_kw = {"axis_labels": figstyle.view_labels(sa.frame.labels, B),
+               "markers": [(n, tuple(B @ np.asarray(v, float)), float(E["hill"][i])) for i, (n, v) in enumerate(dirs)],
+               "colormap": sty.colormap, "cbar_height": sty.cbar_height, "show_values": sty.show_values,
+               "axis_E": {k: float(e) for k, e in zip("xyz", E_ax)}, "clim": (float(Es.min()), float(Es.max())),
+               "dpi": min(load_settings().figure.dpi, 300), "width_cm": 12.0}
     ctx.out_dir.mkdir(parents=True, exist_ok=True)
-    ctx.backend.render_elastic(spec, out)
-    ctx.params["constants"] = {k: v.model_dump(mode="json") for k, v in consts.items()}
+    ext = ctx.figure_ext
+    parts = (p.only,) if p.only else ("projection", "sphere")
+    outs = {}
+    for part in parts:
+        outs[part] = ctx.out_dir / (f"figure{ext}" if p.only else f"{part}{ext}")
+        ctx.backend.render_elastic(ElasticFigureSpec(Eg, rp, Es, np.stack([TH, PH]), part=part,
+                                                     title=title + (" (3D)" if part == "sphere" else ""),
+                                                     **spec_kw), outs[part])
+    if p.only:
+        ctx.output("figure", "png" if ext == ".png" else ext.lstrip("."), outs[p.only])
+        return
+    rho = el.TI64_DENSITY_G_CM3 * (1 - phi)
+    if phi > 0:
+        fK, fG = el.porosity_factors(av_dense["hill"], phi)
+        por_note = (f"porosity {p.porosity_pct:g} % (homogeneous, random near-spherical pores): the texture-averaged "
+                    f"stiffness is reduced by the Mori-Tanaka estimate for spherical voids = Hashin-Shtrikman upper "
+                    f"bound (Mori & Tanaka 1973 doi:10.1016/0001-6160(73)90064-3; Hashin & Shtrikman 1963 "
+                    f"doi:10.1016/0022-5096(63)90060-7), K*/K = {fK:.4f}, G*/G = {fG:.4f}; density used "
+                    f"{el.TI64_DENSITY_G_CM3:.2f} × (1 − {phi:g}) = {rho:.3f} g/cm³; bootstrap SD scaled alike")
+    else:
+        por_note = f"porosity 0 % (fully dense, density {el.TI64_DENSITY_G_CM3:.2f} g/cm³)"
     n5 = sa.n_grains_ecd
     summary = {"maps": sa.maps, "frame": sa.frame.as_dict(), "phases": {k: {"area_fraction": round(area[k] / tot, 6),
                                                                             "preset": consts[k].source,
@@ -299,17 +363,20 @@ def _elastic_run(ctx: OpContext) -> None:
                "matrices_GPa": {m: np.round(av[m], 3).tolist() for m in av}, "E_table": table,
                "anisotropy": aniso, "bootstrap_runs": p.bootstrap_runs if boot is not None else 0,
                "weighting": p.weighting, "region": p.region, "backend": ctx.backend.name,
-               "notes": notes + ["porosity is ignored (fully dense material)",
-                                 "Hill = arithmetic mean of the Voigt and Reuss stiffness (Hill 1952)"]}
+               "porosity_pct": p.porosity_pct, "density_g_cm3": round(rho, 4),
+               "view": {"right": sty.view_right, "up": sty.view_up, "out": figstyle.row_axis(B[2])},
+               "notes": notes + [por_note, "Hill = arithmetic mean of the Voigt and Reuss stiffness (Hill 1952)"]}
     if "beta" in consts and "beta" not in sets:
         summary["notes"].append("no retained beta in this map: alpha only")
     ctx.metrics.update({f"E_hill_{r['direction'].replace(' ', '_')}": r["E_hill"] for r in table})
     ctx.output("summary", "json", summary)
     ctx.output("matrices", "npz", {"C_voigt": av["voigt"], "C_reuss": av["reuss"], "C_hill": av["hill"],
+                                   **({"C_hill_dense": av_dense["hill"]} if phi > 0 else {}),
                                    **({f"boot_{m}": boot[m] for m in boot} if boot is not None else {})})
-    ctx.output("figure", "png" if ctx.figure_ext == ".png" else ctx.figure_ext.lstrip("."), out)
-    if ctx.figure_ext == ".png" and out.with_suffix(".fig").is_file():
-        ctx.output("figure_fig", "file", out.with_suffix(".fig"), "figure_matlab")
+    for part, o in outs.items():
+        ctx.output(part, "png" if ext == ".png" else ext.lstrip("."), o)
+        if ext == ".png" and o.with_suffix(".fig").is_file():
+            ctx.output(f"{part}_fig", "file", o.with_suffix(".fig"), f"{part}_matlab")
 
 
 def sample_E_table(project, sample_id: str, direction: str = "beam axis") -> list[dict]:

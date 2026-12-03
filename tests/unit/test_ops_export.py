@@ -81,11 +81,14 @@ def test_layer_colours_cached_and_backend_coloured(xchain):
 def test_export_native_and_scale(xchain):
     s = service.run(xchain, "export.map", {"map_id": MAP, "overlays": ["hagb", "crack"]})
     f, side = _files(xchain, s)
-    with Image.open(f) as im:
-        assert im.size == (1000, 1000) and im.mode == "RGB"
-    assert side["image_px"] == [1000, 1000] and side["pixel_size_um"][0] == pytest.approx(0.2, abs=1e-6)
-    assert side["pixel_size_um"][1] == pytest.approx(0.2 * np.sqrt(3) / 2, abs=1e-4)
-    assert any("left" in n for n in side["notes"]) and side["source_steps"]["grains"]
+    with Image.open(f) as im:            # fix 6.8.3 item 4: native = square pixels of one step (true aspect)
+        assert im.size == (1001, 867) and im.mode == "RGB"
+    assert side["image_px"] == [1001, 867] and side["pixel_size_um"] == pytest.approx([0.2, 0.2], abs=1e-6)
+    sr = service.run(xchain, "export.map", {"map_id": MAP, "mode": "raw", "name": "raw"})
+    _fr, sider = _files(xchain, sr)
+    assert sider["image_px"] == [1000, 1000] and sider["pixel_size_um"][0] == pytest.approx(0.2, abs=1e-6)
+    assert sider["pixel_size_um"][1] == pytest.approx(0.2 * np.sqrt(3) / 2, abs=1e-4)
+    assert any("left" in n for n in sider["notes"]) and side["source_steps"]["grains"]
     assert side["boundary_length_um"]["crack"] > 100 and "texts not drawn" in side["warnings"][-1]
     assert side["layer"]["source"] == s.params["layer"]["source"] and side["recipe_step"] == s.id
     s = service.run(xchain, "export.map", {"map_id": MAP, "mode": "scale", "scale": 4, "format": "tiff",

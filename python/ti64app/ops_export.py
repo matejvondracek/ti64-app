@@ -177,7 +177,9 @@ class ExportParams(BaseModel):
     roi_outlines: bool = False                # draw ROI outlines too
     roi: tuple[float, float, float, float] | None = None     # x0, y0, x1, y1 (um)
     roi_id: str | None = None                 # or an ROI annotation (id or name)
-    mode: Literal["native", "scale", "width"] = "native"
+    # native / scale: square pixels, true aspect (hex maps: nearest cell, fix 6.8.3 item 4); raw: 1 px per point of
+    # the file grid, distorted on hex maps (rows 0.866 x step apart drawn 1 px apart)
+    mode: Literal["native", "scale", "width", "raw"] = "native"
     scale: Literal[2, 4, 8] = 2               # mode 'scale': pixels per measurement (nearest neighbour)
     width_mm: float = 120.0                   # mode 'width'
     dpi: int = 600                            # mode 'width'
@@ -196,6 +198,9 @@ class ExportParams(BaseModel):
     # saw-tooth); no effect on square maps. False here keeps earlier exports reproducible ('Export again'); the GUI
     # and MCP export_map turn it on by default for hex maps.
     crop_hex_edges: bool = False
+    # fix 6.8.3 item 6: SVG (mode 'width') is real vector graphics (svg_vector.py); estimate_only = only the expected
+    # file size (output 'estimate', nothing exported; the Export dialog asks it before an SVG export)
+    estimate_only: bool = False
 
 
 BACKGROUNDS = {"white": (255, 255, 255, 255), "black": (0, 0, 0, 255), "transparent": (0, 0, 0, 0)}
@@ -273,18 +278,28 @@ def _export_map(ctx: OpContext) -> None:
     ext = {"png": ".png", "tiff": ".tif", "svg": ".svg", "pdf": ".pdf"}[p.format]
     out = ctx.out_dir / f"{stem}{ext}"
     out.parent.mkdir(parents=True, exist_ok=True)
-    if p.mode in ("native", "scale"):
-        k = 1 if p.mode == "native" else int(p.scale)
-        hexagons = L.hex and k >= HEXAGON_MIN_SCALE
+    if p.mode in ("native", "scale", "raw"):
+        k = 1 if p.mode in ("native", "raw") else int(p.scale)
+        # hex maps (fix 6.8.3 item 4, report 1407): square pixels of dx / k at every scale, each pixel the nearest
+        # measurement (regular hexagonal cells), so native and 2x keep the true aspect like 4x / 8x; rows are
+        # resampled to the column scale. 'raw' keeps the file grid (1 px per point, rows dy = 0.866 dx apart: squashed)
+        hexagons = L.hex and p.mode != "raw"
         g = hexagon_grid(L, k, user_roi) if hexagons else exact_grid(L, k, user_roi)
+        if L.hex and p.mode == "raw":
+            side["warnings"].append(f"raw grid: 1 pixel per measurement point; the rows of the hex grid are "
+                                    f"{L.dy:.4g} um apart but drawn as tall as the {L.dx:.4g} um columns, so the "
+                                    f"picture is {L.dx / L.dy:.3f}x too short (distorted). Use 'native' for the true "
+                                    "aspect.")
         if crop:                             # whole measurements / hexagons: cut the columns not filled in every row
             g, cut_l, cut_r = trim_jagged(L, g, hexagons)
             side["hex_edge_cut_px"] = [cut_l, cut_r]
             side["cropped_extent_um"] = [g.x0, g.y0, g.x0 + g.W * g.px, g.y0 + g.H * g.py]
         colors, cinfo = ctx.backend.measurement_colors(spec)
         colors = apply_not_indexed(colors, spec)            # not-indexed colour of the map (fix 6.8.1 item 5)
-        if hexagons:                         # regular hexagonal cells, rasterised by the backend that coloured them
+        if hexagons and k >= HEXAGON_MIN_SCALE:   # regular hexagonal cells, rasterised by the backend that coloured them
             img = ctx.backend.cell_image(L.xs, L.ys, colors, g, BACKGROUNDS[p.background])
+        elif hexagons:                       # 1x / 2x: a cell is 1-2 px, nearest measurement (raster.py, D15)
+            img = colour_image(L, g, colors, BACKGROUNDS[p.background], hexagons=True)
         else:
             img = colour_image(L, g, colors, BACKGROUNDS[p.background])
         line_px = p.line_px if p.line_px is not None else max(1.0, k / 2)
@@ -305,21 +320,52 @@ def _export_map(ctx: OpContext) -> None:
                                                                               g.y0 + g.H * g.py)), g.px, legend_info)
         side.update(scale=k, image_px=[g.W, g.H], pixel_size_um=[g.px, g.py], origin_um=[g.x0, g.y0],
                     physical_size_um=[g.W * g.px, g.H * g.py], line_px=line_px, background=p.background,
-                    cells="regular hexagons (backend cell_image)" if hexagons else
-                          ("brick (1 measurement = 1 x 1 cell, odd rows shifted)" if L.hex else "square"),
+                    cells=("regular hexagons (backend cell_image)" if hexagons and k >= HEXAGON_MIN_SCALE else
+                           "nearest measurement on square pixels (true aspect)" if hexagons else
+                           "raw grid: brick, 1 measurement = 1 x 1 pixel, odd rows shifted (distorted)" if L.hex
+                           else "square"),
                     colour={"cmap": cinfo.get("cmap"), "clim": cinfo.get("clim")},
                     legends=[it.model_dump() for it in p.legends or []],
                     notes=g.notes + ["colours per measurement from the backend; pixel layout and lines from "
                                      "ti64app.raster (decisions D15)"] +
-                          (["hexagonal cells rasterised by the backend (decisions D20)"] if hexagons else []) +
+                          (["hexagonal cells rasterised by the backend (decisions D20)"] if hexagons and
+                           k >= HEXAGON_MIN_SCALE else []) +
+
                           ([] if p.legends else ["no scale bar or texts: see pixel_size_um"]))
         write_raster(out, img, (g.px, g.py), json.dumps({"ti64app": side["recipe_step"], "map_id": p.map_id,
                                                          "layer": p.layer.kind, "pixel_size_um": [g.px, g.py]}),
                      transparent=p.background == "transparent")
         ctx.output("export", p.format, out, stem)
+    elif p.format == "svg":                  # vector: cells, boundaries, annotations, legends (fix 6.8.3 item 6)
+        from . import svg_vector  # noqa: PLC0415
+
+        colors, cinfo = ctx.backend.measurement_colors(spec)
+        colors = apply_not_indexed(colors, spec)
+        reg = roi or (x0, y0, x1, y1)
+        n_seg = int(sum(len(sg["x1"]) for sg, _c, _w in ov["parts"])) if ov else 0
+        if p.estimate_only:
+            est = svg_vector.estimate(svg_vector.Cells(L), colors, reg, n_seg)
+            est["warn"] = est["bytes"] > svg_vector.SVG_WARN_BYTES
+            ctx.output("estimate", "json", est, stem)
+            return
+        if p.legends:
+            legend_info.setdefault("colorbar", cinfo.get("colorbar"))
+            legend_info.setdefault("clim", cinfo.get("clim"))
+        bg = BACKGROUNDS[p.background]
+        stats = svg_vector.write_svg(out, L, colors, reg, p.width_mm, background=bg if bg[3] else None,
+                                     overlay_parts=ov["parts"] if ov else None, prims=prims,
+                                     legend_items=legend_items, legend_info=legend_info)
+        side.update(width_mm=p.width_mm, vector=stats, colour={"cmap": cinfo.get("cmap"), "clim": cinfo.get("clim")},
+                    legends=[it.model_dump() for it in p.legends or []],
+                    notes=["vector SVG: every measurement its hexagon / square in the backend's colour, neighbours "
+                           "of exactly the same colour merged into polygons, boundaries as lines, legends as "
+                           "shapes and text (the IPF key's colour field is embedded as an image); geometry from "
+                           "ti64app.svg_vector (decisions D41)"])
+        ctx.output("export", p.format, out, stem)
     else:
         spec.exact = True
         spec.width_cm = p.width_mm / 10.0
+
         spec.dpi = int(p.dpi)
         spec.scale_bar = False                # drawn by legends.scale_bar_image (both backends the same)
         if not p.title or gui_legends:
@@ -423,3 +469,22 @@ def _legends_on_figure(out: Path, items, p: ExportParams, view: tuple, info: dic
 def export_files(project, step) -> tuple[Path, Path]:
     """(exported file, sidecar) of an export.map step."""
     return project.root / step.outputs["export"].path, project.root / step.outputs["sidecar"].path
+
+
+def svg_estimate(project, params: dict, backend: str | None = None) -> dict:
+    """Expected size of a vector SVG export with these export.map parameters (fix 6.8.3 item 6): {bytes, cells,
+    colours, lone_cells, merged_edges, overlay_segments, warn (above svg_vector.SVG_WARN_BYTES)}. Nothing is exported
+    or logged."""
+    import shutil  # noqa: PLC0415
+    import uuid  # noqa: PLC0415
+
+    from . import service  # noqa: PLC0415
+
+    sid = "e" + uuid.uuid4().hex[:7]
+    out = project.cache_dir / "svg_estimate" / sid
+    prm = {**params, "format": "svg", "mode": "width", "estimate_only": True}
+    try:
+        step = service.run(project, "export.map", prm, backend, record=False, step_id=sid, out_dir=out)
+        return json.loads((project.root / step.outputs["estimate"].path).read_text(encoding="utf-8"))
+    finally:
+        shutil.rmtree(out, ignore_errors=True)

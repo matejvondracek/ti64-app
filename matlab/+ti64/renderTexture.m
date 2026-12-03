@@ -3,8 +3,10 @@ function renderTexture(odfId, spec, h5scatter, out)
 %   contoured density (MRD) and / or scatter, equal-area, upper hemisphere, antipodal, one colour range for the whole
 %   figure (setColorRange equal), turbo, sample-direction labels with a white background; saved as `out` and, for a
 %   PNG, also as a MATLAB .fig next to it (XRD_part2.m: .fig + PNG). Same content as PymtexTexture.render_texture.
-%   spec: kind 'pf'|'ipf', labels (cell: titles), hkl (cell of index vectors, pf), vectors (n x 3, ipf),
-%         mode 'density'|'scatter'|'both', axisLabels {x y z}, clim [lo hi] or [], title, widthCm, dpi
+%   spec: kind 'pf'|'ipf', labels (cell: titles), titlesLatex (cell: titles for the LaTeX interpreter, Miller-Bravais
+%         with overbars and no braces, fix 6.8.3), hkl (cell of index vectors, pf), vectors (n x 3, ipf),
+%         mode 'density'|'scatter'|'both', axisLabels {x y z}, clim [lo hi] or [], title, widthCm, dpi,
+%         colormap (name), cmap (n x 3 RGB: used when MATLAB has no function of that name), cbarHeight (0.2 .. 1)
 %   h5scatter: '' or an HDF5 file with /quat (k x 4) orientations in the frame for the scatter.
 S = ti64.store('get', odfId);
 odf = S.odf; cs = S.cs;
@@ -32,7 +34,9 @@ if strcmp(spec.kind, 'pf')
     hold off
   end
   % MTEX's own X / Y / Z letters are replaced by the specimen-direction labels (XRD_part2.m: annotate)
-  delete(findall(f, 'Type', 'text', '-regexp', 'String', '^[XYZxyz]$'));
+  % (removed again just before saving: MTEX redraws them when the layout changes, fix 6.8.3)
+  removeMtexAxisLetters(f, cellstr(spec.axisLabels));
+
   annotate([xvector, yvector, zvector], 'label', cellstr(spec.axisLabels), 'BackgroundColor', 'w');
 else
   V = spec.vectors;
@@ -50,7 +54,11 @@ else
 end
 mf = gcm;
 for k = 1:min(n, numel(mf.children))
-  title(mf.children(k), spec.labels{k}, 'Interpreter', 'none');
+  if isfield(spec, 'titlesLatex')
+    title(mf.children(k), spec.titlesLatex{k}, 'Interpreter', 'latex');
+  else
+    title(mf.children(k), spec.labels{k}, 'Interpreter', 'none');
+  end
 end
 if dens
   if isempty(spec.clim)
@@ -58,10 +66,25 @@ if dens
   else
     setColorRange(double(spec.clim(:)'));
   end
-  colormap(turbo(256));
+  if isfield(spec, 'colormap') && any(strcmp(spec.colormap, {'turbo', 'parula', 'jet', 'hot', 'gray'}))
+    colormap(feval(spec.colormap, 256));
+  elseif isfield(spec, 'cmap')
+    colormap(double(spec.cmap));
+  else
+    colormap(turbo(256));
+  end
   mtexColorbar('title', 'MRD');
+  if isfield(spec, 'cbarHeight') && spec.cbarHeight < 1      % colour-bar height (fix 6.8.3 item 10)
+    drawnow;
+    for cb = findall(f, 'Type', 'ColorBar')'
+      pos = cb.Position; h = pos(4) * double(spec.cbarHeight);
+      cb.Position = [pos(1), pos(2) + (pos(4) - h) / 2, pos(3), h];
+    end
+  end
 end
+
 if ~isempty(spec.title), sgtitle(f, spec.title, 'FontSize', 9, 'Interpreter', 'none'); end
+if strcmp(spec.kind, 'pf'), drawnow; removeMtexAxisLetters(f, cellstr(spec.axisLabels)); end
 ti64.plot.saveFigure(f, out, spec.dpi);
 [p, nm, ext] = fileparts(char(out));
 if strcmpi(ext, '.png')
@@ -70,7 +93,20 @@ end
 close(f);
 end
 
+function removeMtexAxisLetters(f, keep)
+% MTEX's own X / Y / Z letters (plotPDF and annotate add them, plain or LaTeX); a user label that happens to be a
+% single letter X / Y / Z is kept
+% (findall's -regexp does not work on 'String' in R2025b: filter by hand)
+t = findall(f, 'Type', 'text');
+isLetter = @(s) ~isempty(regexp(s, '^\$?(\vec\{)?\{?[XYZxyz]\}?\}?\$?$', 'once'));
+t = t(arrayfun(@(o) ischar(o.String) && isLetter(o.String) && ~any(strcmp(o.String, keep)), t));
+
+delete(t);
+end
+
+
 function h = millerOf(x, cs)
+
 x = num2cell(double(x(:)'));
 h = Miller(x{:}, cs);
 end

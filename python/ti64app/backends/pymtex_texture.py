@@ -3,7 +3,7 @@ and averaging (MTEX tensors), and the matplotlib renderers of PF / IPF figures a
 
 Figure style ported from matlab_reference/XRD_part2.m (equal-area, antipodal, one colour range per figure
 'setColorRange equal', turbo, sample-direction labels) and stereograph_settings.m (stereographic E plot: centre cross
-of dots, bold direction labels, turbo, colour bar 'E (GPa)' with decimal commas). MATLAB: matlab/+ti64/odfBuild.m,
+of dots, bold direction labels, turbo, colour bar 'E (GPa)'; decimal points since fix 6.8.3). MATLAB: matlab/+ti64/odfBuild.m,
 odfEval.m, renderTexture.m, stiffnessRotate.m, renderElastic.m.
 
 pymtex 1.0 notes (checked 2026-11-13): odf.radon(h, r) gives the pole density in MRD for one crystal direction h and
@@ -173,9 +173,12 @@ class PymtexTexture:
             vals.append(None if v is None else v.reshape(X.shape))
         lo, hi = spec.clim or (0.0, max([float(np.nanmax(v)) for v in vals if v is not None] or [1.0]))
         w_in = spec.width_cm / 2.54
-        fig, axes = plt.subplots(1, n, figsize=(w_in, w_in / max(n, 1) * 1.15 + 0.4), squeeze=False,
+        fig, axes = plt.subplots(1, n, figsize=(w_in, w_in / max(n, 1) * 0.95 + 0.5), squeeze=False,
                                  gridspec_kw={"wspace": 0.45})
-        cmap = plt.get_cmap(spec.colormap)
+        from .. import miller  # noqa: PLC0415
+        from ..figstyle import mpl_name  # noqa: PLC0415
+
+        cmap = plt.get_cmap(mpl_name(spec.colormap))
         levels = np.linspace(lo, hi if hi > lo else lo + 1, 21)
         cs_ = None
         for k, (ax, p) in enumerate(zip(axes[0], spec.panels)):
@@ -207,17 +210,33 @@ class PymtexTexture:
                 for name, v in corners:
                     x_, y_ = _ea(np.asarray([v], float) / np.linalg.norm(v))
                     up = y_[0] > 0.05                                # the upper corner: label above it
-                    ax.text(x_[0], y_[0] + (0.04 if up else -0.04), name, ha="center", va="bottom" if up else "top",
+                    ax.text(x_[0], y_[0] + (0.04 if up else -0.04), miller.direction(name), ha="center",
+                            va="bottom" if up else "top",
                             fontsize=7)
                 ax.set_xlim(-0.15, 1.15)
                 ax.set_ylim(-0.15, 0.85)
-            ax.set_title(p["label"], fontsize=9)
+            ax.set_title(miller.title(p["label"]), fontsize=9)       # 1 0 1̄ 0, no braces (fix 6.8.3 item 7)
             ax.set_aspect("equal")
             ax.axis("off")
         if cs_ is not None:
-            cb = fig.colorbar(cs_, ax=list(axes[0]), fraction=0.025, pad=0.02)
+            # colour bar beside the last panel, spec.cbar_height of the plotted disc / sector (fix 6.8.3 item 10)
+            from matplotlib.ticker import MaxNLocator  # noqa: PLC0415
+
+            fig.canvas.draw()
+            last = axes[0][-1]
+            ext = (-1, -1, 1, 1) if spec.kind == "pf" else (0, -0.12, 1, 0.82)
+            (x0, y0), (x1, y1) = fig.transFigure.inverted().transform(
+                last.transData.transform([(ext[0], ext[1]), (ext[2], ext[3])]))
+            hgt = (y1 - y0) * spec.cbar_height
+            cax = fig.add_axes([x1 + 0.03 + (0.02 if spec.kind == "ipf" else 0), y0 + (y1 - y0 - hgt) / 2,
+                                0.012, hgt])
+            cb = fig.colorbar(cs_, cax=cax)
+            ticks = [t for t in MaxNLocator(5).tick_values(lo, hi) if lo - 1e-9 <= t <= hi + 1e-9]
+            cb.set_ticks(ticks)
+            cb.set_ticklabels([f"{t:g}" for t in ticks])
             cb.set_label("MRD", fontsize=8)
             cb.ax.tick_params(labelsize=7)
+
         if spec.title:
             fig.suptitle(spec.title, fontsize=9)
         fig.savefig(out, dpi=spec.dpi, bbox_inches="tight", facecolor="w")
@@ -239,60 +258,96 @@ class PymtexTexture:
         return _ea(_to_sector(hc, st["sym"]))
 
     def render_elastic(self, spec: ElasticFigureSpec, out) -> Path:
+        """One figure per part (fix 6.8.3 item 8): 'projection' = stereographic upper hemisphere of the out-of-page
+        axis, 'sphere' = 3D surface; colour bar in its own axes beside the plot, height spec.cbar_height of the plot,
+        label and ticks inside the saved area; decimal points (item 9)."""
         import matplotlib  # noqa: PLC0415
 
         matplotlib.use("Agg")
         import matplotlib.pyplot as plt  # noqa: PLC0415
-        from matplotlib import colors  # noqa: PLC0415
+        from matplotlib import cm, colors  # noqa: PLC0415
 
-        rho, phi = spec.rho_phi
-        r = np.tan(rho / 2)                                                 # stereographic (stereograph_settings.m)
-        X, Y = r * np.cos(phi), r * np.sin(phi)
-        lo, hi = float(np.nanmin(spec.E)), float(np.nanmax(spec.E))
-        w_in = spec.width_cm / 2.54
-        fig = plt.figure(figsize=(w_in, w_in * 0.5))
-        ax = fig.add_subplot(1, 2, 1)
+        from ..figstyle import mpl_name  # noqa: PLC0415
+
+        cmap = matplotlib.colormaps[mpl_name(spec.colormap)]
+        lo, hi = spec.clim or (float(np.nanmin(spec.E_surface)), float(np.nanmax(spec.E_surface)))
+        hi = hi if hi > lo else lo + 1e-6
         norm = colors.Normalize(lo, hi)
-        pc = ax.pcolormesh(X, Y, spec.E, cmap=spec.colormap, norm=norm, shading="gouraud")
-        t = np.linspace(-1, 1, 41)
-        ax.plot(t, np.zeros_like(t), "k.", ms=1.5)
-        ax.plot(np.zeros_like(t), t, "k.", ms=1.5)
-        lab = spec.axis_labels
-        lab = {k: _short(v) for k, v in lab.items()}
-        ax.text(1.0, -0.08, lab.get("x", "x"), ha="right", va="top", fontsize=8, fontweight="bold")
-        ax.text(-0.04, 1.08, lab.get("y", "y"), ha="right", va="bottom", fontsize=8, fontweight="bold")
-        ax.text(-0.08, 0.08, lab.get("z", "z"), ha="right", fontsize=8, fontweight="bold", color="w")
-        for name, v, E in spec.markers:
-            v = np.asarray(v, float) / np.linalg.norm(v)
-            v = v if v[2] >= 0 else -v
-            rr = np.tan(np.arccos(np.clip(v[2], -1, 1)) / 2)
-            a = np.arctan2(v[1], v[0])
-            ax.plot(rr * np.cos(a), rr * np.sin(a), "wo", ms=4, mec="k", mew=0.6)
-            ax.annotate(f"{name}\n{E:.1f}".replace(".", ","), (rr * np.cos(a), rr * np.sin(a)), xytext=(4, 4),
-                        textcoords="offset points", fontsize=6, color="k")
-        ax.set_aspect("equal")
-        ax.axis("off")
-        cb = fig.colorbar(pc, ax=ax, fraction=0.046, pad=0.22)
+        lab = {k: _short(v) for k, v in spec.axis_labels.items()}
+        val = (lambda k: f"{spec.axis_E[k]:.1f}" if spec.show_values and k in spec.axis_E else "")
+        w_in = spec.width_cm / 2.54
+        h_in = 0.78 * w_in
+        fig = plt.figure(figsize=(w_in, h_in))
+        side = 0.80 * h_in / w_in                           # square plot box (fraction of the figure width)
+        box = [0.04, 0.10, side, 0.80]
+        if spec.part == "projection":
+            ax = fig.add_axes(box)
+            rho, phi = spec.rho_phi
+            r = np.tan(rho / 2)                                             # stereographic (stereograph_settings.m)
+            ax.pcolormesh(r * np.cos(phi), r * np.sin(phi), spec.E, cmap=cmap, norm=norm, shading="gouraud")
+            t = np.linspace(-1, 1, 41)
+            ax.plot(t, np.zeros_like(t), "k.", ms=1.5)
+            ax.plot(np.zeros_like(t), t, "k.", ms=1.5)
+            bold = {"fontsize": 8, "fontweight": "bold"}
+            small = {"fontsize": 7}
+            ax.text(1.05, 0.0, lab.get("x", "x"), ha="left", va="bottom", **bold)
+            ax.text(1.05, -0.01, val("x"), ha="left", va="top", **small)
+            ax.text(-0.03, 1.05, lab.get("y", "y"), ha="right", va="bottom", **bold)
+            ax.text(0.03, 1.05, val("y"), ha="left", va="bottom", **small)
+            wbox = {"facecolor": "w", "edgecolor": "none", "pad": 0.6, "alpha": 0.85}
+            ztxt = lab.get("z", "z") + (f"\n{val('z')}" if val("z") else "")
+            ax.text(0.06, 0.06, ztxt, ha="left", va="bottom", bbox=wbox, **{**bold, "fontsize": 7})
+            for name, v, E in spec.markers:
+                v = np.asarray(v, float) / np.linalg.norm(v)
+                v = v if v[2] >= 0 else -v
+                rr = np.tan(np.arccos(np.clip(v[2], -1, 1)) / 2)
+                a = np.arctan2(v[1], v[0])
+                ax.plot(rr * np.cos(a), rr * np.sin(a), "wo", ms=4, mec="k", mew=0.6)
+                if v[0] > 0.999 or v[1] > 0.999 or v[2] > 0.999:
+                    continue                                # on +right / +up / out: labelled at the axis end
+                ax.annotate(name + (f"\n{E:.1f}" if spec.show_values else ""), (rr * np.cos(a), rr * np.sin(a)),
+                            xytext=(4, 4), textcoords="offset points", fontsize=6, color="k",
+                            bbox={**wbox, "pad": 0.3})
+            ax.set_xlim(-1.08, 1.08)
+            ax.set_ylim(-1.08, 1.08)
+            ax.set_aspect("equal")
+            ax.axis("off")
+        else:
+            ax3 = fig.add_axes(box, projection="3d")
+            th, ph = spec.theta_phi
+            E3 = spec.E_surface
+            vx, vy, vz = E3 * np.sin(th) * np.cos(ph), E3 * np.sin(th) * np.sin(ph), E3 * np.cos(th)
+            # view x = right, y = up, z = out of the page -> matplotlib data (x, -z, y), camera from the front, tilted
+            ax3.plot_surface(vx, -vz, vy, facecolors=cmap(norm(E3)), linewidth=0, antialiased=True, rstride=1,
+                             cstride=1, shade=False)
+            m = float(np.nanmax(E3))
+            for k, c in zip("xyz", np.eye(3)):
+                d = np.array([c[0], -c[2], c[1]])
+                e0 = spec.axis_E.get(k, m)                  # from the surface outward: never hidden by the sphere
+                ax3.plot(*np.stack([e0 * d, 1.3 * m * d]).T, "k-", lw=0.9, zorder=10)
+                ax3.text(*(1.42 * m * d), lab.get(k, k) + (f"\n{val(k)}" if val(k) else ""), fontsize=7,
+                         fontweight="bold", ha="center", va="center", zorder=11,
+                         bbox={"facecolor": "w", "edgecolor": "none", "pad": 0.5, "alpha": 0.85})
+            ax3.view_init(elev=18, azim=-64)
+            ax3.set_box_aspect((1, 1, 1), zoom=1.3)
+
+            ax3.set_axis_off()
+            lim = 1.3 * m
+            ax3.set_xlim(-lim, lim)
+            ax3.set_ylim(-lim, lim)
+            ax3.set_zlim(-lim, lim)
+        hgt = 0.80 * spec.cbar_height
+        cax = fig.add_axes([box[0] + side + 0.12, 0.10 + (0.80 - hgt) / 2, 0.03, hgt])
+        cb = fig.colorbar(cm.ScalarMappable(norm=norm, cmap=cmap), cax=cax)
         ticks = np.linspace(lo, hi, 6)
         cb.set_ticks(ticks)
-        cb.set_ticklabels([f"{x:.1f}".replace(".", ",") for x in ticks])
+        cb.set_ticklabels([f"{x:.1f}" for x in ticks])
         cb.set_label("E (GPa)", fontsize=8)
         cb.ax.tick_params(labelsize=7)
-        ax3 = fig.add_subplot(1, 2, 2, projection="3d")
-        th, ph = spec.theta_phi
-        E3 = spec.E_surface
-        Xs, Ys, Zs = E3 * np.sin(th) * np.cos(ph), E3 * np.sin(th) * np.sin(ph), E3 * np.cos(th)
-        ax3.plot_surface(Xs, Ys, Zs, facecolors=matplotlib.colormaps[spec.colormap](norm(E3)), linewidth=0, antialiased=True,
-                         rstride=1, cstride=1, shade=False)
-        m = float(np.nanmax(E3))
-        for k, (c, lbl) in enumerate(zip(np.eye(3), ("x", "y", "z"))):
-            ax3.plot(*np.stack([np.zeros(3), 1.25 * m * c]).T, "k-", lw=0.6)
-            ax3.text(*(1.3 * m * c), lab.get(lbl, lbl), fontsize=6)
-        ax3.set_box_aspect((1, 1, 1))
-        ax3.set_axis_off()
         if spec.title:
-            fig.suptitle(spec.title, fontsize=9)
-        fig.savefig(out, dpi=spec.dpi, bbox_inches="tight", facecolor="w")
+            fig.suptitle(spec.title, fontsize=9, y=0.98)
+        # 'tight' takes every label (also the colour-bar label) into the saved area: nothing is cut (report 1428)
+        fig.savefig(out, dpi=spec.dpi, bbox_inches="tight", pad_inches=0.08, facecolor="w")
         plt.close(fig)
         return Path(out)
 

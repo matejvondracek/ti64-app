@@ -20,7 +20,7 @@ from .phases import ALPHA, BETA
 from .service import OpContext, latest_step, op
 from .settings import IpfKeySetting
 
-MAP_SOURCES = ("ebsd.clean", "ebsd.cleanup", "ebsd.load")
+MAP_SOURCES = ("ebsd.clean", "ebsd.cleanup", "ebsd.load", "ebsd.scratch_repair")
 
 
 def resolve_source(ctx: OpContext, map_id: str, source: str | None, ops: tuple[str, ...] = MAP_SOURCES) -> str:

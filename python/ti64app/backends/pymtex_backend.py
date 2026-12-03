@@ -314,7 +314,75 @@ class PymtexBackend(PymtexTexture, PymtexAnalysis):
         rep["n_not_indexed_after"] = int((~after & ~pad).sum())
         return self._put(w, self._store[handle.id]["setting"]), rep
 
+    # -- EXPERIMENTAL scratch repair (fix 6.8.3 item 13; ops_repair.py) ------------------------------------------------
+    def _file_index(self, w) -> np.ndarray:
+        """Internal (grid) index of every point in FILE order, as get_ebsd orders them."""
+        keep = ~_arr(w.isPadding).ravel()
+        x, y = _arr(w.x).ravel()[keep], _arr(w.y).ravel()[keep]
+        dy = float(np.median(np.diff(np.unique(np.round(y, 4))))) if y.size > 1 else 1.0
+        return np.flatnonzero(keep)[file_order(x, y, dy)]
+
+    def burgers_pick(self, handle, parent_quat, neigh_quat, neigh_w):
+        """Burgers variant per parent orientation that best matches its alpha neighbours (base.AnalysisBackend).
+        Variants: orientation.variants(orientation.Burgers(beta, alpha), parent) -> (m, 12), checked on JU04_A: the
+        best variant's angle to the reconstructed alpha equals the reconstruction's recon_fit."""
+        from mtex import orientation  # noqa: PLC0415
+
+        from ..phases import ALPHA, BETA  # noqa: PLC0415
+        from .pymtex_recon import _phase_cs, with_parent_phase  # noqa: PLC0415
+        from .pymtex_texture import _orient  # noqa: PLC0415
+
+        e = with_parent_phase(self._map_or_grains_ebsd(handle))
+        csA, csB = _phase_cs(e, ALPHA), _phase_cs(e, BETA)
+        p2c = orientation.Burgers(csB, csA)
+        P = np.asarray(parent_quat, float).reshape(-1, 4)
+        N = np.asarray(neigh_quat, float)
+        W = np.where(np.isnan(N).any(-1), 0.0, np.asarray(neigh_w, float))
+        N = np.where(np.isnan(N), np.array([1.0, 0, 0, 0]), N)
+        m, k = W.shape
+        out_q, fit = np.full((m, 4), np.nan), np.full(m, np.nan)
+        for a in range(0, m, 4000):
+            b = min(m, a + 4000)
+            n = b - a
+            V = orientation.variants(p2c, _orient(P[a:b], csB))                    # (n * 12) row-major
+            Vq = np.stack([_arr(V.a), _arr(V.b), _arr(V.c), _arr(V.d)], -1).reshape(n, 12, 4)
+            Vr = np.broadcast_to(Vq[:, :, None, :], (n, 12, k, 4)).reshape(-1, 4)
+            Nr = np.broadcast_to(N[a:b, None, :, :], (n, 12, k, 4)).reshape(-1, 4)
+            ang = np.degrees(_arr(_orient(Vr, csA).angle(_orient(Nr, csA)))).reshape(n, 12, k)
+            w = W[a:b, None, :]
+            score = (ang * w).sum(-1) / np.maximum(w.sum(-1), 1e-12)
+            best = np.argmin(score, axis=1)
+            ok = W[a:b].sum(1) > 0
+            out_q[a:b][ok] = Vq[np.arange(n), best][ok]
+            fit[a:b][ok] = score[np.arange(n), best][ok]
+        return out_q, fit
+
+    def replace_points(self, handle, idx, quat, phase, flag):
+        """New map with the points idx (file order) set (base.AnalysisBackend); the input map is not changed."""
+        w = self._get(handle).copy()
+        ii = self._file_index(w)[np.asarray(idx, np.int64)]
+        q = w.rotations.data.reshape(-1, 4)
+        ph = w.phaseId.reshape(-1)
+        pid = {str(cs.mineral): k for k, cs in enumerate(w.CSList) if k != PHASE_NOT_INDEXED
+               and getattr(cs, "mineral", None)}
+        names = np.asarray(phase).astype(str)
+        missing = sorted(set(names) - set(pid))
+        if missing:
+            raise ValueError(f"phase(s) {missing} are not in the map")
+        q[ii] = np.asarray(quat, float).reshape(-1, 4)
+        ph[ii] = np.array([pid[n] for n in names], dtype=ph.dtype)
+        flag_ = (_arr(w.prop["ti64_cleanup"]).ravel().astype(np.int8).copy() if "ti64_cleanup" in w.prop
+                 else np.zeros(ph.size, np.int8))
+        flag_[ii] = flag
+        rep = (_arr(w.prop["ti64_repaired"]).ravel().astype(np.int8).copy() if "ti64_repaired" in w.prop
+               else np.zeros(ph.size, np.int8))
+        rep[ii] = 1
+        w.prop["ti64_cleanup"] = flag_.reshape(w.shape)
+        w.prop["ti64_repaired"] = rep.reshape(w.shape)
+        return self._put(w, self._store[handle.id]["setting"])
+
     def _grain_dilation(self, w, p, pad, q, ph, flag, hexg) -> dict:
+
         """OIM-style grain dilation (base.GrainDilationParams) with the numba sweep on the neighbour graph."""
         from .hexgrid import dilation_sweeps  # noqa: PLC0415
 

@@ -15,10 +15,11 @@ from . import history, service
 from .project import Project
 from .recipe import RecipeStep
 
-MAP_OPS = ("ebsd.load", "ebsd.cleanup", "ebsd.clean")
+MAP_OPS = ("ebsd.load", "ebsd.cleanup", "ebsd.clean", "ebsd.scratch_repair")
 REQUIRES: dict[str, tuple[tuple[str, ...], str]] = {
     "ebsd.cleanup": (("ebsd.load",), "a loaded map (Load map)"),
     "ebsd.clean": (("ebsd.load",), "a loaded map (Load map)"),
+    "ebsd.scratch_repair": (("recon.run",), "a prior-β reconstruction of the map"),
     "grains.calc": (MAP_OPS, "a loaded or cleaned map"),
     "map.compute": (MAP_OPS, "a loaded or cleaned map"),
     "figure": (MAP_OPS, "a loaded or cleaned map"),
@@ -34,7 +35,7 @@ REQUIRES: dict[str, tuple[tuple[str, ...], str]] = {
     "elastic.run": (MAP_OPS, "a loaded or cleaned map"),
 }
 REF_KEYS = ("source", "grains", "recon", "values", "grainsize")
-NAMES = {"ebsd.load": "Load map", "ebsd.cleanup": "Cleanup", "ebsd.clean": "Cleanup operation", "grains.calc": "Grains and boundaries",
+NAMES = {"ebsd.load": "Load map", "ebsd.cleanup": "Cleanup", "ebsd.clean": "Cleanup operation", "ebsd.scratch_repair": "Scratch repair (experimental)", "grains.calc": "Grains and boundaries",
          "map.compute": "KAM / GROD / GOS / GND map", "figure": "Figure", "compare.oim": "Compare with OIM",
          "recon.run": "Prior-β reconstruction", "recon.sweep": "Parameter sweep", "recon.figure": "Reconstruction figure",
          "grainsize.run": "Grain size", "grainsize.figure": "Grain-size figure",

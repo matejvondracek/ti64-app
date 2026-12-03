@@ -348,7 +348,14 @@ def map_set(project: Project, map_id: str, phase: str, weighting: str, roi_id: s
     if roi_id:
         sel &= _in_roi(project, roi_id, x, y)
         used["roi"] = roi_id
+    from .ops_repair import repaired_excluded  # noqa: PLC0415  (experimental scratch repair, fix 6.8.3)
+
+    ex = repaired_excluded(project, map_id)
+    if ex is not None and ex.size == sel.size and ex.any():
+        sel &= ~ex
+        used["repaired_excluded"] = int(ex.sum())
     if not sel.any():
+
         raise TextureInputError(f"no {'α' if phase == 'alpha' else 'prior-β'} points in "
                                 f"{'the ROI' if roi_id else 'the map'} of {map_id}")
     pa = _pixel_area(x, y)

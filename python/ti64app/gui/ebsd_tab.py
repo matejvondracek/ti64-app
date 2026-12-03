@@ -17,7 +17,9 @@ from nicegui import run as ng_run
 from nicegui import ui
 
 from .. import layers as lay
+from .. import miller as _miller
 from .. import progress, service, views
+from .. import viewstate as vst
 from ..annotations import ROI_TYPES, Annotation, load_annotations, roi_box
 from ..backends import backend_status
 from ..backends.base import CLEAN_LABELS
@@ -27,7 +29,7 @@ from ..settings import IpfKeySetting, load_settings, save_preferences
 from . import dialogs, tiles
 from .export_dialog import export_dialog
 from ..legends import default_item
-from .history_panel import compare_block, compare_section, history_section, ops_section
+from .history_panel import HISTORY_TIP, compare_block, compare_section, history_section, ops_section
 from .shell import check_interrupted, error, header, sheet_missing
 from .state import GuiState, stable
 from .tips import tip
@@ -43,6 +45,7 @@ ON_DEMAND = ("kam", "grod", "gos", "gnd")             # listed in the map select
 IPF_KINDS = ("ipf", "parent_ipf")
 PANEL_TABS = ("results", "pf", "ipf", "elastic")
 REGION_LABELS = {"map": "whole map", "roi": "ROI", "sample": "all maps of the sample"}
+FIG_TYPE_NAMES = {"pf": "pole figure", "ipf": "inverse pole figure", "elastic": "E(direction) figure"}
 # cleanup sub-panels (fix 5): operation, icon, fields (name, num | check, label, default, number options)
 CLEAN_UI = [
     ("ci_threshold", "filter_alt", [("ci_threshold", "num", "CI threshold (points below → not indexed)", 0.1,
@@ -255,6 +258,26 @@ class Section:
         self._caption()
 
 
+class PerMapSection(Section):
+    """A section whose fields are view state of the selected map, not drafts (fix 6.8.3 item 2, report 1422: the
+    'Map colours' values were project-wide drafts that Apply cleared, so they reset when the map was opened again).
+    Every change goes to `store(name, value)` at once (gui_state.json map_colours[map]); no badge."""
+
+    def __init__(self, *a, store=None, **kw) -> None:
+        super().__init__(*a, **kw)
+        self.store = store
+        self.drafts = {}
+
+    def _reg(self, name: str, w, default):
+        self.fields[name] = w
+        self.defaults[name] = default
+        w.on_value_change(lambda e, name=name: self.store(name, w.value))
+        return w
+
+    def applied(self) -> None:
+        self.gs.pop("drafts", self.key)          # the old project-wide drafts (read once as a fallback)
+
+
 def ebsd_page() -> None:
     p = header("EBSD")
     if p is None:
@@ -384,6 +407,7 @@ def ebsd_page() -> None:
                 with ui.row().classes("w-full items-center px-3 py-2 border-b no-wrap"):
                     ui.icon("history", size="20px").classes("text-primary")
                     hist_title = ui.label("History").classes("font-semibold grow")
+                    ui.icon("help_outline", size="18px").classes("ti-muted cursor-help").mark("history_help")                         .tooltip(HISTORY_TIP)
                 hist_box = ui.column().classes("w-full grow gap-2 p-2 no-wrap min-w-0") \
                     .style("overflow-y: auto; overflow-x: hidden")
     hist_col.set_visibility(gs.get("history_open", default=True))
@@ -421,8 +445,18 @@ def ebsd_page() -> None:
                 step = await ng_run.io_bound(progress.run_in, channel, service.apply, p, op, prm, backend)
             else:
                 step = await ng_run.io_bound(service.apply, p, op, prm, backend)
-            ui.notify(f"{label} done ({step.id}, {step.metrics.get('seconds')} s)" + (" — replaced the previous "
-                      "step of the same operation" if replaced else ""), type="positive")
+            n_sup, n_stale = int(step.metrics.get("superseded", 0)), int(step.metrics.get("made_stale", 0))
+            if n_sup:                       # single result applied again (fix 6.8.3 item 1)
+                what = (f" — replaced the earlier result{'s' if n_sup > 1 else ''} of this map (History > "
+                        "'Deleted steps'; Undo brings it back)")
+                if n_stale:
+                    what += (f"; {n_stale} later step{'s' if n_stale > 1 else ''} that used it "
+                             f"{'are' if n_stale > 1 else 'is'} now stale (crossed out in History): Apply "
+                             f"{'them' if n_stale > 1 else 'it'} again")
+            else:
+                what = " — replaced the previous step of the same operation" if replaced else ""
+            ui.notify(f"{label} done ({step.id}, {step.metrics.get('seconds')} s){what}",
+                      type="positive", multi_line=bool(n_stale), timeout=12000 if n_stale else 5000)
             for n in service.pop_notices():
                 ui.notify(n, type="warning", multi_line=True, timeout=20000, close_button="OK")
             needs_hint(step)
@@ -637,8 +671,10 @@ def ebsd_page() -> None:
             ui.label(f"Export {title}").classes("text-lg font-semibold")
             fmt = ui.toggle({k: k.upper() for k in service.EXPORT_FORMATS}, value=gs.get("result_fmt") or "png") \
                 .props("no-caps rounded unelevated toggle-color=primary").mark("rexp_fmt")
-            dest = ui.input("Save as", value=str(Path(folder) / f"{st['map']}_{step.op.split('.')[0]}_{step.id}."
+            dest = ui.input("Save as", value=str(Path(folder) / f"{st['map']}_{step.op.split('.')[0]}"
+                                                f"{'_' + variant if variant else ''}_{step.id}."
                                                 f"{fmt.value}")).classes("w-full").mark("rexp_dest")
+
             fmt.on_value_change(lambda e: dest.set_value(str(Path(dest.value).with_suffix("." + e.value))))
             ui.label(f"Drawn again by {step.backend} with the figure's settings (Settings: width, DPI). Exports are "
                      "listed under 'Earlier exports' of the Export dialog.").classes("text-xs ti-muted")
@@ -675,6 +711,7 @@ def ebsd_page() -> None:
     # ---- viewer helpers ----------------------------------------------------------------------------------------
     ipf_w: dict = {}
     vs: dict = {}
+    si_defaults: dict = {}                       # Settings defaults of the 'Map colours' fields
 
     def layer_params(source: str | None = None, k: str | None = None) -> lay.LayerParams:
         d: dict = {"kind": k or kind.value}
@@ -689,6 +726,10 @@ def ebsd_page() -> None:
             d["source"] = source
         if gs.get("highlight_ni") and not source:
             d["highlight_ni"] = True                  # cleanup section toggle (fix 5)
+        if st["map"] and st.get("band") and not source:
+            d["band"] = st["band"]                    # scratch repair preview (experimental, fix 6.8.3)
+        if st["map"] and gs.get("mark_repaired", st["map"]):
+            d["mark_repaired"] = True
         ni = gs.get("ni_color", st["map"]) if st["map"] else None
         if ni:
             d["ni_color"] = ni                        # not-indexed colour of this map (fix 6.8.1 item 5)
@@ -764,6 +805,40 @@ def ebsd_page() -> None:
                 vs["filled"].value = lay.filled_choice(fn)
         finally:
             st["ni_sync"] = False
+
+    def mc_changed(name: str, value) -> None:
+        """A 'Map colours' field changed: kept for the selected map (fix 6.8.3 item 2)."""
+        if st.get("mc_sync") or not st["map"]:
+            return
+        d = {"map_colours": {st["map"]: gs.get("map_colours", st["map"]) or {}}}
+        cur = vst.set_map_colours(d, st["map"], kind.value, **{name: value})
+        gs.set("map_colours", st["map"], cur)
+
+    def sync_colours(clim_only: bool = False) -> None:
+        """Show the stored 'Map colours' of the selected map (Settings defaults where nothing is stored)."""
+        if "cmin" not in vs or not st["map"]:
+            return
+        st["mc_sync"] = True
+        try:
+            d = {"map_colours": gs.get("map_colours") or {}, "drafts": {"ipf": gs.get("drafts", "ipf") or {}}}
+            if not clim_only:
+                vals = vst.map_colours(d, st["map"])
+                for ph, (kk, dd) in ipf_w.items():
+                    short = ph[4:-1]
+                    for w, name in ((kk, f"key_{short}"), (dd, f"dir_{short}")):
+                        v = vals.get(name, si_defaults[name])
+                        if v in (w.options or {}):
+                            w.value = v
+                for c, w in zip("xyz", vs["cv"]):
+                    w.value = vals.get(f"cv_{c}", si_defaults[f"cv_{c}"])
+                vs["opacity"].value = vals.get("opacity", 1.0)
+                vs["lw"].value = vals.get("lw", 1.0)
+            cl = vst.clim_of(d, st["map"], kind.value)
+            vs["cmin"].value, vs["cmax"].value = (cl if cl else (None, None))
+        finally:
+            st["mc_sync"] = False
+        if viewer["v"] and not clim_only:
+            viewer["v"].set(layer_opacity=float(vs["opacity"].value or 1))
 
     def tabkey() -> str:
         return st["mtab"] if st["mtab"] in ("alpha", "beta") else "alpha"
@@ -1316,6 +1391,7 @@ def ebsd_page() -> None:
 
     async def select_map(m: str, draw: bool = True, tab: str | None = None, autoload: bool = True):
         st["map"] = m
+        st["band"] = None                      # scratch-repair preview belongs to one map (fix 6.8.3)
         gs.set("selected_file", m)
         sheet_info()
         rebuild_results()                      # fix 6.8.1 item 2: Results come from the project files, every time
@@ -1384,6 +1460,7 @@ def ebsd_page() -> None:
         finally:
             st["selecting"] = False
         kind.update()
+        sync_colours()                               # the colours of THIS map (fix 6.8.3 item 2)
         ov_av = lay.available(p, m, t)["overlays"]
         saved_ov = gs.get("overlays", m)
         # the prior-beta map shows its prior-beta grain boundaries (parent grains) until the user unticks them
@@ -1670,7 +1747,11 @@ def ebsd_page() -> None:
                 return out
 
             # 2 maps and IPF key
-            with Section(gs, "ipf", "Map colours", "palette") as si:
+            with PerMapSection(gs, "ipf", "Map colours", "palette", store=mc_changed,
+                               tooltip="Colours of THIS map, kept with the project: IPF key and reference direction "
+                                       "per phase, colour limits (per map kind), opacity, overlay line width, "
+                                       "not-indexed colour. Restored when the map is opened again and after a "
+                                       "restart. 'Save as default' makes the IPF keys the default for new maps.")                     as si:
                 s = load_settings().figure
                 for ph in ("Ti (alpha)", "Ti (beta)"):
                     k = s.ipf.get(ph) or IpfKeySetting()
@@ -1733,6 +1814,7 @@ def ebsd_page() -> None:
                          "along A1, IPF-Z = OIM [001].").classes("text-xs ti-muted").mark("ipf_oim_axes")                     .tooltip("Checked against OIM Analysis on JU04_area4 (docs/orientation_check.md): app x (right) = "
                              "−A2, app y (down) = −A1, app z (into the screen) = −A3. A direction and its opposite have "
                              "the same IPF colour, so the maps match OIM's IPF maps along A2, A1 and A3 ([001]).")
+                si_defaults.update(si.defaults)
                 ui.label("Scale bar, colour bar and IPF key: the legend buttons in the map toolbar (next to 'Overlays') show them on the map; "
                          "drag them into place, the export puts them exactly there.").classes("text-xs ti-muted")
 
@@ -2061,8 +2143,114 @@ def ebsd_page() -> None:
                     .props("flat").tooltip(tip("gs_oim"))
                 tab_vis.append((oim_btn, "alpha"))                   # compares α grains only
 
+            # 6a' EXPERIMENTAL scratch repair (fix 6.8.3 item 13, report 1417)
+            lr_ = lastp("ebsd.scratch_repair")
+            with Section(gs, "scratch", "Scratch repair (experimental)", "healing",
+                         tooltip="EXPERIMENTAL. Fills a scratch from both sides: the prior-β grains next to it are "
+                                 "extended across it (nearest wins), then each point gets the retained β of that grain "
+                                 "or the Burgers variant of its parent that best matches the α outside the scratch. "
+                                 "A recipe step like a cleanup operation: Undo / Ctrl+Z takes it back, the loaded map "
+                                 "is never changed. pymtex only for now.") as ssr:
+                ui.label("EXPERIMENTAL. 1) Draw the scratch with the 'line' or 'polyline' tool of the 'tool' list in "
+                         "the map toolbar. 2) Pick it below, set the width, Preview (orange band on the map). "
+                         "3) Apply: needs a prior-β reconstruction of this map. 4) Reconstruct again (section "
+                         "'Prior-β reconstruction') to see the repaired prior-β map.").classes("text-xs ti-muted")
+
+                def line_options() -> dict:
+                    try:
+                        out = {}
+                        for a in load_annotations(p, st["map"]):
+                            if a.type in ("line", "polyline") and len(a.xy) >= 2:
+                                L_ = float(np.hypot(*np.diff(np.asarray(a.xy, float), axis=0).T).sum())
+                                out[a.id] = f"{a.type} {a.text or a.id} ({L_:.0f} µm)"
+                        return out
+                    except Exception:  # noqa: BLE001
+                        return {}
+                lo_ = line_options()
+                sline = ui.select(lo_, value=next(iter(lo_), None), label="scratch line (drawn annotation)") \
+                    .classes("w-full").mark("scratch_line") \
+                    .tooltip("Lines and polylines drawn on this map ('tool' list in the map toolbar)")
+                sline.on("focus", lambda: sline.set_options(line_options(), value=sline.value
+                                                             if sline.value in line_options() else
+                                                             next(iter(line_options()), None)))
+                with ui.row().classes("w-full no-wrap gap-2"):
+                    ssr.num("width_um", "width [µm]", g(lr_, "width_um", default=5.0), "scratch_width", step=0.5,
+                            min=0.2, max=100).classes("min-w-0 flex-1")
+                    ssr.num("search_um", "reach [µm]", g(lr_, "search_um", default=5.0), "scratch_reach", step=1,
+                            min=0.5, max=100).classes("min-w-0 flex-1")
+                ssr.num("min_parent_um2", "min. parent grain [µm²]", g(lr_, "min_parent_um2", default=50.0),
+                        "scratch_min_parent", step=10, min=0)
+                ssr.check("exclude_from_statistics", "leave repaired points out of texture / elastic results",
+                          bool(g(lr_, "exclude_from_statistics", default=False)), "scratch_exclude")
+                mk = ui.checkbox("show repaired points (cyan)", value=bool(gs.get("mark_repaired", st["map"] or "_"))) \
+                    .props("dense").mark("scratch_mark") \
+                    .tooltip("Draw repaired points cyan on the map; otherwise the legend only lists their number")
+
+                async def on_mk(e):
+                    gs.set("mark_repaired", st["map"], bool(e.value))
+                    await show()
+                mk.on_value_change(on_mk)
+                sinfo = ui.label("").classes("text-sm").mark("scratch_info")
+
+                def scratch_line():
+                    a_ = next((a for a in load_annotations(p, st["map"]) if a.id == sline.value), None)
+                    if a_ is None:
+                        ui.notify("Draw the scratch first: 'line' or 'polyline' tool of the 'tool' list in the map "
+                                  "toolbar, then pick it in 'scratch line'.", type="warning")
+                    return a_
+
+                async def preview_scratch():
+                    a_ = scratch_line()
+                    if a_ is None:
+                        return
+                    from ..ops_repair import preview  # noqa: PLC0415
+
+                    w_ = float(ssr.v("width_um") or 0)
+                    try:
+                        pv = await ng_run.io_bound(preview, p, st["map"], a_.xy, w_)
+                    except Exception as e:  # noqa: BLE001
+                        error(e, "Preview failed")
+                        return
+                    st["band"] = {"polyline": [list(v) for v in a_.xy], "width_um": w_}
+                    sinfo.set_text(f"Preview: {pv['n_band']:,} points in the band (orange on the map)"
+                                   + (f", {pv['n_not_indexed']:,} of them not indexed" if pv["n_not_indexed"] else ""))
+                    await show()
+
+                async def clear_preview():
+                    st["band"] = None
+                    sinfo.set_text("")
+                    await show()
+
+                async def apply_scratch():
+                    a_ = scratch_line()
+                    if a_ is None:
+                        return
+                    prm = {"polyline": [list(v) for v in a_.xy], "width_um": float(ssr.v("width_um") or 0),
+                           "search_um": float(ssr.v("search_um") or 5), "min_parent_um2":
+                           float(ssr.v("min_parent_um2") or 0),
+                           "exclude_from_statistics": bool(ssr.v("exclude_from_statistics"))}
+                    st["band"] = None
+                    step = await run_step("ebsd.scratch_repair", prm, "scratch repair (experimental)",
+                                          backend="pymtex")
+                    if step:
+                        ssr.applied()
+                        await show()                  # the preview band goes, the repaired map shows
+                        try:
+                            sinfo.set_text(json.loads((p.root / step.outputs["report"].path)
+                                                      .read_text(encoding="utf-8"))["summary"])
+                        except (OSError, ValueError, KeyError):
+                            pass
+                with ui.row().classes("w-full gap-2"):
+                    ui.button("Preview", icon="visibility", on_click=preview_scratch).props("outline") \
+                        .mark("scratch_preview")
+                    ui.button("Clear preview", icon="visibility_off", on_click=clear_preview).props("flat") \
+                        .mark("scratch_clear")
+                    ui.button("Apply", icon="check", on_click=apply_scratch).mark("run_scratch") \
+                        .tooltip("Adds the step 'Scratch repair (experimental)'; Undo / Ctrl+Z takes it back")
+
             # 6b texture (phase 6.7): ODF, pole figures, inverse pole figures in the specimen frame
             lt = lastp("texture.run")
+
             with Section(gs, "texture", "Texture", "radio_button_checked") as stx:
                 ui.label("ODF of α or reconstructed prior-β orientations. Directions are named as set in the map "
                          "sheet's 'Map axes' (Files tab): beam axis / thickness / width when the position on the "
@@ -2138,8 +2326,8 @@ def ebsd_page() -> None:
             with Section(gs, "elastic", "Elastic properties", "compress") as sel_:
                 ui.label("Young's modulus from the α (+ retained β) texture: single-crystal constants rotated into the "
                          "specimen frame and averaged (Voigt, Reuss, Hill), ± SD from a bootstrap over grains. "
-                         "Constants: Settings, section 'Elastic constants'. Porosity is ignored. Result: the "
-                         "'Elastic' tab.").classes("text-xs ti-muted")
+                         "Constants: Settings, section 'Elastic constants'. Porosity: homogeneous spherical pores "
+                         "(field 'porosity [%]'). Result: the 'Elastic' tab.").classes("text-xs ti-muted")
                 _pa = [k for k, v in es_.presets.items() if v.phase == "alpha"]
                 _pb = [k for k, v in es_.presets.items() if v.phase == "beta"]
                 sel_.select("preset_alpha", _pa, _in(g(le, "preset_alpha"), _pa) or _in(es_.default_alpha, _pa),
@@ -2158,6 +2346,8 @@ def ebsd_page() -> None:
                         .classes("min-w-0 flex-1")
                     sel_.num("bootstrap_runs", "bootstrap runs", g(le, "bootstrap_runs", default=200), "el_bootstrap",
                              step=50, min=0, max=5000).classes("min-w-0 flex-1")
+                sel_.num("porosity_pct", "porosity [%]", g(le, "porosity_pct", default=0.0), "el_porosity",
+                         step=0.5, min=0, max=40)
                 edirs = sel_.select("directions", _ch["options"], _ch["pick"](g(le, "directions")),
                                     "E along", "el_directions", multiple=True).props("use-chips")
                 el_na = ui.row().classes("w-full gap-1 items-center").mark("el_dirs_unavailable")
@@ -2173,7 +2363,8 @@ def ebsd_page() -> None:
                     d = {"preset_alpha": sel_.v("preset_alpha"), "preset_beta": sel_.v("preset_beta"),
                          "include_beta": bool(sel_.v("include_beta")), "region": sel_.v("region"),
                          "weighting": sel_.v("weighting"), "bootstrap_runs": int(sel_.v("bootstrap_runs") or 0),
-                         "directions": list(sel_.v("directions") or [])}
+                         "directions": list(sel_.v("directions") or []),
+                         "porosity_pct": float(sel_.v("porosity_pct") or 0.0)}
                     if d["region"] == "roi":
                         d["roi_id"] = sel_.v("roi_id")
                     if "custom" in d["directions"]:
@@ -2233,6 +2424,73 @@ def ebsd_page() -> None:
         except (OSError, ValueError, KeyError):
             return {}
 
+    def styled_image(step, variant: str, cls: str) -> None:
+        """A texture / elastic figure in the project's current figure style; drawn again in the background when the
+        style differs from the one the step was drawn with (service.styled_figure, cached)."""
+        img = ui.image("").classes(cls).props("fit=contain").mark(f"{variant}_image")
+        spin = ui.spinner(size="lg").mark(f"{variant}_drawing")
+
+        async def load() -> None:
+            try:
+                f_ = await ng_run.io_bound(service.styled_figure, p, step, variant)
+                img.set_source(str(f_))
+            except Exception as e:  # noqa: BLE001
+                error(e, "Drawing the figure failed")
+            finally:
+                try:
+                    spin.delete()
+                except Exception:  # noqa: BLE001
+                    pass
+        ui.timer(0.01, load, once=True)
+
+    def fig_options(ftype: str, t: str, labels: dict) -> None:
+        """Figure style of one figure type (fix 6.8.3 items 10, 11): colour scale, colour-bar height; elastic also
+        values at the axis ends and which axis points right / up. Saved in the project at once; 'Save as default'
+        stores it in Settings for new projects."""
+        from .. import figstyle as fsy  # noqa: PLC0415
+
+        cur = fsy.project_style(p, ftype)
+
+        def upd(**kw) -> None:
+            try:
+                fsy.set_project_style(p, ftype, **kw)
+            except ValueError as e:
+                ui.notify(str(e), type="warning")
+                texture_panel(t)
+                return
+            texture_panel(t)
+
+        def save_default() -> None:
+            fsy.save_as_default(ftype, fsy.project_style(p, ftype))
+            ui.notify(f"Saved as the default {FIG_TYPE_NAMES[ftype]} style of new projects (Settings).",
+                      type="positive")
+        with ui.row().classes("w-full items-center gap-2").mark(f"figopt_{ftype}"):
+            ui.select(fsy.COLORMAPS, value=cur.colormap, label="colour scale",
+                      on_change=lambda e: upd(colormap=e.value)).classes("w-44").tooltip(tip("fig_cmap")) \
+                .mark(f"fig_cmap_{ftype}")
+            ui.select({h: f"{h} %" for h in range(20, 101, 10)}, value=int(round(cur.cbar_height * 10)) * 10,
+                      label="colour bar height", on_change=lambda e: upd(cbar_height=e.value / 100)) \
+                .classes("w-36").tooltip(tip("fig_cbar")).mark(f"fig_cbar_{ftype}")
+            if ftype == "elastic":
+                ui.checkbox("values at the axis ends", value=cur.show_values,
+                            on_change=lambda e: upd(show_values=bool(e.value))).tooltip(tip("fig_values")) \
+                    .mark("fig_values")
+                opts = {a: fsy.axis_label(labels, a) for a in fsy.AXES}
+                ui.select(opts, value=cur.view_right, label="right",
+                          on_change=lambda e: upd(view_right=e.value)).classes("w-28").tooltip(tip("fig_view")) \
+                    .mark("fig_right")
+                ui.select(opts, value=cur.view_up, label="up",
+                          on_change=lambda e: upd(view_up=e.value)).classes("w-28").tooltip(tip("fig_view")) \
+                    .mark("fig_up")
+                try:
+                    B = fsy.view_basis(cur.view_right, cur.view_up)
+                    ui.label(f"out of the page: {opts[fsy.row_axis(B[2])]}").classes("text-sm ti-muted") \
+                        .mark("fig_out")
+                except ValueError:
+                    pass
+            ui.button("Save as default", icon="bookmark", on_click=save_default).props("flat dense no-caps") \
+                .tooltip("Use this style for new projects (Settings)").mark(f"fig_default_{ftype}")
+
     def texture_panel(t: str) -> None:
         """'Pole figures' / 'Inverse pole figures': the newest texture result of the map; 'Elastic': the newest
         elastic result and the per-sample table of E along the beam axis."""
@@ -2256,8 +2514,9 @@ def ebsd_page() -> None:
                     if t == "pf":
                         ui.button("Export ODF…", icon="data_object", on_click=lambda: export_odf()) \
                             .props("outline dense no-caps").mark("export_odf_tab")
-                ui.image(str(p.root / s_.outputs[t].path)).classes("w-full max-w-5xl").props("fit=contain") \
-                    .mark(f"{t}_image")
+                fig_options(t, t, {})
+
+                styled_image(s_, t, "w-full max-w-5xl")
                 for w_ in d.get("warnings", []):
                     ui.label("⚠ " + w_).classes("text-sm text-amber-800")
                 fr = d.get("frame", {})
@@ -2270,7 +2529,8 @@ def ebsd_page() -> None:
                         ("maps", ", ".join(d.get("maps", []))), ("frame", fr.get("text", "")),
                         ("axes", " · ".join(f"{k}: {v}" for k, v in fr.get("labels", {}).items()))]
                 if t == "pf":
-                    rows += [(f"max MRD {k}", _fmt(v)) for k, v in d.get("pf_max_mrd", {}).items()]
+                    rows += [(f"max MRD {_miller.unicode(k) if _miller.is_index(k) else k}", _fmt(v))   # 1 0 1̅ 0 (fix 6.8.3)
+                             for k, v in d.get("pf_max_mrd", {}).items()]
                 _table(rows, "texture_stats")
                 return
             s_ = newest("elastic.run")
@@ -2279,20 +2539,30 @@ def ebsd_page() -> None:
                     .classes("text-sm ti-muted").mark("elastic_placeholder")
             else:
                 d = _json_of(s_)
-                with ui.row().classes("w-full items-center gap-2"):
-                    ui.label(f"Young's modulus from texture · {s_.id} ({s_.backend})").classes("font-semibold grow")
-                    ui.button("Export figure…", icon="ios_share", on_click=lambda: export_result(s_, "E(direction)")) \
-                        .props("outline dense no-caps").mark("export_elastic")
-                ui.image(str(p.root / s_.outputs["figure"].path)).classes("w-full max-w-4xl").props("fit=contain") \
-                    .mark("elastic_image")
-                cols = ["direction", "E Hill [GPa]", "± SD", "E Voigt", "E Reuss"]
+                ui.label(f"Young's modulus from texture · {s_.id} ({s_.backend})").classes("font-semibold")
+                fig_options("elastic", "elastic", (d.get("frame") or {}).get("labels") or {})
+                # two figures, each exported on its own (fix 6.8.3 item 8, report 1428)
+                with ui.row().classes("w-full gap-4 no-wrap items-start"):
+                    for v_, ttl in (("projection", "E(direction), projection"), ("sphere", "E(direction), 3D sphere")):
+                        with ui.column().classes("grow basis-0 min-w-0 gap-1"):
+                            with ui.row().classes("w-full items-center gap-2"):
+                                ui.label(ttl).classes("text-sm font-semibold grow")
+                                ui.button("Export figure…", icon="ios_share",
+                                          on_click=lambda v_=v_, ttl=ttl: export_result(s_, ttl, variant=v_)) \
+                                    .props("outline dense no-caps").mark(f"export_elastic_{v_}")
+                            styled_image(s_, v_, "w-full max-w-xl")
+                dense = any("E_hill_dense" in r for r in d.get("E_table", []))
+                cols = ["direction", "E Hill [GPa]", "± SD", "E Voigt", "E Reuss"] + (["E Hill dense"] if dense else [])
                 ui.table(columns=[{"name": c, "label": c, "field": c, "align": "left"} for c in cols],
                          rows=[{"direction": r["direction"], "E Hill [GPa]": f"{r['E_hill']:.1f}",
                                 "± SD": f"{r['sd_hill']:.1f}" if "sd_hill" in r else "–",
-                                "E Voigt": f"{r['E_voigt']:.1f}", "E Reuss": f"{r['E_reuss']:.1f}"}
+                                "E Voigt": f"{r['E_voigt']:.1f}", "E Reuss": f"{r['E_reuss']:.1f}",
+                                "E Hill dense": f"{r['E_hill_dense']:.1f}" if "E_hill_dense" in r else "–"}
                                for r in d.get("E_table", [])]).props("dense flat").mark("elastic_table")
                 an = d.get("anisotropy", {}).get("hill", {})
-                rows = [("anisotropy (Hill)", f"Emax / Emin = {_fmt(an.get('ratio'), 3)} ({_fmt(an.get('E_max'), 1)} / "
+                rows = [("porosity", f"{d.get('porosity_pct', 0) or 0:g} % · density used "
+                                     f"{_fmt(d.get('density_g_cm3', 4.43), 3)} g/cm³"),
+                        ("anisotropy (Hill)", f"Emax / Emin = {_fmt(an.get('ratio'), 3)} ({_fmt(an.get('E_max'), 1)} / "
                                               f"{_fmt(an.get('E_min'), 1)} GPa)"),
                         ("grains", f"{d.get('n_grains')} ({d.get('n_grains_ecd_ge_5um')} with ECD ≥ 5 µm); "
                                    f"bootstrap {d.get('bootstrap_runs')} runs over grains")]
@@ -2412,8 +2682,13 @@ def ebsd_page() -> None:
     sel_.track(p, lambda: newest("elastic.run"), lambda s_: {
         "preset_alpha": s_.params.get("preset_alpha") or load_settings().elastic.default_alpha,
         "preset_beta": s_.params.get("preset_beta") or load_settings().elastic.default_beta,
-        **{k: s_.params.get(k) for k in ("include_beta", "region", "weighting", "bootstrap_runs")}})
-    all_secs = [sl, sc, *clean_secs.values(), sg, sk, sr, sz, stx, sel_]
+        **{k: s_.params.get(k) for k in ("include_beta", "region", "weighting", "bootstrap_runs")},
+        "porosity_pct": s_.params.get("porosity_pct") or 0.0})
+    ssr.track(p, lambda: newest("ebsd.scratch_repair"),
+              lambda s_: {k: s_.params.get(k) for k in ("width_um", "search_um", "min_parent_um2",
+                                                         "exclude_from_statistics")})
+    all_secs = [sl, sc, *clean_secs.values(), sg, sk, sr, ssr, sz, stx, sel_]
+
 
     def sheet_info():
         from ..sample import missing_fields  # noqa: PLC0415
@@ -2512,6 +2787,7 @@ def ebsd_page() -> None:
     async def on_kind(e):
         if not e.value or st["selecting"]:
             return
+        sync_colours(clim_only=True)                 # colour limits are kept per map kind
         if e.value in ON_DEMAND and e.value not in lay.available(p, st["map"])["layers"]:
             loading(st["map"], f"Computing {e.value.upper()} for")
             progress.set(st["pch"], f"computing {e.value.upper()}")
@@ -2525,8 +2801,9 @@ def ebsd_page() -> None:
         kind.set_value("ipf" if "ipf" in kind.options else next(iter(kind.options), None))
     kind.on_value_change(on_kind)
     tool.on_value_change(lambda e: viewer["v"] and viewer["v"].set(tool=e.value))
-    vs["opacity"].on_value_change(lambda e: viewer["v"] and viewer["v"].set(layer_opacity=float(e.value or 1)))
-    vs["lw"].on_value_change(lambda e: show_overlays())
+    vs["opacity"].on_value_change(lambda e: None if st.get("mc_sync") else
+                                  (viewer["v"] and viewer["v"].set(layer_opacity=float(e.value or 1))))
+    vs["lw"].on_value_change(lambda e: None if st.get("mc_sync") else show_overlays())
 
     async def on_mtab(e):
         if st.get("switching"):
