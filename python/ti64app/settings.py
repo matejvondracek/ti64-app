@@ -81,8 +81,10 @@ class LegendStyle(BaseModel):
 
 class FigureStyle(BaseModel):
     """Shared by both renderers (MATLAB +ti64/+plot and backends/pymtex_plot.py)."""
+    # default IPF key: ipfTSLKey (OIM-like colours) for alpha Ti, ipfHKLKey for beta Ti (fix 6.8.4 item 3, report
+    # 1006); maps that already had a key keep it (PREFS_VERSION migration, viewstate.pin_old_ipf_keys)
     ipf: dict[str, IpfKeySetting] = Field(
-        default_factory=lambda: {"Ti (alpha)": IpfKeySetting(), "Ti (beta)": IpfKeySetting()})
+        default_factory=lambda: {"Ti (alpha)": IpfKeySetting(key="ipfTSLKey"), "Ti (beta)": IpfKeySetting()})
     colormap_scalar: str = "parula"     # CI / IQ / fit maps
     colormap_kam: str = "turbo"
     boundary_line_width: float = 1.0
@@ -140,8 +142,21 @@ def _elastic():
     return ElasticSettings()
 
 
+ThemeName = Literal["system", "light", "dark"]
+PREFS_VERSION = 2        # 2 (fix 6.8.4): alpha IPF key default ipfHKLKey -> ipfTSLKey
+PREF_KEYS = ("backend", "figure", "feedback", "elastic", "phases", "matlab", "claude", "auto_update", "theme",
+             "prefs_version", "legacy_alpha_key")
+
+
 class Settings(BaseModel):
     backend: BackendName = "pymtex"
+    # fix 6.8.4 item 2: when a step changes the map, the results that depend on it are re-run automatically
+    auto_update: bool = True
+    # fix 6.8.4 item 5: the GUI's colours (maps, figures and exports keep their own); system = follow Windows
+    theme: ThemeName = "system"
+    prefs_version: int = PREFS_VERSION
+    # the alpha IPF key the maps showed before the default changed ('' = none to keep; viewstate.pin_old_ipf_keys)
+    legacy_alpha_key: str = ""
     paths: Paths = Field(default_factory=Paths)
     figure: FigureStyle = Field(default_factory=FigureStyle)
     feedback: FeedbackSettings = Field(default_factory=FeedbackSettings)
@@ -185,7 +200,8 @@ def load_settings(path: Path | None = None) -> Settings:
     prefs = preferences_path()
     if prefs.is_file():
         p = json.loads(prefs.read_text(encoding="utf-8"))
-        data.update({k: v for k, v in p.items() if k in ("backend", "figure", "feedback", "elastic", "phases", "matlab", "claude")})
+        p = _migrate_prefs(p, prefs)
+        data.update({k: v for k, v in p.items() if k in PREF_KEYS})
         # paths edited on the Settings page override the TOML file, field by field (empty = keep TOML)
         data["paths"] = {**data.get("paths", {}), **{k: v for k, v in p.get("paths", {}).items() if v}}
     return Settings.model_validate(data)
@@ -197,11 +213,33 @@ def save_preferences(settings: Settings, paths: dict[str, str] | None = None) ->
     p = preferences_path()
     p.parent.mkdir(parents=True, exist_ok=True)
     old = json.loads(p.read_text(encoding="utf-8")) if p.is_file() else {}
-    d = settings.model_dump(mode="json", include={"backend", "figure", "feedback", "elastic", "phases", "matlab", "claude"})
+    d = settings.model_dump(mode="json", include=set(PREF_KEYS))
     d["paths"] = old.get("paths", {}) if paths is None else {k: v for k, v in paths.items() if k in Paths.model_fields}
     tmp = p.with_name(f".{p.name}.tmp")                 # atomic: temp file + rename
     tmp.write_text(json.dumps(d, indent=1), encoding="utf-8")
     tmp.replace(p)
+    return p
+
+
+def _migrate_prefs(p: dict, path: Path) -> dict:
+    """Preferences of an older version: the alpha IPF key saved as the old default ipfHKLKey becomes the new default
+    ipfTSLKey (fix 6.8.4 item 3); the old key is kept as legacy_alpha_key so maps opened before keep their colours.
+    Written back once."""
+    if int(p.get("prefs_version", 1) or 1) >= PREFS_VERSION:
+        return p
+    ipf = ((p.get("figure") or {}).get("ipf") or {})
+    a = ipf.get("Ti (alpha)") or {}
+    if a.get("key", "ipfHKLKey") == "ipfHKLKey":
+        ipf["Ti (alpha)"] = {**a, "key": "ipfTSLKey"}
+        p.setdefault("figure", {})["ipf"] = ipf
+        p["legacy_alpha_key"] = "ipfHKLKey"
+    p["prefs_version"] = PREFS_VERSION
+    try:
+        from .project import atomic_write_text  # noqa: PLC0415
+
+        atomic_write_text(path, json.dumps(p, indent=1))
+    except Exception:  # noqa: BLE001  (read-only preferences: migrated again next time)
+        pass
     return p
 
 

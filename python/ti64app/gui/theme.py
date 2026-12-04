@@ -1,5 +1,10 @@
 """One colour scheme for the whole app: navy top bar, blue primary, white cards on a light grey page.
-Contrast checked for text: #1f2937 on #f4f6f9 (14.6:1), white on #1e3a5f (11.6:1), white on #2563eb (5.2:1)."""
+Contrast checked for text: #1f2937 on #f4f6f9 (14.6:1), white on #1e3a5f (11.6:1), white on #2563eb (5.2:1).
+
+Dark theme (fix 6.8.4 item 5, report 0817): Settings > Theme System (default: follows Windows through the browser's
+prefers-color-scheme, Quasar dark mode 'auto') / Light / Dark. Quasar puts .body--dark on <body>; DARK_CSS recolours
+the app's own classes and the Tailwind colours used in the pages. Maps, figures and exports keep their colours: only
+the space around them changes. Dark contrast: #e5e7eb on #111827 (15.8:1), #9ca3af muted on #1f2937 (6.0:1)."""
 from __future__ import annotations
 
 from nicegui import ui
@@ -22,6 +27,9 @@ body {{ background: {PAGE}; color: {TEXT}; font-family: "Segoe UI", system-ui, s
 .ti-tab {{ border-radius: 9999px; padding: 4px 16px; font-weight: 600; letter-spacing: .01em; }}
 .ti-tab:hover {{ background: rgba(255,255,255,.12); }}
 
+/* panels: own class, not Quasar's .bg-white (that one is !important inside a CSS layer and wins over any
+   unlayered override, so a dark theme could not recolour it; fix 6.8.4 item 5) */
+.ti-surface {{ background: #fff; }}
 .ti-card {{ background: #fff; border: 1px solid {BORDER}; border-radius: 12px; }}
 .ti-muted {{ color: {MUTED}; }}
 .ti-section .q-expansion-item__container > .q-item {{ font-weight: 600; min-height: 44px; }}
@@ -57,15 +65,76 @@ input[type=number]::-webkit-inner-spin-button, input[type=number]::-webkit-outer
 *:focus-visible, .q-btn:focus-visible {{ outline: 3px solid #f59e0b !important; outline-offset: 2px; }}
 .q-btn.q-focusable:focus-visible .q-focus-helper {{ opacity: .25 !important; }}
 .ti-home h1 {{ font-size: 30px; font-weight: 700; color: {NAVY}; }}
+.ti-stale-bar {{ background: #fff1e6; color: #9a3412; border-top: 1px solid #f0b48a; }}
 """
+
+D_PAGE, D_CARD, D_RAISED, D_TEXT, D_MUTED, D_BORDER = "#111827", "#1f2937", "#273244", "#e5e7eb", "#9ca3af", "#374151"
+DARK_CSS = f"""
+body.body--dark {{ background: {D_PAGE}; color: {D_TEXT}; --ti-border: {D_BORDER}; --ti-muted: {D_MUTED};
+  --ti-map-bg: #2f3540; --q-dark-page: {D_PAGE}; --q-dark: {D_CARD}; }}
+.body--dark .ti-topbar {{ background: #0f1d33; }}
+.body--dark .ti-card {{ background: {D_CARD}; border-color: {D_BORDER}; }}
+.body--dark .ti-muted {{ color: {D_MUTED}; }}
+.body--dark .ti-section {{ border-bottom-color: {D_BORDER}; }}
+.body--dark .ti-subsection {{ background: {D_RAISED}; border-color: {D_BORDER}; }}
+.body--dark .ti-inherited input, .body--dark .ti-inherited .q-field__native {{ color: {D_MUTED} !important; }}
+.body--dark .ti-row:hover {{ background: #1e2a3d; }}
+.body--dark .ti-row.selected {{ background: #1e3a5f; }}
+.body--dark .ti-row.drop-target {{ background: #1e3a5f; }}
+.body--dark .ti-row.missing {{ color: #6b7280; }}
+.body--dark .ti-tag {{ background: #1e3a5f; color: #bfdbfe; }}
+.body--dark .ti-stale {{ color: #fdba74; background: #3b2414; border-color: #9a3412; }}
+.body--dark .ti-applied {{ color: #86efac; border-color: #166534; }}
+.body--dark .ti-draft {{ color: #fbbf24; border-color: #b45309; }}
+.body--dark .ti-stale-bar {{ background: #3b2414; color: #fdba74; border-top-color: #9a3412; }}
+.body--dark .ti-home h1 {{ color: #bfdbfe; }}
+.body--dark .bg-white, .body--dark .ti-surface {{ background: {D_CARD} !important; }}
+.body--dark .q-tabs {{ color: {D_TEXT}; }}
+.body--dark .bg-gray-50, .body--dark .bg-gray-200 {{ background: {D_RAISED} !important; }}
+.body--dark .bg-amber-50 {{ background: #33260f !important; }}
+.body--dark .bg-red-50 {{ background: #3a1414 !important; }}
+.body--dark .bg-green-50 {{ background: #0f2e1c !important; }}
+.body--dark .bg-orange-100 {{ background: #3b2414 !important; }}
+.body--dark .border, .body--dark .border-t, .body--dark .border-b, .body--dark .border-r, .body--dark .border-l,
+.body--dark .border-gray-200 {{ border-color: {D_BORDER} !important; }}
+.body--dark .border-amber-300 {{ border-color: #92400e !important; }}
+.body--dark .border-red-300 {{ border-color: #991b1b !important; }}
+.body--dark .text-amber-800, .body--dark .text-amber-900, .body--dark .text-amber-700 {{ color: #fbbf24 !important; }}
+.body--dark .text-red-800, .body--dark .text-red-700 {{ color: #fca5a5 !important; }}
+.body--dark .text-green-800, .body--dark .text-green-700 {{ color: #86efac !important; }}
+.body--dark .text-orange-900 {{ color: #fdba74 !important; }}
+.body--dark .text-gray-500 {{ color: {D_MUTED} !important; }}
+.body--dark .q-tooltip {{ background: #374151; color: {D_TEXT}; }}
+.body--dark .q-field--outlined .q-field__control:before {{ border-color: #4b5563; }}
+.body--dark .q-separator {{ background: {D_BORDER}; }}
+.body--dark .q-table__card, .body--dark .q-table {{ background: {D_CARD}; color: {D_TEXT}; }}
+.body--dark .cm-editor {{ background: {D_RAISED}; color: {D_TEXT}; }}
+.body--dark a {{ color: #93c5fd; }}
+"""
+THEMES = {"system": None, "light": False, "dark": True}         # ui.dark_mode values (None = auto)
 
 
 def apply_theme() -> None:
-    """Call once at the top of every page."""
+    """Call once at the top of every page: colours, CSS and the theme of Settings (light / dark / system)."""
     ui.colors(primary=PRIMARY, secondary=NAVY, accent="#0f766e", positive=OK, negative=ERR, warning=WARN,
               info="#1d4ed8", dark=TEXT)
     ui.add_css(CSS)
+    ui.add_css(DARK_CSS)
     ui.query("body").classes("ti-body")
+    try:
+        from ..settings import load_settings  # noqa: PLC0415
+
+        theme = load_settings().theme
+    except Exception:  # noqa: BLE001
+        theme = "system"
+    ui.context.client.ti64_dark = ui.dark_mode(THEMES.get(theme))
+
+
+def apply_dark(theme: str) -> None:
+    """Switch the theme of the current page at once (Settings dialog); other pages follow when they are opened."""
+    dm = getattr(ui.context.client, "ti64_dark", None)
+    if dm is not None:
+        dm.value = THEMES.get(theme)
 
 
 def setup_defaults() -> None:

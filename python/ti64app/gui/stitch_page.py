@@ -135,7 +135,7 @@ def stitch_page() -> None:
     edits: dict = {"exclude": set(), "nudge": {}}
 
     with ui.row().classes("w-full no-wrap gap-0 items-stretch").style("height: calc(100vh - 56px)"):
-        left = ui.column().classes("h-full shrink-0 bg-white border-r gap-0").style("width: 380px").mark("stitch_left")
+        left = ui.column().classes("h-full shrink-0 ti-surface border-r gap-0").style("width: 380px").mark("stitch_left")
         right = ui.column().classes("h-full grow gap-0 min-w-0")
     with left:
         with ui.scroll_area().classes("w-full grow"):
@@ -200,7 +200,7 @@ def stitch_page() -> None:
                 exp_btn = ui.button("Export", icon="ios_share", on_click=lambda: do_export()).props("outline") \
                     .classes("grow").mark("st_export")
     with right:
-        tabs = ui.tabs().classes("w-full bg-white border-b").props("dense align=left no-caps")
+        tabs = ui.tabs().classes("w-full ti-surface border-b").props("dense align=left no-caps")
         with tabs:
             ui.tab("arrange", label="Arrange", icon="open_with").mark("st_tab_arrange")
             ui.tab("result", label="Result", icon="view_module").mark("st_tab_result")
@@ -208,7 +208,7 @@ def stitch_page() -> None:
         with ui.tab_panels(tabs, value="arrange").classes("w-full grow").props("keep-alive") as panels:
             with ui.tab_panel("arrange").classes("p-0 h-full"):
                 with ui.column().classes("w-full h-full gap-0"):
-                    with ui.row().classes("w-full items-center gap-2 px-3 py-2 bg-white border-b no-wrap"):
+                    with ui.row().classes("w-full items-center gap-2 px-3 py-2 ti-surface border-b no-wrap"):
                         reset_btn = ui.button("Stage positions", icon="restart_alt", on_click=lambda: reset_layout()) \
                             .props("outline dense no-caps").mark("st_reset") \
                             .tooltip("Put every tile back at its stage position (in a grid without stage data or with "
@@ -759,12 +759,12 @@ def stitch_page() -> None:
             finally:
                 n.dismiss()
         side = st["side"].get(d) or {}
-        from ..legends import default_item  # noqa: PLC0415
+        from ..legends import default_legends  # noqa: PLC0415
 
-        lg = gs.get("view_legend", default=None) or default_item("scale_bar").model_dump()
+        lg = gs.get("view_legend", default=None) or next(iter(default_legends()), None)
         has_strip = bool((side.get("strip") or {}).get("height_px"))
         await export_dialog(p, gs, kind="mosaic", run_step=run_step, stitch_step=step.id, detector=d,
-                            sample_id=step.sample_id, legends=[lg] if side.get("pixel_size_um") else [],
+                            sample_id=step.sample_id, legends=[lg] if lg and side.get("pixel_size_um") else [],
                             geometry={"size_px": side.get("mosaic_px") or [1, 1],
                                       "pixel_size_um": side.get("pixel_size_um")},
                             view_state={"info_strip": has_strip, "overlays": False, "annotations": False})

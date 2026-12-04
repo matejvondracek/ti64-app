@@ -129,18 +129,18 @@ async def test_gui_map_colours_restored(tmp_path, crop300_ju02):
         await user.open("/ebsd")
         await user.should_see(marker="map_viewer", retries=200)
         user.find(marker="sec_ipf").click()
-        user.find(marker="ipf_key_alpha").elements.pop().set_value("ipfTSLKey")
+        user.find(marker="ipf_key_alpha").elements.pop().set_value("ipfHSVKey")
         user.find(marker="ipf_opacity").elements.pop().set_value(0.6)
         user.find(marker="ipf_lw").elements.pop().set_value(2.5)
         user.find(marker="viewer_apply").click()                               # Apply never clears them now
         await user.should_see("figure ipf done", retries=300)
     gs = Project.open(p.root).gui_state()
-    assert gs["map_colours"][MID] == {"key_alpha": "ipfTSLKey", "opacity": 0.6, "lw": 2.5}
+    assert gs["map_colours"][MID] == {"key_alpha": "ipfHSVKey", "opacity": 0.6, "lw": 2.5}
     async with user_simulation(main_file=MAIN) as user:                        # 'restart' + open the map again
         sys.modules["ti64app.gui.app"].STATE["project"] = str(p.root)
         await user.open("/ebsd")
         await user.should_see(marker="map_viewer", retries=200)
-        assert user.find(marker="ipf_key_alpha").elements.pop().value == "ipfTSLKey"
+        assert user.find(marker="ipf_key_alpha").elements.pop().value == "ipfHSVKey"
         assert user.find(marker="ipf_opacity").elements.pop().value == 0.6
         assert user.find(marker="ipf_lw").elements.pop().value == 2.5
 
@@ -279,10 +279,7 @@ def test_scratch_repair_band_geometry():
     assert set(np.unique(y[m])) == {4.0, 4.5, 5.0, 5.5, 6.0}
     with pytest.raises(ValueError):
         sc.band_mask(x, y, [(0, 0)], 1.0)
-    pg = np.where(y < 5, 1, 2)
-    pid, _d = sc.assign_parents(x, y, m, pg, sc.seg_distance(x, y, line), 2.0, 3.0)
-    yb = y[m]
-    assert (pid[yb < 5] == 1).all() and (pid[yb > 5] == 2).all()          # filled from both sides, nearest wins
+    # filling the parents from both sides: fix 6.8.4, tests/unit/test_fix684_scratch.py
 
 
 def test_scratch_repair_step_undo_and_matlab(loaded):

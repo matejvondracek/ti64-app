@@ -691,6 +691,12 @@ class MatlabBackend:
     def burgers_pick(self, handle, parent_quat, neigh_quat, neigh_w):
         raise BackendFeatureUnavailable("scratch repair (experimental, pymtex only for now)", self.name)
 
+    def burgers_variant_ids(self, handle, parent_quat, quat):
+        raise BackendFeatureUnavailable("scratch repair (experimental, pymtex only for now)", self.name)
+
+    def misorientation_deg(self, handle, phase, qa, qb):
+        raise BackendFeatureUnavailable("scratch repair (experimental, pymtex only for now)", self.name)
+
     def replace_points(self, handle, idx, quat, phase, flag):
         raise BackendFeatureUnavailable("scratch repair (experimental, pymtex only for now)", self.name)
 

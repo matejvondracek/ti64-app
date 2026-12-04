@@ -527,6 +527,92 @@ def apply(project: Project, op_name: str, params: dict[str, Any] | BaseModel, ba
     return run(project, op_name, params, backend, replace=old.id if old is not None else None)
 
 
+# ---- dependent steps follow the map (fix 6.8.4 item 2, report 0813) ---------------------------------------------
+# When a step changes the map (cleanup, scratch repair, load again), the results that depend on it are re-run
+# automatically in this order (Settings > 'Update dependent results automatically'; off: they show 'stale' and the
+# EBSD tab offers 'Update'). Each re-run is an ordinary apply() with the step's own parameters, its references to
+# earlier steps (source map, grains, reconstruction) pointing to the newest current ones.
+DEPENDENT_OPS = ("recon.run", "grains.calc", "map.compute", "grainsize.run", "texture.run", "elastic.run")
+MAP_CHANGING_OPS = ("ebsd.load", "ebsd.cleanup", "ebsd.clean", "ebsd.scratch_repair")
+
+
+def _dep_rank(project: Project, s: RecipeStep) -> int:
+    """recon -> alpha grains -> prior-beta grains -> KAM ... -> grain size -> texture -> elastic."""
+    if s.op == "grains.calc":
+        from .ops_ebsd import grains_target  # noqa: PLC0415
+
+        return 1 if grains_target(project, s) == "alpha" else 2
+    return {"recon.run": 0, "map.compute": 3, "grainsize.run": 4, "texture.run": 5, "elastic.run": 6}[s.op]
+
+
+def out_of_date(project: Project, map_id: str) -> list[RecipeStep]:
+    """The dependent results of a map (DEPENDENT_OPS) that are no longer current (badges.upstream_reason), in the
+    order they are updated."""
+    from .badges import upstream_reason  # noqa: PLC0415
+
+    steps = project.recipe().steps
+    out = [s for s in steps if s.op in DEPENDENT_OPS and s.params.get("map_id") == map_id
+           and s.params.get("region") != "sample" and upstream_reason(project, s)]
+    idx = {s.id: k for k, s in enumerate(steps)}
+    return sorted(out, key=lambda s: (_dep_rank(project, s), idx[s.id]))
+
+
+def rebased_params(project: Project, s: RecipeStep) -> dict:
+    """The step's parameters with its references to earlier steps replaced by the newest current ones of the same
+    kind (map source -> the current map, a reconstruction -> the newest reconstruction, grains -> the newest grains
+    of the same target); values the op fills in itself are dropped."""
+    from .ops_ebsd import grains_target  # noqa: PLC0415
+
+    steps = project.recipe().steps
+    by_id = {t.id: t for t in steps}
+    mid = s.params.get("map_id")
+    prm = {k: v for k, v in s.params.items() if k not in ("resolved",)}
+
+    def newest(op_, pred=lambda t: True):
+        hits = [t for t in steps if t.op == op_ and not t.stale and t.params.get("map_id") == mid and pred(t)]
+        return hits[-1].id if hits else None
+    src = prm.get("source")
+    if isinstance(src, str):
+        old = by_id.get(src)
+        prm["source"] = newest("recon.run") if old is not None and old.op == "recon.run" else None
+    g = prm.get("grains")
+    if isinstance(g, str):
+        old = by_id.get(g)
+        tgt = grains_target(project, old) if old is not None else "alpha"
+        prm["grains"] = newest("grains.calc", lambda t: grains_target(project, t) == tgt)
+    if isinstance(prm.get("recon"), str):
+        prm["recon"] = newest("recon.run")
+    if isinstance(prm.get("values"), str):
+        prm["values"] = None
+    return prm
+
+
+def update_dependents(project: Project, map_id: str, backend: str | None = None, on_step=None,
+                      max_steps: int = 40) -> dict:
+    """Re-run the results of a map that the newest map change made out of date (out_of_date), one at a time in
+    dependency order, until none is left. A step that fails is reported and left as it is (stale). on_step(k, n,
+    step, label) is called before each re-run. Returns {updated: [[old id, new id]], failed: [[old id, error]]}."""
+    updated: list[list[str]] = []
+    failed: list[list[str]] = []
+    tried = {s.id for s in project.recipe().steps if s.stale}     # stale before: left alone (only what was current)
+    for k in range(max_steps):
+        todo = [s for s in out_of_date(project, map_id) if s.id not in tried]
+        if not todo:
+            break
+        s = todo[0]
+        tried.add(s.id)
+        if on_step is not None:
+            on_step(k, k + len(todo), s, s.op)
+        try:
+            new = apply(project, s.op, rebased_params(project, s), backend or s.backend)
+            updated.append([s.id, new.id])
+            tried.add(new.id)
+        except Exception as e:  # noqa: BLE001  (reported, the other results still follow)
+            log.warning("update of %s %s failed: %s", s.op, s.id, e)
+            failed.append([s.id, f"{type(e).__name__}: {e}"])
+    return {"updated": updated, "failed": failed}
+
+
 # ---- single-result analyses (fix 6.8.3 item 1) ------------------------------------------------------------------
 # One current result per map (and per phase / region / kind): applying it again replaces the earlier one wherever it
 # is in the recipe. The old step leaves the recipe (History > 'Deleted steps', Undo brings it back); later steps that
@@ -561,7 +647,7 @@ from .sample import SHEET_RESULT_KEYS  # noqa: E402  (kept importable from here)
 
 # ---- exports (not recipe steps, fix 3.4) -----------------------------------------------------------
 def export(project: Project, op_name: str, params: dict[str, Any] | BaseModel, backend: str | None = None,
-           target: str | Path | None = None) -> tuple[RecipeStep, ExportEntry]:
+           target: str | Path | None = None, display_name: str = "") -> tuple[RecipeStep, ExportEntry]:
     """Run an export op WITHOUT recording it in the recipe: files go to exports/<id>/ in the project, a copy to
     `target` if given, and one entry (settings, file, date) is appended to export_log.json. The JSON settings sidecar
     of a picture (export.map, sem.export) stays in exports/<id>/ with the log entry (fix 6.8.2 item 8: not next to the
@@ -585,7 +671,7 @@ def export(project: Project, op_name: str, params: dict[str, Any] | BaseModel, b
                     file=file, project_file=step.outputs["export"].path,
                     sidecar=step.outputs["sidecar"].path if "sidecar" in step.outputs else "",
                     sample_id=step.sample_id, map_id=step.params.get("map_id"),
-                    seconds=float(step.metrics.get("seconds", 0.0)))
+                    seconds=float(step.metrics.get("seconds", 0.0)), display_name=display_name)
     exportlog.append(project.root, e)
     return step, e
 
@@ -636,7 +722,7 @@ def export_again(project: Project, entry_id: str, target: str | Path | None = No
         return None, export_result(project, e.params["step"], e.params["format"], t, e.params.get("variant"),
                                    e.params.get("style"))
 
-    return export(project, e.op, e.params, backend or e.backend, t)
+    return export(project, e.op, e.params, backend or e.backend, t, e.display_name)
 
 
 # ---- results: save the figure in the backend's editable format, export as an image (fix 3.14) ---------------
@@ -731,7 +817,7 @@ def save_figure(project: Project, step_id: str, fmt: str, target: str | Path, va
 
 
 def export_result(project: Project, step_id: str, fmt: str, target: str | Path,
-                  variant: str | None = None, style: dict | None = None) -> ExportEntry:
+                  variant: str | None = None, style: dict | None = None, display_name: str = "") -> ExportEntry:
     """'Export' of a figure result as png / jpg / tif / svg / pdf, logged in the export log (not a recipe step) with
     the figure style used (texture / elastic), so 'export again' draws it the same way."""
     if fmt not in EXPORT_FORMATS:
@@ -745,7 +831,8 @@ def export_result(project: Project, step_id: str, fmt: str, target: str | Path,
                                                                                  **({"style": style} if style else {}),
                                                                                  "figure_op": s.op, **{k: v for k, v in s.params.items() if k in ("map_id", "kind")}},
                                                       backend=s.backend, versions=s.versions, file=str(t),
-                                                      sample_id=s.sample_id, map_id=s.params.get("map_id")))
+                                                      sample_id=s.sample_id, map_id=s.params.get("map_id"),
+                                                      display_name=display_name))
 
 
 def record_sheet(project: Project, map_id: str) -> RecipeStep | None:

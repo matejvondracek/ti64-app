@@ -139,6 +139,15 @@ def default_item(kind: str) -> LegendItem:
     return it
 
 
+def default_legends() -> list[dict]:
+    """The legends of a NEW map / image view: the Settings scale bar, or none when Settings > Scale bar is 'None'
+    (fix 6.8.4 item 6)."""
+    fs = _settings_figure()
+    if fs is not None and not getattr(fs, "scale_bar", True):
+        return []
+    return [default_item("scale_bar").model_dump()]
+
+
 def in_region(items: list[LegendItem] | None, extent: tuple[float, float, float, float],
               region: tuple[float, float, float, float] | None) -> list[LegendItem]:
     """Items as fractions of an exported region. extent = (x0, x1, y0, y1) of the whole map (um or px), region =

@@ -28,7 +28,7 @@ from ..project import Project
 from ..settings import IpfKeySetting, load_settings, save_preferences
 from . import dialogs, tiles
 from .export_dialog import export_dialog
-from ..legends import default_item
+from ..legends import default_item, default_legends
 from .history_panel import HISTORY_TIP, compare_block, compare_section, history_section, ops_section
 from .shell import check_interrupted, error, header, sheet_missing
 from .state import GuiState, stable
@@ -295,7 +295,8 @@ def ebsd_page() -> None:
                 "loading_ui": False, "selecting": False}
     viewer: dict = {"v": None}
     tab_vis: list = []                          # (element, tab) shown only on that map tab
-    OP_NAMES = {"recon.run": "reconstruction", "grainsize.run": "grain size"}
+    from ..reorder import NAMES as _STEP_NAMES  # noqa: PLC0415
+    OP_NAMES = {**_STEP_NAMES, "recon.run": "reconstruction", "grainsize.run": "grain size"}
     ui.add_css("""
       .ti64-pixelated img { image-rendering: pixelated; }
       .ti64-label span { font: 600 13px sans-serif; white-space: nowrap; text-shadow: 0 0 3px #fff; }
@@ -311,7 +312,7 @@ def ebsd_page() -> None:
 
     # ---- page layout ------------------------------------------------------------------------------------------
     with ui.row().classes("w-full no-wrap gap-0 items-stretch").style("height: calc(100vh - 56px)"):
-        left = ui.column().classes("h-full gap-0 shrink-0 bg-white border-r").style("width: 360px") \
+        left = ui.column().classes("h-full gap-0 shrink-0 ti-surface border-r").style("width: 360px") \
             .mark("ebsd_left")
         right = ui.column().classes("h-full grow gap-0 min-w-0")
     with left:
@@ -322,6 +323,18 @@ def ebsd_page() -> None:
                 .classes("grow").mark("apply_progress")
             busy_lab = ui.label().classes("text-xs ti-muted whitespace-nowrap")
         busy_row.set_visibility(False)
+        # fix 6.8.4 item 2: results out of date after a map change (when Settings > 'Update dependent results
+        # automatically' is off), with the button that updates them
+        dep_row = ui.row().classes("w-full items-center px-3 py-1 gap-2 no-wrap ti-stale-bar").mark("deps_bar")
+        with dep_row:
+            ui.icon("update", size="18px")
+            dep_lab = ui.label().classes("text-xs grow min-w-0").mark("deps_text")
+            ui.button("Update", icon="sync", on_click=lambda: update_deps()).props("dense no-caps size=sm") \
+                .classes("shrink-0 px-2") \
+                .mark("deps_update").tooltip("Run the out-of-date results of this map again with their own "
+                                            "settings, in order (reconstruction, grains, KAM ..., grain size, "
+                                            "texture, elastic properties)")
+        dep_row.set_visibility(False)
         with ui.row().classes("w-full p-3 gap-2 no-wrap border-t"):
             ui.button("Export", icon="ios_share", on_click=lambda: do_export()).classes("grow").mark("export_btn")
             cmp_btn = ui.button("Compare to original", icon="compare").props("outline").classes("grow") \
@@ -348,7 +361,7 @@ def ebsd_page() -> None:
     cmp_btn.on("pointerleave", js_handler="(e) => { if (e.buttons === 0) (" + release + ")(); }")
 
     with right:
-        with ui.row().classes("w-full items-center gap-2 px-3 py-1 bg-white border-b").style("flex-wrap: wrap"):
+        with ui.row().classes("w-full items-center gap-2 px-3 py-1 ti-surface border-b").style("flex-wrap: wrap"):
             msel = ui.select(opts, value=st["map"], label="Sample / file").classes("w-64") \
                 .props("dense options-dense").mark("ebsd_file").tooltip("Switch to another map of the project "
                                                                         "(grouped by sample)")
@@ -377,7 +390,7 @@ def ebsd_page() -> None:
             ui.space()
             hist_toggle = ui.button(icon="history", on_click=lambda: toggle_history()).props("flat round dense") \
                 .mark("history_toggle").tooltip("Show / hide the History panel (right of the map)")
-        mtabs = ui.tabs().classes("w-full bg-white border-b").props("dense align=left no-caps")
+        mtabs = ui.tabs().classes("w-full ti-surface border-b").props("dense align=left no-caps")
         with mtabs:
             t_alpha = ui.tab("alpha", label="Map", icon="map").mark("mtab_alpha")
             t_beta = ui.tab("beta", label="prior β", icon="hub").mark("mtab_beta")
@@ -389,7 +402,7 @@ def ebsd_page() -> None:
         with ui.row().classes("w-full grow no-wrap gap-0 items-stretch min-h-0"):
             with ui.column().classes("grow gap-0 min-w-0 h-full") as map_col:
                 holder = ui.column().classes("w-full grow gap-0 min-h-0").mark("map_holder")
-                with ui.row().classes("w-full items-center no-wrap gap-3 px-3 bg-white border-t").style("height: 30px"):
+                with ui.row().classes("w-full items-center no-wrap gap-3 px-3 ti-surface border-t").style("height: 30px"):
                     status = ui.label("").classes("text-xs ti-muted truncate grow min-w-0").mark("viewer_status")
                     legend = ui.row().classes("items-center gap-2 no-wrap min-w-0 overflow-hidden shrink") \
                         .style("max-width: 55%").mark("viewer_legend")
@@ -401,7 +414,7 @@ def ebsd_page() -> None:
             with ui.scroll_area().classes("grow h-full") as tex_col:        # phase 6.7: PF / IPF / Elastic tabs
                 tex_box = ui.column().classes("w-full gap-3 p-3").mark("texture_panel")
             tex_col.set_visibility(False)
-            hist_col = ui.column().classes("h-full shrink-0 bg-white border-l gap-0").style("width: 290px") \
+            hist_col = ui.column().classes("h-full shrink-0 ti-surface border-l gap-0").style("width: 290px") \
                 .mark("history_panel")
             with hist_col:
                 with ui.row().classes("w-full items-center px-3 py-2 border-b no-wrap"):
@@ -463,14 +476,81 @@ def ebsd_page() -> None:
             if hooks.get("history"):
                 hooks["history"]()
             refresh_badges()
-            return step
         except Exception as e:  # noqa: BLE001
             error(e, f"{label} failed")
             return None
         finally:
             st["busy"] = False
             busy_row.set_visibility(False)
+        if op in service.MAP_CHANGING_OPS and with_map:          # fix 6.8.4 item 2
+            if load_settings().auto_update:
+                await update_deps(auto=True)
+            else:
+                deps_bar()
+        return step
     run_step = stable(run_step)
+
+    def deps_bar() -> None:
+        """'N results of this map are out of date' + Update (shown when the automatic update is off or failed)."""
+        try:
+            n_ = [s for s in service.out_of_date(p, st["map"]) if not s.stale] if st["map"] else []
+        except Exception:  # noqa: BLE001
+            n_ = []
+        dep_row.set_visibility(bool(n_))
+        if n_:
+            names = sorted({OP_NAMES.get(s.op, s.op) for s in n_})
+            dep_lab.text = (f"{len(n_)} result{'s' if len(n_) > 1 else ''} of this map {'are' if len(n_) > 1 else 'is'}"
+                            f" out of date (the map changed): {', '.join(names)}")
+
+    async def update_deps(auto: bool = False) -> None:
+        """Re-run the results the map change made out of date, in order, with progress (service.update_dependents)."""
+        mid = st["map"]
+        if not mid or st["busy"]:
+            return
+        first = service.out_of_date(p, mid)
+        if not [s for s in first if not s.stale]:
+            dep_row.set_visibility(False)
+            return
+        st["busy"] = True
+        prog_st = {"text": "Updating the results that depend on the map …"}
+        busy_lab.text = prog_st["text"]
+        busy_row.set_visibility(True)
+        dep_row.set_visibility(False)
+        note = ui.notification(prog_st["text"], spinner=True, timeout=None)
+
+        def on_step(k, n, s, _op):
+            prog_st["text"] = f"Updating {k + 1} / {n}: {OP_NAMES.get(s.op, s.op)} ({s.id})"
+        tmr = ui.timer(0.4, lambda: (setattr(note, "message", prog_st["text"]),
+                                     setattr(busy_lab, "text", prog_st["text"])))
+        try:
+            res = await ng_run.io_bound(service.update_dependents, p, mid, None, on_step)
+        except Exception as e:  # noqa: BLE001
+            error(e, "Updating the dependent results failed")
+            res = None
+        finally:
+            tmr.cancel()
+            note.dismiss()
+            st["busy"] = False
+            busy_row.set_visibility(False)
+        if res is not None:
+            names = []
+            for old, new in res["updated"]:
+                try:
+                    names.append(OP_NAMES.get(p.recipe().step(new).op, new))
+                except KeyError:
+                    names.append(new)
+            msg = (("Updated automatically: " if auto else "Updated: ") + ", ".join(names) if names
+                   else "Nothing to update")
+            if res["failed"]:
+                msg += f". Not updated ({len(res['failed'])}): " + "; ".join(f"{i}: {e_}" for i, e_ in res["failed"])
+            ui.notify(msg + (" (Settings: 'Update dependent results automatically' turns this off)" if auto else ""),
+                      type="warning" if res["failed"] else "positive", multi_line=True,
+                      timeout=15000 if res["failed"] else 8000)
+        if hooks.get("history"):
+            hooks["history"]()
+        refresh_badges()
+        deps_bar()
+        await show()
 
     def needs_hint(step) -> None:
         """A step that ran without a sheet value (e.g. the build direction) says what it left out, with a link."""
@@ -666,47 +746,78 @@ def ebsd_page() -> None:
             n.dismiss()
 
     def export_result(step, title: str, variant: str | None = None) -> None:
+        """Figure export (pole figures, IPF figures, elastic, ...): PNG by default, the name built from the figure
+        (fix 6.8.4 items 4, 7: <name>_PF_..., <name>_IPF_figure_..., <name>_E_projection_... / <name>_E_3D_...)."""
+        from ..exportname import name_parts  # noqa: PLC0415
+        from .export_dialog import NameBox  # noqa: PLC0415
+
         folder = gs.get("export_folder") or str(_pictures())
-        with ui.dialog() as dlg, ui.card().classes("w-[34rem] max-w-full gap-3").mark("result_export_dialog"):
+        nm, shown = figure_name(step)
+        fkind = figure_kind(step, variant)
+        with ui.dialog() as dlg, ui.card().classes("w-[36rem] max-w-full gap-3").mark("result_export_dialog"):
             ui.label(f"Export {title}").classes("text-lg font-semibold")
-            fmt = ui.toggle({k: k.upper() for k in service.EXPORT_FORMATS}, value=gs.get("result_fmt") or "png") \
+            fmt = ui.toggle({k: k.upper() for k in service.EXPORT_FORMATS}, value="png") \
                 .props("no-caps rounded unelevated toggle-color=primary").mark("rexp_fmt")
-            dest = ui.input("Save as", value=str(Path(folder) / f"{st['map']}_{step.op.split('.')[0]}"
-                                                f"{'_' + variant if variant else ''}_{step.id}."
-                                                f"{fmt.value}")).classes("w-full").mark("rexp_dest")
+            dpi_ = load_settings().figure.dpi
 
-            fmt.on_value_change(lambda e: dest.set_value(str(Path(dest.value).with_suffix("." + e.value))))
-            ui.label(f"Drawn again by {step.backend} with the figure's settings (Settings: width, DPI). Exports are "
-                     "listed under 'Earlier exports' of the Export dialog.").classes("text-xs ti-muted")
+            def parts_now():
+                from ..ops_repair import is_repaired  # noqa: PLC0415
 
-            async def browse():
-                f_ = await dialogs.save_file("Export as", Path(dest.value).name, str(Path(dest.value).parent),
-                                             [(fmt.value.upper(), f"*.{fmt.value}")])
-                if f_:
-                    dest.value = f_
+                mid = step.params.get("map_id")
+                rep = bool(mid) and step.params.get("region") != "sample" and is_repaired(p, mid)
+                return name_parts(kind=fkind, repaired=rep, fmt=fmt.value, res="width", dpi=dpi_)
 
             async def go():
-                t = Path(dest.value)
+                t = nbx.target()
                 if not t.parent.is_dir():
                     ui.notify(f"Folder {t.parent} does not exist.", type="warning")
                     return
+                t = await nbx.confirm()                     # exists: rename or overwrite (fix 6.8.4 item 7)
+                if t is None:
+                    return
                 dlg.close()
                 gs.set("export_folder", str(t.parent))
-                gs.set("result_fmt", fmt.value)
                 n = ui.notification(f"Exporting {t.name} …", spinner=True, timeout=None)
                 try:
-                    await ng_run.io_bound(service.export_result, p, step.id, fmt.value, t, variant)
+                    await ng_run.io_bound(service.export_result, p, step.id, fmt.value, t, variant, None, shown)
                     ui.notify(f"Exported {t.name} to {t.parent}", type="positive")
                 except Exception as e:  # noqa: BLE001
                     error(e, "Export failed")
                 finally:
                     n.dismiss()
+            nbx = NameBox(gs, folder, nm, "." + fmt.value, parts_now,
+                          lambda: (fmt.value.upper(), f"*.{fmt.value}"), on_enter=go)
+
+            def fmt_changed(e):
+                nbx.set_ext("." + e.value)
+                nbx.refresh()
+            fmt.on_value_change(fmt_changed)
+            ui.label(f"Drawn again by {step.backend} with the figure's settings (Settings: width, DPI). Exports are "
+                     "listed under 'Earlier exports' of the Export dialog.").classes("text-xs ti-muted")
             with ui.row().classes("w-full justify-end"):
-                ui.button("Browse…", icon="folder", on_click=browse).props("outline")
-                ui.space()
                 ui.button("Cancel", on_click=dlg.close).props("flat")
                 ui.button("Export", icon="ios_share", on_click=go).mark("rexp_go")
         dlg.open()
+
+    def figure_name(step) -> tuple[str, str]:
+        """(<name> of a figure export, the name as shown): the map's display name (else the file name); the sample
+        name for a texture / elastic result over the whole sample (fix 6.8.4 item 7)."""
+        from ..sample import display_name, export_stem  # noqa: PLC0415
+
+        mid = step.params.get("map_id") or st["map"]
+        if step.params.get("region") == "sample" and step.sample_id:
+            return step.sample_id, step.sample_id
+        m_ = p.file(mid) if mid else None
+        return export_stem(m_, mid or "figure"), display_name(m_, mid or "figure")
+
+    def figure_kind(step, variant: str | None) -> str:
+        if step.op == "texture.run":
+            return "PF" if (variant or "pf") == "pf" else "IPF_figure"
+        if step.op == "elastic.run":
+            return "E_3D" if variant == "sphere" else "E_projection"
+        base_ = {"recon.figure": "recon_figure", "grainsize.figure": "grain_size_figure"}.get(step.op, "figure")
+        k_ = step.params.get("kind")
+        return f"{base_}_{k_}" if k_ else base_
 
     # ---- viewer helpers ----------------------------------------------------------------------------------------
     ipf_w: dict = {}
@@ -1468,7 +1579,8 @@ def ebsd_page() -> None:
             (saved_ov if t == "alpha" and isinstance(saved_ov, list) else (["beta_gb"] if t == "beta" else []))
         st["ovsel"] = [o for o in (saved_ov or []) if o in ov_av]
         refresh_overlay_menu(ov_av)
-        st["legends"] = [dict(i) for i in (gs.get("legends", m, t) or [default_item("scale_bar").model_dump()])]
+        saved_lg = gs.get("legends", m, t)
+        st["legends"] = [dict(i) for i in (saved_lg if saved_lg is not None else default_legends())]
         gs.set("legends", m, t, st["legends"])
         hist_title.text = f"History · {'prior β map' if t == 'beta' else 'Map'}"
         if hooks.get("history"):
@@ -2146,15 +2258,18 @@ def ebsd_page() -> None:
             # 6a' EXPERIMENTAL scratch repair (fix 6.8.3 item 13, report 1417)
             lr_ = lastp("ebsd.scratch_repair")
             with Section(gs, "scratch", "Scratch repair (experimental)", "healing",
-                         tooltip="EXPERIMENTAL. Fills a scratch from both sides: the prior-β grains next to it are "
-                                 "extended across it (nearest wins), then each point gets the retained β of that grain "
-                                 "or the Burgers variant of its parent that best matches the α outside the scratch. "
-                                 "A recipe step like a cleanup operation: Undo / Ctrl+Z takes it back, the loaded map "
-                                 "is never changed. pymtex only for now.") as ssr:
+                         tooltip="EXPERIMENTAL. Fills a scratch from both sides: prior-β grains along the band "
+                                 "normal from the two band edges (a parent boundary is continued straight across the "
+                                 "band from where it enters to where it leaves), then α continues the laths across "
+                                 "the band (copied along the lath direction of a variant of the filled parent, else "
+                                 "along the band normal; only variants of that parent are kept). A recipe step like "
+                                 "a cleanup operation: Undo / Ctrl+Z takes it back, the loaded map is never "
+                                 "changed. pymtex only for now.") as ssr:
                 ui.label("EXPERIMENTAL. 1) Draw the scratch with the 'line' or 'polyline' tool of the 'tool' list in "
-                         "the map toolbar. 2) Pick it below, set the width, Preview (orange band on the map). "
-                         "3) Apply: needs a prior-β reconstruction of this map. 4) Reconstruct again (section "
-                         "'Prior-β reconstruction') to see the repaired prior-β map.").classes("text-xs ti-muted")
+                         "the map toolbar. 2) Pick it below; Preview shows the band (orange on the map) and the IQ / "
+                         "CI / KAM profile across the line with a suggested width. 3) Apply: needs a prior-β "
+                         "reconstruction of this map; the reconstruction and the other results of the map are then "
+                         "updated automatically (Settings).").classes("text-xs ti-muted")
 
                 def line_options() -> dict:
                     try:
@@ -2191,6 +2306,58 @@ def ebsd_page() -> None:
                     await show()
                 mk.on_value_change(on_mk)
                 sinfo = ui.label("").classes("text-sm").mark("scratch_info")
+                prof_box = ui.column().classes("w-full gap-1").mark("scratch_profile")      # fix 6.8.4 item 1
+
+                def width_warning() -> None:
+                    pr = st.get("scratch_prof")
+                    wl = st.get("scratch_warn")
+                    if not pr or not pr.get("suggested_width_um") or wl is None:
+                        return
+                    sw = pr["scratch_to_um"] - pr["scratch_from_um"]
+                    w_ = float(ssr.v("width_um") or 0)
+                    wide = w_ > 2 * sw and w_ - sw > 2.0
+                    wl.set_text(f"⚠ The band ({w_:g} µm) is much wider than the scratch ({sw:.1f} µm in the "
+                                "profile): good points next to it would be replaced too." if wide else "")
+                    wl.set_visibility(wide)
+
+                async def profile_scratch(a_) -> None:
+                    import base64  # noqa: PLC0415
+
+                    from ..ops_repair import profile, profile_png  # noqa: PLC0415
+
+                    try:
+                        pr = await ng_run.io_bound(profile, p, st["map"], a_.xy)
+                        png = await ng_run.io_bound(profile_png, pr, float(ssr.v("width_um") or 0))
+                    except Exception as e:  # noqa: BLE001
+                        prof_box.clear()
+                        with prof_box:
+                            ui.label(f"Profile not available: {e}").classes("text-xs ti-muted")
+                        return
+                    st["scratch_prof"] = pr
+                    prof_box.clear()
+                    with prof_box:
+                        ui.image("data:image/png;base64," + base64.b64encode(png).decode()).classes("w-full") \
+                            .mark("scratch_profile_img").tooltip(
+                                "Median IQ, CI" + (" and KAM" if pr.get("has_kam") else "") + " across the drawn "
+                                "line (each scaled to its own range); orange = the scratch found in the profile, "
+                                "dashed = the band edges of the width set above" + (
+                                    "" if pr.get("has_kam") else ". KAM: compute it first (section 'KAM / GROD / "
+                                                                 "GOS / GND') to include it"))
+                        sug = pr.get("suggested_width_um")
+                        with ui.row().classes("w-full items-center gap-2 no-wrap"):
+                            ui.label(f"Suggested width: {sug:g} µm (scratch {pr['scratch_from_um']:.1f} to "
+                                     f"{pr['scratch_to_um']:.1f} µm from the line)" if sug else
+                                     "No scratch stands out in the IQ / CI profile across this line.") \
+                                .classes("text-xs grow").mark("scratch_suggest")
+                            if sug:
+                                ui.button("Use", on_click=lambda v=sug: setattr(ssr.fields["width_um"], "value", v)) \
+                                    .props("dense flat no-caps size=sm").mark("scratch_use_width") \
+                                    .tooltip("Set the width to the suggested one")
+                        st["scratch_warn"] = ui.label("").classes("text-xs text-amber-800").mark("scratch_warn")
+                        st["scratch_warn"].set_visibility(False)
+                    width_warning()
+
+                ssr.fields["width_um"].on_value_change(lambda _e: width_warning())
 
                 def scratch_line():
                     a_ = next((a for a in load_annotations(p, st["map"]) if a.id == sline.value), None)
@@ -2215,10 +2382,13 @@ def ebsd_page() -> None:
                     sinfo.set_text(f"Preview: {pv['n_band']:,} points in the band (orange on the map)"
                                    + (f", {pv['n_not_indexed']:,} of them not indexed" if pv["n_not_indexed"] else ""))
                     await show()
+                    await profile_scratch(a_)
 
                 async def clear_preview():
                     st["band"] = None
+                    st["scratch_prof"] = None
                     sinfo.set_text("")
+                    prof_box.clear()
                     await show()
 
                 async def apply_scratch():
@@ -2762,6 +2932,7 @@ def ebsd_page() -> None:
             sec_._caption()
         clean_summaries()
         sheet_info()
+        deps_bar()
 
     async def on_map_change(e):
         await select_map(e.value)

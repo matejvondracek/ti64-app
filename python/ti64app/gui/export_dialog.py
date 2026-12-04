@@ -11,9 +11,9 @@ exports/<id>/, copies it to the chosen file and adds an entry to the export log 
 same settings). What is included (overlays, annotations, the microscope info bar) starts from what the view shows
 (view_state, fix 3.5: what you see is what you get); format and resolution are remembered (gui_state.json).
 
-Fix 6.8.2 item 8: the last 'Save as' path (folder + file name) is remembered PER MAP (per image / mosaic) in the
-project (gui_state.json 'export_path') and proposed next time (another map kind of the same map: the kind in the name
-is swapped); Enter in 'Save as' starts the export; the JSON settings sidecar stays in the project (exports/<id>/,
+Fix 6.8.2 item 8: the folder of the last 'Save as' is remembered PER MAP (per image / mosaic) in the project
+(gui_state.json 'export_path'); fix 6.8.4 item 7: the file name is built from what the export contains (NameBox,
+exportname.py), every export starts as PNG (item 4); Enter in 'Save as' starts the export; the JSON settings sidecar stays in the project (exports/<id>/,
 with the export log entry), not next to the picture. Default names start with the file's display name (item 7)."""
 from __future__ import annotations
 
@@ -64,20 +64,146 @@ SVG_NOTE = ("SVG: real vector graphics. Every measurement is its hexagon (square
 PDF_NOTE = "PDF: figure of this width; the map is embedded at the DPI, overlays, annotations and legends are vector."
 
 
-def remembered_path(mem: dict | None, folder: str, base: str, ext: str, kind: str | None = None) -> Path:
-    """The 'Save as' proposal: the last path exported for this map / image / mosaic (folder + name; extension of the
-    current format) or <folder>/<base><ext>. Another map kind than last time: '_<old kind>' at the end of the name
-    becomes '_<kind>' (else the default name in the remembered folder), so an IPF export never proposes the KAM
-    file. A remembered folder that no longer exists falls back to `folder`."""
-    if not mem or not mem.get("path"):
-        return Path(folder) / (base + ext)
-    r = Path(mem["path"])
-    stem = r.stem
-    old = mem.get("kind")
-    if kind and old and old != kind:
-        stem = stem[: -len(old)] + kind if stem.endswith("_" + old) else base
-    d = r.parent if r.parent.is_dir() else Path(folder)
-    return d / (stem + ext)
+class NameBox:
+    """'Save as' with the file name built from what the export contains (fix 6.8.4 item 7, report 1028): one checkbox
+    per name part that applies (all ticked by default except the colour range; the choice is remembered in
+    gui_state 'export_name_parts'), the name updates at once; once the name is edited by hand it stops updating until
+    'Rebuild name'. The final (safe) name is shown live; an existing file asks: rename (next free number) or
+    overwrite."""
+
+    def __init__(self, gs: GuiState, folder: str, name: str, ext: str, parts_fn, types_fn, tooltip: str = "",
+                 on_enter=None):
+        self.gs, self.folder, self.name, self.ext = gs, folder, name, ext
+        self.parts_fn, self.types_fn = parts_fn, types_fn
+        self.ticked: dict[str, bool] = dict(gs.get("export_name_parts") or {})
+        self.manual = False
+        self._setting = False
+        self.short = False
+        with ui.row().classes("w-full items-end gap-2 no-wrap"):
+            self.dest = ui.input("Save as", value="").classes("grow").mark("exp_dest") \
+                .tooltip((tooltip + " " if tooltip else "") + "Enter exports.")
+            ui.button("Browse…", icon="folder", on_click=self._browse).props("outline").mark("exp_browse")
+        with ui.row().classes("w-full items-center gap-x-1 gap-y-0 no-wrap"):
+            ui.label("Name parts").classes("text-xs ti-muted shrink-0 w-24")
+            self.box = ui.row().classes("grow items-center gap-x-2 gap-y-0").mark("exp_name_parts")
+        with ui.row().classes("w-full items-center gap-2 no-wrap"):
+            self.final = ui.label().classes("text-xs grow break-all").mark("exp_final_name")
+            self.rebuild_btn = ui.button("Rebuild name", icon="autorenew", on_click=self.rebuild) \
+                .props("flat dense no-caps size=sm").mark("exp_rebuild_name") \
+                .tooltip("Build the name from the ticked parts again (your typed name is replaced)")
+        self.dest.on_value_change(self._typed)
+        if on_enter is not None:
+            self.dest.on("keydown.enter", on_enter)
+        self.refresh()
+
+    # parts -------------------------------------------------------------------------------------------------------
+    def refresh(self, _=None) -> None:
+        """Parts may change (format, resolution, region, overlays ...): redraw the boxes, rebuild the name unless it
+        was typed by hand (then only the extension follows the format)."""
+        from ..exportname import PART_LABELS  # noqa: PLC0415
+
+        parts = self.parts_fn()
+        self.box.clear()
+        with self.box:
+            for pt in parts:
+                cb = ui.checkbox(pt.text, value=self.ticked.get(pt.key, pt.default)).props("dense") \
+                    .classes("text-xs").mark(f"exp_part_{pt.key}")
+                cb.tooltip(f"{PART_LABELS.get(pt.key, pt.key)} in the file name"
+                           + (" (off by default)" if not pt.default else ""))
+                cb.on_value_change(lambda e, k=pt.key: self._tick(k, bool(e.value)))
+            if not parts:
+                ui.label("none apply").classes("text-xs ti-muted")
+        if self.manual:
+            self._set(str(Path(self.dest.value or "x").with_suffix(self.ext)))
+            self._show()
+        else:
+            self.rebuild()
+
+    def _tick(self, key: str, v: bool) -> None:
+        self.ticked[key] = v
+        self.gs.set("export_name_parts", dict(self.ticked))
+        if not self.manual:
+            self.rebuild()
+
+    def rebuild(self, _=None) -> None:
+        from ..exportname import compose  # noqa: PLC0415
+
+        cur = Path(self.dest.value) if self.dest.value else None
+        folder = cur.parent if cur is not None and str(cur.parent) not in ("", ".") else Path(self.folder)
+        path, self.short = compose(folder, self.name, self.parts_fn(), self.ticked, self.ext)
+        self.manual = False
+        self._set(str(path))
+        self._show()
+
+    def set_ext(self, ext: str) -> None:
+        self.ext = ext
+
+    # typing ------------------------------------------------------------------------------------------------------
+    def _set(self, v: str) -> None:
+        self._setting = True
+        try:
+            self.dest.value = v
+        finally:
+            self._setting = False
+
+    def _typed(self, _=None) -> None:
+        if self._setting:
+            return
+        self.manual = True
+        self._show()
+
+    async def _browse(self) -> None:
+        f = await dialogs.save_file("Export as", Path(self.dest.value).name, str(Path(self.dest.value).parent),
+                                    [self.types_fn()])
+        if f:
+            self.manual = True
+            self._set(f)
+            self._show()
+
+    def target(self) -> Path:
+        """The file that will be written: safe name, the format's extension, at most 250 characters."""
+        from ..exportname import fit_path, safe_name  # noqa: PLC0415
+
+        d = Path(self.dest.value or "export")
+        stem = safe_name(d.stem if d.suffix.lower() in (".png", ".tif", ".tiff", ".svg", ".pdf", ".jpg") else d.name)
+        if self.manual:
+            stem, self.short = fit_path(d.parent, stem, "", self.ext)
+        return d.parent / (stem + self.ext)
+
+    def _show(self) -> None:
+        t = self.target()
+        self.final.text = (f"File name: {t.name}"
+                           + (" · typed by hand (name parts not applied)" if self.manual else "")
+                           + (" · name shortened so the path stays within 250 characters" if self.short else ""))
+        self.rebuild_btn.set_visibility(self.manual)
+
+    async def confirm(self) -> Path | None:
+        """The target; if the file exists ask: rename (next free number) or overwrite. None = back to the dialog."""
+        from ..exportname import next_free  # noqa: PLC0415
+
+        t = self.target()
+        if not t.exists():
+            return t
+        nxt = next_free(t)
+        with ui.dialog() as d2, ui.card().classes("w-[32rem] gap-3").mark("exp_exists"):
+            ui.label(f"{t.name} already exists").classes("text-lg font-semibold")
+            ui.label(f"in {t.parent}. Rename the new file to {nxt.name}, or overwrite the existing one?") \
+                .classes("text-sm")
+            with ui.row().classes("w-full justify-end gap-2"):
+                ui.button("Back", on_click=lambda: d2.submit("")).props("flat").mark("exp_exists_back")
+                ui.button("Overwrite", icon="warning", on_click=lambda: d2.submit("overwrite")) \
+                    .props("outline color=negative").mark("exp_exists_overwrite")
+                ui.button(f"Rename to {nxt.name}", icon="drive_file_rename_outline",
+                          on_click=lambda: d2.submit("rename")).mark("exp_exists_rename")
+        ans = await d2
+        if ans == "overwrite":
+            return t
+        if ans == "rename":
+            self.manual = True
+            self._set(str(nxt))
+            self._show()
+            return nxt
+        return None
 
 
 def fmt_bytes(n: float) -> str:
@@ -139,6 +265,7 @@ async def export_dialog(p: Project, gs: GuiState, kind: str, run_step, map_id: s
     {overlays, annotations, info_strip} = what the view shows; the Include boxes start from it (what you see is what
     you get). run_step is not used for the export itself (exports are not recipe steps)."""
     last = {**DEFAULTS, **(gs.get("export", kind) or {})}
+    last["format"] = "png"        # fix 6.8.4 item 4 (report 1013): every export starts as PNG, not the last format
     vs_ = view_state or {}
     shown = {"overlays": bool(vs_.get("overlays", bool(overlays))), "annotations": bool(vs_.get("annotations", True)),
              "info_strip": bool(vs_.get("info_strip", True))}
@@ -149,23 +276,31 @@ async def export_dialog(p: Project, gs: GuiState, kind: str, run_step, map_id: s
     legends = legends or []
     is_map = kind == "map"
     mkind = (layer or {}).get("kind", "map") if is_map else None
+    # fix 6.8.4 item 7: <name> = the display name (else the file name); a mosaic combines images: the sample name
+    repaired = False
     if is_map:
         sample_id = p.sample_of(map_id)
         mfile = p.file(map_id)
-        base = f"{export_stem(mfile, map_id)}_{mkind}"
+        base = export_stem(mfile, map_id)
         mem_key = map_id
+        from ..ops_repair import is_repaired  # noqa: PLC0415
+
+        repaired = is_repaired(p, map_id)
+        shown_name = display_name(mfile, map_id)
     elif kind == "mosaic":
         mfile = None
-        base = f"mosaic_{detector}"
+        base = sample_id or "mosaic"
         mem_key = f"mosaic:{stitch_step}:{detector}"
+        shown_name = f"{sample_id or ''} {detector} mosaic".strip()
     else:
         key = str(Path(image).absolute()).lower() if image else ""
         mfile = next((m for m in p.files() if m.file.lower() == key), None) if image else None
         base = export_stem(mfile, Path(image).stem) if image else "image"
         mem_key = mfile.id if mfile is not None else f"image:{image}"
-    if sample_id and not base.startswith(sample_id):
-        base = f"{sample_id}_{base}"
-    start = remembered_path(gs.get("export_path", mem_key), folder, base, EXT.get(last["format"], ".png"), mkind)
+        shown_name = display_name(mfile, Path(image or "image").name)
+    mem = gs.get("export_path", mem_key)                  # the folder of the last export of this map / image
+    if mem and mem.get("path") and Path(mem["path"]).parent.is_dir():
+        folder = str(Path(mem["path"]).parent)
     hexgrid = bool(geometry.get("hex"))
     with ui.dialog() as dlg, ui.card().classes("w-[40rem] max-w-full gap-3").mark("export_dialog"):
         ui.label("Export " + (display_name(mfile, map_id) if is_map else f"{detector} mosaic" if kind == "mosaic"
@@ -254,17 +389,26 @@ async def export_dialog(p: Project, gs: GuiState, kind: str, run_step, map_id: s
         legends_text()
         if strip is not None:
             strip.on_value_change(legends_text)
-        with ui.row().classes("w-full items-end gap-2 no-wrap"):
-            dest = ui.input("Save as", value=str(start)).classes("grow").mark("exp_dest") \
-                .tooltip((f"Proposed: the last export of this {'map' if is_map else kind} (folder and name). "
-                          if gs.get("export_path", mem_key) else "") + "Enter exports.")
+        def name_parts_now() -> list:
+            from ..exportname import map_parts, name_parts  # noqa: PLC0415
 
-            async def browse():
-                f = await dialogs.save_file("Export as", Path(dest.value).name, str(Path(dest.value).parent),
-                                            [TYPES[fmt.value]])
-                if f:
-                    dest.value = f
-            ui.button("Browse…", icon="folder", on_click=browse).props("outline").mark("exp_browse")
+            r_ = res.value if fmt.value not in VECTOR_FORMATS else "width"
+            if is_map:
+                reg = region.value if region else "map"
+                return map_parts(layer or {}, overlays=overlays if (ov is not None and ov.value) else [],
+                                 annotations=bool(ann is not None and ann.value), legends=legends, region=reg,
+                                 roi_name=(rois or {}).get(reg), crop=False, fmt=fmt.value, res=r_,
+                                 dpi=dpi.value, repaired=repaired, px_w=pw.value)
+            sb = next((i for i in legends if i.get("kind") == "scale_bar"), None)
+            with_strip = strip is not None and strip.value
+            return name_parts(kind=f"{detector}_mosaic" if kind == "mosaic" else None,
+                              scale_bar=("app" if with_strip else (sb.get("style") or "app") if sb else None),
+                              legend=False, fmt=fmt.value, res=r_, dpi=dpi.value, px_w=pw.value)
+
+        nb = NameBox(gs, folder, base, EXT.get(last["format"], ".png"), name_parts_now, lambda: TYPES[fmt.value],
+                     tooltip=(f"Folder of the last export of this {'map' if is_map else kind}; the name is built "
+                              "from what the export contains (ticked parts below)."))
+        dest = nb.dest
 
         def region_um() -> tuple[float, float]:
             if not is_map:
@@ -423,9 +567,11 @@ async def export_dialog(p: Project, gs: GuiState, kind: str, run_step, map_id: s
         ph.on_value_change(h_typed)
 
         def fix_ext():
-            d = Path(dest.value)
-            dest.value = str(d.with_suffix(EXT[fmt.value]))
+            nb.set_ext(EXT[fmt.value])
+            nb.refresh()
         fmt.on_value_change(fix_ext)
+        for w in (res, dpi, pw, *(x for x in (region, ov, ann, strip) if x is not None)):
+            w.on_value_change(nb.refresh)
         info = ui.label().classes("text-xs ti-muted")
         info.text = (("PNG / TIFF keep the pixel size in the file; SVG is vector graphics, PDF a figure drawn by the "
                       "backend renderer. " if is_map else "") + "The export settings (JSON, with the pixel size) are "
@@ -509,7 +655,7 @@ async def export_dialog(p: Project, gs: GuiState, kind: str, run_step, map_id: s
 
         async def go():
             c = choices()
-            target = Path(dest.value)
+            target = nb.target()
             if not target.parent.is_dir():
                 ui.notify(f"Folder {target.parent} does not exist.", type="warning")
                 return
@@ -527,13 +673,17 @@ async def export_dialog(p: Project, gs: GuiState, kind: str, run_step, map_id: s
                             res.value = "width"
                             dpi.value = max(600, int(dpi.value or 600))
                         c = choices()
-                        target = Path(dest.value)
+                        target = nb.target()
             gs.set("export", kind, {k: v for k, v in c.items() if k in DEFAULTS})
             s = size()
             if not is_map and (state.get("est") or {}).get("level") == "refuse":
                 ui.notify("This size cannot be exported: press 'Use 1/2', 'Use 1/4', 'Use 1/8' or 'Use BigTIFF "
                           "(tiled)' in this dialog.", type="warning")
                 return
+            ok = await nb.confirm()                         # exists: rename or overwrite (fix 6.8.4 item 7)
+            if ok is None:
+                return
+            target = ok
             dlg.close()
             if c["res"] == "px":                            # an exact pixel width = a figure / resize of that width
                 c["res"], c["dpi"], c["width_mm"] = "width", 300, s["W"] / 300 * 25.4
@@ -551,7 +701,7 @@ async def export_dialog(p: Project, gs: GuiState, kind: str, run_step, map_id: s
                 op = "sem.export"
             gs.set("export_folder", str(target.parent))           # remembered per project (fix 3.3)
             gs.set("export_path", mem_key, {"path": str(target), "kind": mkind})     # per map (fix 6.8.2 item 8)
-            await run_export(p, op, prm, target)
+            await run_export(p, op, prm, target, display_name=shown_name)
         dest.on("keydown.enter", go)                              # Enter in 'Save as' = Export
 
         earlier = [e for e in reversed(exportlog.load(p.root))
@@ -574,7 +724,7 @@ async def export_dialog(p: Project, gs: GuiState, kind: str, run_step, map_id: s
         async def again(e):
             dlg.close()
             t = Path(e.file) if e.file else Path(dest.value).with_suffix(EXT.get(e.params.get("format", "png"), ".png"))
-            await run_export(p, e.op, e.params, t, e.backend)
+            await run_export(p, e.op, e.params, t, e.backend, display_name=e.display_name or shown_name)
         with ui.row().classes("w-full justify-end"):
             ui.button("Cancel", on_click=dlg.close).props("flat").mark("exp_cancel")
             state["btn"] = ui.button("Export", icon="ios_share", on_click=go).mark("run_export")
@@ -583,11 +733,12 @@ async def export_dialog(p: Project, gs: GuiState, kind: str, run_step, map_id: s
     dlg.open()
 
 
-async def run_export(p: Project, op: str, params: dict, target: Path, backend: str | None = None) -> None:
+async def run_export(p: Project, op: str, params: dict, target: Path, backend: str | None = None,
+                     display_name: str = "") -> None:
     """Run one export (not a recipe step) with a spinner, copy it to `target`, log it; say where it went."""
     n = ui.notification(f"Exporting {target.name} …", spinner=True, timeout=None)
     try:
-        res = await ng_run.io_bound(service.export, p, op, params, backend, target)
+        res = await ng_run.io_bound(service.export, p, op, params, backend, target, display_name)
     except Exception as e:  # noqa: BLE001
         error(e, "Export failed")
         return

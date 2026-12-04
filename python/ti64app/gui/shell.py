@@ -17,7 +17,7 @@ from ..settings import (FigureStyle, IpfKeySetting, Paths, find_settings_file, l
                         preferences_path, save_preferences)
 from . import dialogs
 from .state import SAVE, STATE, autosave, current_project, log, open_project, plain_error
-from .theme import apply_theme
+from .theme import apply_dark, apply_theme
 from .tips import tip
 
 TABS = [("Files", "/files", "folder"), ("View", "/view", "image_search"), ("EBSD", "/ebsd", "grain"),
@@ -777,10 +777,12 @@ def _scale_bar_settings(s, save) -> None:
     corners = {"bottom-left": "bottom left", "bottom-right": "bottom right", "top-left": "top left",
                "top-right": "top right"}
     with ui.column().classes("ti-card w-full p-3 gap-1").mark("settings_scale_bar"):
-        ui.label("Scale bar (default for new maps and images)").classes("font-semibold")
+        ui.label("Scale bar (default for every new map, image and export)").classes("font-semibold")
         with ui.row().classes("w-full no-wrap gap-3 items-start"):
             with ui.column().classes("gap-1 grow"):
-                style = ui.radio(SCALE_BAR_STYLES, value=sbs.style).props("dense").classes("text-sm") \
+                # fix 6.8.4 item 6: 'none' = new maps and images start without a scale bar (Settings.figure.scale_bar)
+                style = ui.radio({"none": "None (no scale bar)", **SCALE_BAR_STYLES},
+                                 value=sbs.style if s.figure.scale_bar else "none").props("dense").classes("text-sm") \
                     .mark("set_sb_style")
                 with ui.row().classes("items-end gap-2"):
                     length = ui.number("bar length [µm]", value=sbs.length_um, min=0, step=1, format="%.4g") \
@@ -823,7 +825,8 @@ def _scale_bar_settings(s, save) -> None:
             prev.set_source("data:image/png;base64," + base64.b64encode(buf.getvalue()).decode())
 
         def upd(_=None, style_changed: bool = False):
-            new_style = style.value
+            s.figure.scale_bar = style.value != "none"
+            new_style = style.value if style.value != "none" else s.figure.scale_bar_style.style
             opacity = None if style_changed else float(op.value)     # a new style starts at its own opacity
             if opacity is not None and abs(opacity - DEFAULT_OPACITY[new_style]) < 1e-9:
                 opacity = None
@@ -838,11 +841,13 @@ def _scale_bar_settings(s, save) -> None:
                 op.value = DEFAULT_OPACITY[new_style]
             save()
             draw()
+            prev.set_visibility(s.figure.scale_bar)
         style.on_value_change(lambda e: upd(style_changed=True))
         for w in (length, corner, size):
             w.on_value_change(upd)
         op.on("change", lambda e: upd())
         draw()
+        prev.set_visibility(s.figure.scale_bar)
 
 
 def settings_dialog(p: Project | None) -> None:
@@ -940,7 +945,6 @@ def _settings_body(s, status, p: Project | None) -> None:
             lw = ui.number("boundary line width [pt]", value=f.boundary_line_width, step=0.25, min=0.1).classes("w-44")
             bc = ui.input("boundary colour", value=f.boundary_color).classes("w-32")
         with ui.row().classes("items-end gap-2"):
-            sb = ui.checkbox("scale bar", value=f.scale_bar)
             width = ui.number("figure width [cm]", value=f.width_cm, step=0.5, min=1).classes("w-40")
             dpi = ui.number("resolution [DPI]", value=f.dpi, step=50, min=72).classes("w-36")
         # fix 6.8.1 item 5: default colour of not-indexed points (each map can choose its own in 'Map colours')
@@ -976,18 +980,45 @@ def _settings_body(s, status, p: Project | None) -> None:
             try:
                 s.figure = FigureStyle.model_validate({**s.figure.model_dump(), **dict(
                     colormap_scalar=cms.value, colormap_kam=cmk.value, boundary_line_width=float(lw.value or 1),
-                    boundary_color=bc.value or "k", scale_bar=sb.value, width_cm=float(width.value or 12),
+                    boundary_color=bc.value or "k", scale_bar=s.figure.scale_bar, width_cm=float(width.value or 12),
                     dpi=int(dpi.value or 600), not_indexed_color=ni_choice(), untransformed_color=un.value or "grey",
                     filled_noise=bool(fn.value))})
             except Exception as e:  # noqa: BLE001
                 error(e)
                 return
             save()
-        for w in (cms, cmk, lw, bc, sb, width, dpi, ni, ni_c, un, fn):
+        for w in (cms, cmk, lw, bc, width, dpi, ni, ni_c, un, fn):
             w.on_value_change(upd_style)
         ui.label("parula is a MATLAB colour map; pymtex draws viridis instead.").classes("text-xs ti-muted")
 
     _scale_bar_settings(s, save)
+
+    # fix 6.8.4 items 2, 5: theme of the app window; dependent results follow a changed map
+    with ui.column().classes("ti-card w-full p-3 gap-1").mark("settings_app"):
+        ui.label("App").classes("font-semibold")
+        with ui.row().classes("items-center gap-3"):
+            ui.label("Theme").classes("text-sm w-16")
+            th = ui.toggle({"system": "System (Windows)", "light": "Light", "dark": "Dark"}, value=s.theme) \
+                .props("no-caps rounded unelevated toggle-color=primary dense").mark("settings_theme")
+        ui.label("The colours of the app window, its dialogs and the Claude panel. Maps, figures and exports keep "
+                 "their own colours (white figure backgrounds stay white). System follows the Windows setting "
+                 "(Settings > Personalisation > Colours).").classes("text-xs ti-muted")
+
+        def on_theme(e):
+            s.theme = e.value or "system"
+            save()
+            apply_dark(s.theme)
+        th.on_value_change(on_theme)
+        au = ui.checkbox("Update dependent results automatically", value=s.auto_update).mark("settings_auto_update")
+        ui.label("When a step changes a map (cleanup, scratch repair, load again), the results that depend on it — "
+                 "reconstruction, grains, KAM / GROD / GOS / GND, grain size, texture, elastic properties — run again "
+                 "with their own settings, with progress. Off: they are marked stale and the EBSD tab shows an "
+                 "'Update' button above Export.").classes("text-xs ti-muted")
+
+        def on_au(e):
+            s.auto_update = bool(e.value)
+            save()
+        au.on_value_change(on_au)
     _claude_settings(s, save)
 
     with ui.column().classes("ti-card w-full p-3 gap-1").mark("settings_paths"):

@@ -38,6 +38,7 @@ class ExportEntry(BaseModel):
     map_id: str | None = None
     seconds: float = 0.0
     migrated: bool = False             # moved from an old recipe (fix 3.4)
+    display_name: str = ""             # the map / file name as shown in the app when exported (fix 6.8.4 item 8)
 
     def label(self) -> str:
         prm = self.params

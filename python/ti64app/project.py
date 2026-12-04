@@ -190,6 +190,14 @@ class Project:
         n = migrate_views(self.root)                    # figures drawn from results are view state (fix 6.7.1)
         if n:
             done.append(f"{n} grain-size figure step(s) moved from the recipe to the view settings (views.json)")
+        try:
+            from .viewstate import pin_old_ipf_keys  # noqa: PLC0415
+
+            n = pin_old_ipf_keys(self)                  # alpha IPF default changed (fix 6.8.4 item 3)
+            if n:
+                done.append(f"{n} map(s) keep their alpha IPF key (the default is now ipfTSLKey)")
+        except Exception:  # noqa: BLE001  (never blocks opening a project)
+            pass
         return done
 
     # -- state --------------------------------------------------------------------------------

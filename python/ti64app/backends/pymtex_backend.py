@@ -357,6 +357,47 @@ class PymtexBackend(PymtexTexture, PymtexAnalysis):
             fit[a:b][ok] = score[np.arange(n), best][ok]
         return out_q, fit
 
+    def burgers_variant_ids(self, handle, parent_quat, quat):
+        """Which Burgers variant of its parent each alpha orientation is (base.AnalysisBackend): index 0-11 into
+        orientation.variants(orientation.Burgers(beta, alpha), parent) and the angle to it (deg)."""
+        from mtex import orientation  # noqa: PLC0415
+
+        from ..phases import ALPHA, BETA  # noqa: PLC0415
+        from .pymtex_recon import _phase_cs, with_parent_phase  # noqa: PLC0415
+        from .pymtex_texture import _orient  # noqa: PLC0415
+
+        e = with_parent_phase(self._map_or_grains_ebsd(handle))
+        csA, csB = _phase_cs(e, ALPHA), _phase_cs(e, BETA)
+        p2c = orientation.Burgers(csB, csA)
+        P = np.asarray(parent_quat, float).reshape(-1, 4)
+        Q = np.asarray(quat, float).reshape(-1, 4)
+        m = P.shape[0]
+        ids, ang = np.full(m, -1, np.int64), np.full(m, np.nan)
+        for a in range(0, m, 8000):
+            b = min(m, a + 8000)
+            n = b - a
+            V = orientation.variants(p2c, _orient(P[a:b], csB))                    # (n * 12) row-major
+            Vq = np.stack([_arr(V.a), _arr(V.b), _arr(V.c), _arr(V.d)], -1).reshape(-1, 4)
+            Qr = np.repeat(Q[a:b], 12, axis=0)
+            A = np.degrees(_arr(_orient(Vq, csA).angle(_orient(Qr, csA)))).reshape(n, 12)
+            ids[a:b] = np.argmin(A, axis=1)
+            ang[a:b] = A[np.arange(n), ids[a:b]]
+        return ids, ang
+
+    def misorientation_deg(self, handle, phase, qa, qb):
+        """Angle (deg) between orientations qa and qb (n, 4) of one phase, with its crystal symmetry."""
+        from .pymtex_recon import _phase_cs, with_parent_phase  # noqa: PLC0415
+        from .pymtex_texture import _orient  # noqa: PLC0415
+
+        cs = _phase_cs(with_parent_phase(self._map_or_grains_ebsd(handle)), phase)
+        A = np.asarray(qa, float).reshape(-1, 4)
+        B = np.asarray(qb, float).reshape(-1, 4)
+        out = np.full(A.shape[0], np.nan)
+        for a in range(0, A.shape[0], 50000):
+            b = min(A.shape[0], a + 50000)
+            out[a:b] = np.degrees(_arr(_orient(A[a:b], cs).angle(_orient(B[a:b], cs))))
+        return out
+
     def replace_points(self, handle, idx, quat, phase, flag):
         """New map with the points idx (file order) set (base.AnalysisBackend); the input map is not changed."""
         w = self._get(handle).copy()

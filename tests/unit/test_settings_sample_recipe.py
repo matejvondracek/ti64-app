@@ -17,7 +17,7 @@ JU02 = "EBM_Ti64_JU02_C_Area 3_OIM Map 1_Rescan_Rescan_cleaned.ang"
 def test_settings_defaults():
     s = Settings()
     assert s.backend == "pymtex"
-    assert s.figure.ipf["Ti (alpha)"].key == "ipfHKLKey"
+    assert s.figure.ipf["Ti (alpha)"].key == "ipfTSLKey"      # default since fix 6.8.4 item 3
 
 
 def test_settings_from_toml_and_preferences(tmp_path, monkeypatch):

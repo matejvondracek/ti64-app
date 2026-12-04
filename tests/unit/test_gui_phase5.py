@@ -65,7 +65,7 @@ async def test_viewer_layer_overlay_and_export_dialog(gproj, tmp_path):
     assert all(s.op != "export.map" for s in gproj.recipe().steps)       # exports are not recipe steps (fix 3.4)
     e = exportlog.load(gproj.root)[-1]                                    # ... but logged
     assert e.op == "export.map" and e.params["overlays"] == ["hagb"] and e.file == str(target)
-    assert e.params["layer"]["ipf_keys"]["Ti (alpha)"]["key"] == "ipfHKLKey"
+    assert e.params["layer"]["ipf_keys"]["Ti (alpha)"]["key"] == "ipfTSLKey"      # default since fix 6.8.4 item 3
     assert target.is_file() and not target.with_suffix(".json").exists()     # JSON in the project (fix 6.8.2)
     assert (gproj.root / e.sidecar).is_file()
     assert gproj.gui_state()["export"]["map"]["format"] == "png"           # last choices remembered

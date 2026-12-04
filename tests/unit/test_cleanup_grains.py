@@ -6,6 +6,7 @@ from ti64app.backends import get_backend
 from ti64app.backends.base import (BURGERS_TYPES, CLEANUP_PRESETS, CleanupParams, GrainParams, LoadParams,
                                    MapParams, cleanup_params_for)
 from ti64app.backends.hexgrid import dilation_fill, neighbour_table
+from ti64app import service  # noqa: F401,E402  (first: ops_ebsd alone is a circular import)
 from ti64app.ops_ebsd import BoundaryParams, classify_boundaries
 
 

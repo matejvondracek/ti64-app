@@ -1,13 +1,19 @@
-"""EXPERIMENTAL scratch repair (fix 6.8.3 item 13, report 1417): op ebsd.scratch_repair.
+"""EXPERIMENTAL scratch repair (fix 6.8.3 item 13, report 1417; method rewritten in fix 6.8.4 item 1, report 0813):
+op ebsd.scratch_repair.
 
 A map step like a cleanup operation: it works on the CURRENT map of the map id and its newest prior-beta
 reconstruction, and produces a new current map in which only the points of the band along the drawn scratch are
-replaced (scratch.py: parent grain extended across the band from both sides, nearest wins; then the retained beta
-of the parent or the Burgers variant of the parent that best matches the alpha neighbours outside the band). The input
-map is never changed: the band's original points are kept in the step's 'original' output, Undo removes the step,
-and later steps (grains, a new reconstruction) use the repaired map. Repaired points carry cleanup flag
-FLAG_REPAIRED and prop 'repaired' = 1 (legend entry and count on the map; 'exclude_from_statistics' leaves them out
-of texture / elastic results). pymtex only until the user approves the method (then MATLAB, CLAUDE.md).
+replaced (repair_band):
+  1. parents (prior-beta grains) are filled along the band normal from the two band edges; where the edges differ,
+     the parent boundary is continued straight across the band from its entry to its exit point (scratch.py);
+  2. alpha continues the laths across the band: each band point copies the orientation of the first unrepaired
+     point along the lath direction of a variant of its parent (that point must be that variant of the same parent),
+     else along the band normal from its own side (another parent's alpha there is replaced by the closest variant of
+     the filled parent, retained beta of the same parent is copied). Only variants of the filled parent are kept.
+The input map is never changed: the band's original points are kept in the step's 'original' output, Undo removes the
+step, and the steps that depend on the map (reconstruction, grains, KAM, ...) are updated automatically afterwards
+(service.update_dependents, fix 6.8.4 item 2). Repaired points carry cleanup flag FLAG_REPAIRED and prop 'repaired' =
+1. pymtex only until the user approves the method (then MATLAB, CLAUDE.md).
 """
 from __future__ import annotations
 
@@ -20,20 +26,22 @@ from .ops_ebsd import resolve_source, step_npz
 from .service import OpContext, latest_step, op
 
 FLAG_REPAIRED = 7          # cleanup flag (after the FLAG_* codes of pymtex_backend.py)
+METHOD = "normal_parents+lath_alpha (fix 6.8.4)"
 
 
 class ScratchRepairParams(BaseModel):
     map_id: str
     polyline: list[tuple[float, float]]             # the scratch, map coordinates (um), >= 2 points
     width_um: float = Field(..., gt=0, le=100)
-    search_um: float = Field(5.0, gt=0, le=100)      # how far beyond the band edge parents / neighbours are taken
-    k_neighbours: int = Field(6, ge=1, le=30)
+    search_um: float = Field(5.0, gt=0, le=100)      # how far beyond the band edge parents / sources are looked for
     # only parent grains at least this large fill the band: the reconstruction breaks the damaged fringe next to a
     # scratch into many small wrong parent grains, which would otherwise be extended across it
     min_parent_um2: float = Field(50.0, ge=0)
+    variant_tol_deg: float = Field(5.0, gt=0, le=15)  # an alpha point is 'variant v of its parent' within this angle
     exclude_from_statistics: bool = False           # leave repaired points out of texture / elastic results
     source: str | None = None                       # filled in: the map step repaired
     recon: str | None = None                        # filled in: the reconstruction used
+    method: str = METHOD                            # filled in: the method version (recorded)
     experimental: bool = True                       # label (recipe, History)
 
     @field_validator("polyline")
@@ -44,28 +52,274 @@ class ScratchRepairParams(BaseModel):
         return v
 
 
-def preview(project, map_id: str, polyline, width_um: float) -> dict:
-    """Points of the band on the current map (no backend, nothing recorded): count and how many are not indexed."""
+def _current(project, map_id: str):
     from .recipe import current_map_step  # noqa: PLC0415
 
     s = current_map_step(project.recipe().steps, map_id)
     if s is None:
         raise KeyError(f"map {map_id!r} is not loaded yet")
+    return s
+
+
+def preview(project, map_id: str, polyline, width_um: float) -> dict:
+    """Points of the band on the current map (no backend, nothing recorded): count and how many are not indexed."""
+    s = _current(project, map_id)
     with np.load(project.root / s.outputs["ebsd"].path, allow_pickle=False) as z:
         m = sc.band_mask(z["x"], z["y"], polyline, width_um)
         ni = int((m & (z["phase"] == 0)).sum())
     return {"n_band": int(m.sum()), "n_not_indexed": ni, "source": s.id}
 
 
-@op("ebsd.scratch_repair", ScratchRepairParams, uses_backend=True)
-def _scratch_repair(ctx: OpContext) -> None:
-    """EXPERIMENTAL. Repairs the points along a drawn scratch (polyline + width, um) from both sides: each band point
-    gets the prior-beta grain of the nearest point outside the band (newest reconstruction of this map), then the
-    retained beta of that grain or the Burgers variant of its parent orientation that best matches the alpha
-    neighbours outside the band in the same parent grain. Produces a new current map; the input map stays as it is.
-    Reconstruct again afterwards to see the effect on the prior-beta map. pymtex only for now."""
+def profile(project, map_id: str, polyline, half_um: float = 20.0) -> dict:
+    """IQ / CI (and KAM when a current KAM map exists) across the drawn line and the suggested band width
+    (scratch.width_profile; fix 6.8.4 item 1)."""
+    s = _current(project, map_id)
+    with np.load(project.root / s.outputs["ebsd"].path, allow_pickle=False) as z:
+        x, y = z["x"], z["y"]
+        props = {k: z[f"prop_{k}"].astype(float) for k in ("iq", "ci") if f"prop_{k}" in z.files}
+    kam_steps = [t for t in project.recipe().steps if t.op == "map.compute" and not t.stale
+                 and t.params.get("map_id") == map_id and t.params.get("kind") == "kam"
+                 and t.params.get("source") == s.id]
+    kam = kam_steps[-1] if kam_steps else None
+    if kam is not None:
+        try:
+            with np.load(project.root / kam.outputs["values"].path, allow_pickle=False) as z:
+                v = z["values"].astype(float)
+            if v.size == x.size:
+                props["kam"] = v
+        except (KeyError, OSError, ValueError):
+            pass
+    out = sc.width_profile(x, y, polyline, props, half_um=half_um)
+    out["has_kam"] = "kam" in props
+    return out
+
+
+def profile_png(prof: dict, width_um: float | None = None) -> bytes:
+    """Small figure of the profile (each property scaled to its own range) with the suggested scratch and the band."""
+    import io  # noqa: PLC0415
+
+    import matplotlib  # noqa: PLC0415
+
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt  # noqa: PLC0415
+
+    t = np.asarray(prof["t_um"])
+    fig, ax = plt.subplots(figsize=(4.6, 2.0), dpi=110)
+    cols = {"iq": "#2563eb", "ci": "#15803d", "kam": "#b45309"}
+    for k, v in prof["profile"].items():
+        v = np.asarray(v, float)
+        if not np.isfinite(v).any():
+            continue
+        lo, hi = np.nanmin(v), np.nanmax(v)
+        ax.plot(t, (v - lo) / (hi - lo if hi > lo else 1), color=cols.get(k, "k"), lw=1.2, label=k.upper())
+    if prof.get("suggested_width_um"):
+        ax.axvspan(prof["scratch_from_um"], prof["scratch_to_um"], color="#f59e0b", alpha=0.25, lw=0,
+                   label="scratch")
+    if width_um:
+        for v in (-width_um / 2, width_um / 2):
+            ax.axvline(v, color="#7c3aed", lw=1, ls="--")
+    ax.set_xlabel("distance across the line [µm]", fontsize=8)
+    ax.set_yticks([])
+    ax.tick_params(labelsize=7)
+    ax.legend(fontsize=6, ncol=4, loc="lower right", frameon=False)
+    fig.tight_layout(pad=0.3)
+    buf = io.BytesIO()
+    fig.savefig(buf, format="png")
+    plt.close(fig)
+    return buf.getvalue()
+
+
+def repair_band(backend, h, M: dict, pg: np.ndarray, grain_id: np.ndarray, grain_mean_quat: np.ndarray,
+                pnames: dict, p: ScratchRepairParams) -> dict:
+    """The repair of one band (no recording): arrays M of the map (x, y, phase, quat), parent grain per point pg (0 =
+    none; small grains already removed), the reconstruction's grain table. Returns {idx, quat, phase_name, done,
+    counts...} for the band points."""
+    from scipy.spatial import cKDTree  # noqa: PLC0415
+
     from .phases import ALPHA, BETA  # noqa: PLC0415
 
+    x, y, phase, quat = M["x"], M["y"], M["phase"], M["quat"]
+    w = p.width_um
+    dist, s, t, seg = sc.band_coords(x, y, p.polyline)
+    band = dist <= w / 2
+    bi = np.flatnonzero(band)
+    if bi.size == 0:
+        raise ValueError("the band contains no points of the map: draw the line over the scratch")
+    step = sc.grid_step(x, y)
+    is_beta = np.isin(phase, [k for k, v in pnames.items() if v == BETA])
+    is_alpha = np.isin(phase, [k for k, v in pnames.items() if v == ALPHA])
+
+    # 1. parents along the normal, boundaries joined across the band
+    progress.report("parent grains along the band normal", 0.15)
+    s_st, lab = sc.edge_labels(x, y, ~band & (pg > 0), pg, p.polyline, w, p.search_um, step)
+    u = (t[bi] + w / 2) / w
+    pid = sc.fill_parents(s[bi], u, s_st, lab, max_shift_um=3 * w + p.search_um)
+    lut = np.full(int(max(grain_id.max(initial=0), pg.max(initial=0), pid.max(initial=0))) + 1, -1, np.int64)
+    lut[grain_id] = np.arange(grain_id.size)
+    gq = np.asarray(grain_mean_quat, float).reshape(-1, 4)
+
+    # variants of the alpha next to the band (relative to their own parent's mean orientation)
+    progress.report("α variants next to the band", 0.3)
+    # a wide region: lath shapes estimated in a narrow strip along the band would come out parallel to it
+    reach = max(p.search_um, 30.0, 3 * w)
+    near = ~band & (dist <= w / 2 + reach) & is_alpha & (pg > 0) & (lut[np.minimum(pg, lut.size - 1)] >= 0)
+    ni = np.flatnonzero(near)
+    vid = np.full(x.size, -1, np.int64)
+    vang = np.full(x.size, np.inf)
+    if ni.size:
+        ids, ang = backend.burgers_variant_ids(h, gq[lut[pg[ni]]], quat[ni])
+        vid[ni], vang[ni] = ids, ang
+    good = near & (vang <= p.variant_tol_deg)
+    gi = np.flatnonzero(good)
+    cut = dist[gi] >= w / 2 + reach - 1.5 * step               # patches cut by the region's outer edge: left out
+    dirs = sc.lath_directions(x[gi], y[gi], pg[gi] * 16 + vid[gi], step, exclude=cut)
+
+    # 2. alpha along the lath direction of a variant of the filled parent
+    progress.report("α laths across the band", 0.5)
+    # A lath that crosses the band meets its own variant on BOTH sides along its direction; a chance hit of a
+    # variant's pixel on both sides is rare (on one side it is not: about one variant in six there). Ranking:
+    # both-sided (shortest chord) > one-sided if not much farther than the point straight across the edge > normal.
+    src = np.full(bi.size, -1, np.int64)
+    how = np.zeros(bi.size, np.int8)                 # 1 lath, 2 normal (copied), 3 normal (closest variant), 4 beta
+    best2 = np.full(bi.size, np.inf)                 # chord of the best both-sided candidate
+    best1 = np.full(bi.size, np.inf)                 # distance of the best one-sided candidate
+    src1 = np.full(bi.size, -1, np.int64)
+    max_reach = 2 * w + p.search_um
+    outside = np.flatnonzero(~band & (dist <= w / 2 + 3 * step))     # the first points beyond the band edge
+    otree = cKDTree(np.c_[x[outside], y[outside]])
+    # their variant relative to the parent the band is filled with at that place (the edge label of their station),
+    # not to their own reconstruction parent: the fringe next to a scratch often has none or a wrong one
+    st_i = np.clip(np.floor(s[outside] / max(s_st[1] - s_st[0], 1e-9) + 0.5).astype(np.int64), 0, s_st.size - 1)
+    eg = np.full(x.size, 0, np.int64)
+    eg[outside] = np.where(t[outside] >= 0, lab[1][st_i], lab[0][st_i])
+    evid = np.full(x.size, -1, np.int64)
+    eang = np.full(x.size, np.inf)
+    oa = outside[is_alpha[outside] & (eg[outside] > 0) & (lut[np.minimum(eg[outside], lut.size - 1)] >= 0)]
+    if oa.size:
+        evid[oa], eang[oa] = backend.burgers_variant_ids(h, gq[lut[eg[oa]]], quat[oa])
+    egood = eang <= p.variant_tol_deg
+    for g in np.unique(pid[pid > 0]):
+        rows = np.flatnonzero(pid == g)
+        bx, by = x[bi[rows]], y[bi[rows]]
+        for key, dvec in dirs.items():
+            if key // 16 != g:
+                continue
+            v = key % 16
+            hit = []
+            for sign in (1.0, -1.0):
+                dx = np.full(rows.size, sign * dvec[0])
+                dy = np.full(rows.size, sign * dvec[1])
+                lam = sc.ray_exit(bx, by, dx, dy, t[bi[rows]], seg[bi[rows]], p.polyline, w)
+                lam[lam > max_reach] = np.inf
+                j = sc.first_outside(otree, outside, bx, by, dx, dy, lam, step, tries=2)
+                # strict: the first point met must itself be variant v of this parent, with a good fit
+                jj = np.maximum(j, 0)
+                j = np.where((j >= 0) & egood[jj] & (eg[jj] == g) & (evid[jj] == v), j, -1)
+                hit.append((j, lam))
+            (jp, lp), (jm, lm) = hit
+            both = (jp >= 0) & (jm >= 0)
+            chord = np.where(both, lp + lm, np.inf)
+            near_j = np.where(lp <= lm, jp, jm)
+            better = both & (chord < best2[rows])
+            src[rows[better]] = near_j[better]
+            best2[rows[better]] = chord[better]
+            how[rows[better]] = 1
+            one = np.where(jp >= 0, lp, np.inf)
+            one_j = np.where(jp >= 0, jp, -1)
+            sw = (jm >= 0) & (lm < one)
+            one, one_j = np.where(sw, lm, one), np.where(sw, jm, one_j)
+            b1 = (one_j >= 0) & (one < best1[rows])
+            src1[rows[b1]] = one_j[b1]
+            best1[rows[b1]] = one[b1]
+    # the band normal, both sides: a source is usable only when it is a variant of the FILLED parent (alpha) or
+    # close to it (retained beta)
+    progress.report("band normal", 0.65)
+    edge_d = w / 2 - np.abs(t[bi])
+    _p0, _tan, nrm, _s0 = sc.frames(p.polyline)
+    pool = np.flatnonzero(~band & (dist <= w / 2 + p.search_um) & (phase > 0))
+    nsrc = np.full((2, bi.size), -1, np.int64)       # row 0: own side, row 1: the other side
+    nok = np.zeros((2, bi.size), bool)
+    rows_p = np.flatnonzero(pid > 0)
+    if pool.size and rows_p.size:
+        tree = cKDTree(np.c_[x[pool], y[pool]])
+        for k_side, side in enumerate((1.0, -1.0)):
+            rr = rows_p
+            sg = np.where(t[bi[rr]] >= 0, 1.0, -1.0) * side
+            k_ = seg[bi[rr]]
+            dx, dy = sg * nrm[k_, 0], sg * nrm[k_, 1]
+            lam = sc.ray_exit(x[bi[rr]], y[bi[rr]], dx, dy, t[bi[rr]], k_, p.polyline, w)
+            j = sc.first_outside(tree, pool, x[bi[rr]], y[bi[rr]], dx, dy, lam, step,
+                                 tries=int(np.ceil(p.search_um / step)))
+            hit = j >= 0
+            rr, jj = rr[hit], j[hit]
+            nsrc[k_side, rr] = jj
+            fit = np.full(rr.size, np.inf)
+            a_, b_ = is_alpha[jj], is_beta[jj]
+            if a_.any():
+                fit[a_] = backend.burgers_variant_ids(h, gq[lut[pid[rr[a_]]]], quat[jj[a_]])[1]
+            if b_.any():
+                fit[b_] = backend.misorientation_deg(h, BETA, gq[lut[pid[rr[b_]]]], quat[jj[b_]])
+            nok[k_side, rr] = fit <= p.variant_tol_deg
+
+    def take(mask, j, kind):
+        m = mask & (src < 0) & (j >= 0)
+        src[m] = j[m]
+        how[m] = np.where(is_beta[np.maximum(j[m], 0)], 4, kind)
+
+    lath2 = src.copy()                               # both-sided lath candidates found above
+    src[:] = -1
+    how[:] = 0
+    # priority: (1) at the edge: the neighbour straight across it (no new boundary along the edge); (2) a lath met
+    # on both sides; (3) a lath met on one side, not much farther than straight across the edge; (4) the normal, own
+    # side, then (5) the other side; (6) the nearest variant of the filled parent; (7) the closest variant of the
+    # filled parent to the own-side source (validation: mostly wrong, last resort)
+    take((edge_d < 1.5 * step) & nok[0], nsrc[0], 2)
+    take(np.ones(bi.size, bool), lath2, 1)
+    take(best1 <= edge_d + 2 * step, src1, 1)
+    take(nok[0], nsrc[0], 2)
+    take(nok[1], nsrc[1], 2)
+    progress.report("nearest variants of the filled parent", 0.72)
+    for g in np.unique(pid[(src < 0) & (pid > 0)]):
+        rows = np.flatnonzero((src < 0) & (pid == g))
+        cand = np.r_[gi[pg[gi] == g], np.flatnonzero(egood & (eg == g))]
+        if cand.size == 0:
+            continue
+        d_, j_ = cKDTree(np.c_[x[cand], y[cand]]).query(np.c_[x[bi[rows]], y[bi[rows]]], k=1,
+                                                         distance_upper_bound=w + p.search_um)
+        okr = np.isfinite(d_)
+        src[rows[okr]] = cand[np.minimum(j_[okr], cand.size - 1)]
+        how[rows[okr]] = 2
+    first_src = nsrc[0]
+    sn = (src < 0) & (pid > 0) & (first_src >= 0) & is_alpha[np.maximum(first_src, 0)]
+    src[sn], how[sn] = first_src[sn], 3
+    snap_rows = np.flatnonzero(sn).tolist()
+    snap_src = first_src[sn].tolist()
+
+    new_q = np.full((bi.size, 4), np.nan)
+    ok = src >= 0
+    new_q[ok] = quat[src[ok]]
+    ph_names = np.where(is_beta[np.maximum(src, 0)] & ok, BETA, ALPHA).astype("U16")
+    if snap_rows:                                     # another parent's alpha: the closest variant of the filled parent
+        progress.report("closest variants", 0.75)
+        sr = np.asarray(snap_rows)
+        pq = gq[lut[pid[sr]]]
+        q_, _f = backend.burgers_pick(h, pq, quat[np.asarray(snap_src)][:, None, :], np.ones((sr.size, 1)))
+        new_q[sr] = q_
+        ph_names[sr] = ALPHA
+    done = ~np.isnan(new_q).any(1) & (pid > 0)
+    pairs = sc.match_transitions(lab[0], lab[1], max(1, int(round((3 * w + p.search_um) / step))))
+    return {"idx": bi, "quat": new_q, "phase_name": ph_names, "done": done, "pid": pid, "how": how,
+            "n_lath_dirs": len(dirs), "lath_dirs": dirs, "n_edge_runs": [len(sc.runs(lab[0])), len(sc.runs(lab[1]))],
+            "n_matched": len(pairs), "step_um": step}
+
+
+@op("ebsd.scratch_repair", ScratchRepairParams, uses_backend=True)
+def _scratch_repair(ctx: OpContext) -> None:
+    """EXPERIMENTAL. Repairs the points along a drawn scratch (polyline + width, um): parents filled along the band
+    normal from both edges (parent boundaries joined straight across the band), alpha continued along the lath
+    direction of a variant of the filled parent (else along the band normal), only variants of that parent kept.
+    Uses the newest reconstruction of this map to find the parents; produces a new current map (the input map stays
+    as it is); the reconstruction and other dependent steps are updated afterwards. pymtex only for now."""
     p = ScratchRepairParams.model_validate(ctx.params)
     src = resolve_source(ctx, p.map_id, p.source)
     rec = _recorded(ctx)
@@ -84,12 +338,11 @@ def _scratch_repair(ctx: OpContext) -> None:
     if rs is None:
         raise ValueError("scratch repair needs a prior-β reconstruction of this map first (section 'Prior-β "
                          "reconstruction', Apply): the band is filled from the parent grains around it")
-    progress.report("band and parent grains", 0.15)
+    progress.report("band and parent grains", 0.1)
     M = step_npz(ctx, src, "ebsd")
     R = step_npz(ctx, rs.id, "ebsd")
     RD = step_npz(ctx, rs.id, "recon")
-    x, y, phase, quat = M["x"], M["y"], M["phase"], M["quat"]
-    if R["x"].size != x.size:
+    if R["x"].size != M["x"].size:
         raise ValueError(f"the reconstruction {rs.id} was made on a map with a different number of points; "
                          "reconstruct this map again first")
     pg = R["prop_parent_grain"].astype(np.int64)
@@ -97,72 +350,39 @@ def _scratch_repair(ctx: OpContext) -> None:
     big = np.zeros(int(max(gid.max(initial=0), pg.max(initial=0))) + 1, bool)
     big[gid] = RD["grain_area_um2"] >= p.min_parent_um2
     pg = np.where(big[pg], pg, 0)
-    dist = sc.seg_distance(x, y, p.polyline)
-    band = dist <= p.width_um / 2
-    bi = np.flatnonzero(band)
-    if bi.size == 0:
-        raise ValueError("the band contains no points of the map: draw the line over the scratch")
-    pid, _d = sc.assign_parents(x, y, band, pg, dist, p.width_um, p.search_um)
-    progress.report("neighbours outside the band", 0.35)
     from .ops_ebsd import map_phase_names  # noqa: PLC0415
 
-    pnames = map_phase_names(ctx.project, p.map_id)
-    is_beta = np.isin(phase, [k for k, v in pnames.items() if v == BETA])
-    indexed = phase > 0
-    nb, w = sc.neighbours(x, y, band, pid, pg, indexed, dist, p.width_um, p.search_um, p.k_neighbours)
-    has = (nb >= 0)
-    wb = np.where(has, w, 0) * np.where(has, is_beta[np.maximum(nb, 0)], 0)
-    beta_side = (wb.sum(1) > 0.5 * w.sum(1)) & (w.sum(1) > 0)
-    # parent orientation = the parent grain's mean (reconstruction grain table)
-    gq = RD["grain_mean_quat"].reshape(-1, 4)
-
-    lut = np.full(int(max(gid.max(initial=0), pid.max(initial=0))) + 1, -1, np.int64)
-    lut[gid] = np.arange(gid.size)
-    row = np.where(pid > 0, lut[np.minimum(pid, lut.size - 1)], -1)
-    ok = (row >= 0) & (w.sum(1) > 0)
-    parent_q = np.full((bi.size, 4), np.nan)
-    parent_q[ok] = gq[row[ok]]
-    progress.report("Burgers variants", 0.55)
     h = ctx.use(src)
-    alpha_rows = np.flatnonzero(ok & ~beta_side)
-    new_q = np.full((bi.size, 4), np.nan)
-    fit = np.full(bi.size, np.nan)
-    if alpha_rows.size:
-        nq = np.where(has[alpha_rows, :, None], quat[np.maximum(nb[alpha_rows], 0)], np.nan)
-        nq[is_beta[np.maximum(nb[alpha_rows], 0)]] = np.nan                    # alpha neighbours only
-        q_, f_ = ctx.backend.burgers_pick(h, parent_q[alpha_rows], nq, w[alpha_rows])
-        new_q[alpha_rows], fit[alpha_rows] = q_, f_
-    beta_rows = np.flatnonzero(ok & beta_side)
-    new_q[beta_rows] = parent_q[beta_rows]
-    done = ~np.isnan(new_q).any(1)
-    ph_names = np.where(beta_side, BETA, ALPHA)
-    progress.report("new map", 0.8)
-    new = ctx.backend.replace_points(h, bi[done], new_q[done], ph_names[done], FLAG_REPAIRED)
+    r = repair_band(ctx.backend, h, M, pg, gid, RD["grain_mean_quat"], map_phase_names(ctx.project, p.map_id), p)
+    bi, done, how = r["idx"], r["done"], r["how"]
+    progress.report("new map", 0.85)
+    new = ctx.backend.replace_points(h, bi[done], r["quat"][done], r["phase_name"][done], FLAG_REPAIRED)
     ctx.remember(new)
     data = ctx.backend.get_ebsd(new)
-    ctx.params.update(source=src, recon=rs.id)
-    rep = {"operation": "scratch_repair", "experimental": True, "n_band": int(bi.size),
-           "n_repaired": int(done.sum()), "n_repaired_alpha": int((done & ~beta_side).sum()),
-           "n_repaired_beta": int((done & beta_side).sum()), "n_unrepaired": int((~done).sum()),
-           "n_band_not_indexed_before": int((~indexed[bi]).sum()),
-           "n_parent_grains": int(np.unique(pid[done]).size),
-           "variant_misfit_deg_median": float(np.nanmedian(fit)) if np.isfinite(fit).any() else None,
-           "variant_misfit_deg_p90": float(np.nanpercentile(fit, 90)) if np.isfinite(fit).any() else None,
-           "width_um": p.width_um, "length_um": float(np.hypot(*np.diff(np.asarray(p.polyline, float), axis=0).T).sum()),
-           "recon": rs.id, "exclude_from_statistics": p.exclude_from_statistics}
-    rep["summary"] = (f"EXPERIMENTAL: {rep['n_repaired']:,} of {rep['n_band']:,} band points repaired "
-                      f"({rep['n_repaired_alpha']:,} α as Burgers variants of {rep['n_parent_grains']} parent grains, "
-                      f"{rep['n_repaired_beta']:,} retained β)"
-                      + (f"; {rep['n_unrepaired']:,} left as they were (no parent grain within "
-                         f"{p.search_um:g} µm)" if rep["n_unrepaired"] else "")
-                      + (f"; variant misfit median {rep['variant_misfit_deg_median']:.1f}°"
-                         if rep["variant_misfit_deg_median"] is not None else "")
-                      + ". Reconstruct again to update the prior-β map.")
+    ctx.params.update(source=src, recon=rs.id, method=METHOD)
+    n = lambda k: int((done & (how == k)).sum())    # noqa: E731
+    rep = {"operation": "scratch_repair", "experimental": True, "method": METHOD, "n_band": int(bi.size),
+           "n_repaired": int(done.sum()), "n_lath": n(1), "n_normal": n(2), "n_closest_variant": n(3),
+           "n_beta": n(4), "n_unrepaired": int((~done).sum()),
+           "n_band_not_indexed_before": int((M["phase"][bi] == 0).sum()),
+           "n_parent_grains": int(np.unique(r["pid"][done]).size), "n_lath_directions": r["n_lath_dirs"],
+           "n_parent_boundaries_joined": r["n_matched"], "edge_runs": r["n_edge_runs"],
+           "width_um": p.width_um, "length_um": sc.length(p.polyline), "recon": rs.id,
+           "exclude_from_statistics": p.exclude_from_statistics}
+    rep["summary"] = (f"EXPERIMENTAL: {rep['n_repaired']:,} of {rep['n_band']:,} band points repaired from "
+                      f"{rep['n_parent_grains']} parent grains: {rep['n_lath']:,} α along the laths, "
+                      f"{rep['n_normal'] + rep['n_closest_variant']:,} α along the band normal"
+                      + (f" ({rep['n_closest_variant']:,} as the closest variant of the filled parent)"
+                         if rep["n_closest_variant"] else "")
+                      + (f", {rep['n_beta']:,} retained β" if rep["n_beta"] else "")
+                      + (f"; {rep['n_unrepaired']:,} left as they were (no parent grain or source within "
+                         f"{p.search_um:g} µm)" if rep["n_unrepaired"] else "") + ".")
     ctx.metrics.update(n_repaired=float(rep["n_repaired"]), n_band=float(rep["n_band"]))
     ctx.output("ebsd", "npz", data)
     ctx.output("report", "json", rep)
-    ctx.output("original", "npz", {"idx": bi, "quat": quat[bi], "phase": phase[bi], "repaired": done})
-    ctx.output("repaired", "npz", {"idx": bi[done], "quat": new_q[done], "phase_name": ph_names[done].astype("U16")})
+    ctx.output("original", "npz", {"idx": bi, "quat": M["quat"][bi], "phase": M["phase"][bi], "repaired": done})
+    ctx.output("repaired", "npz", {"idx": bi[done], "quat": r["quat"][done],
+                                   "phase_name": r["phase_name"][done].astype("U16")})
 
 
 def _exists(ctx: OpContext, step_id: str | None) -> bool:
@@ -178,6 +398,16 @@ def _recorded(ctx: OpContext) -> dict | None:
     except (KeyError, OSError, ValueError):
         return None
 
+
+def is_repaired(project, map_id: str) -> bool:
+    """The current map of map_id went through a scratch repair (export names, fix 6.8.4 item 7)."""
+    from .recipe import MAP_CHAIN_OPS  # noqa: PLC0415
+
+    steps = project.recipe().steps
+    chain = [s for s in steps if not s.stale and s.op in MAP_CHAIN_OPS and s.params.get("map_id") == map_id]
+    # the chain since the newest load: a 'Load again' starts again from the file
+    loads = [k for k, s in enumerate(chain) if s.op == "ebsd.load"]
+    return any(s.op == "ebsd.scratch_repair" for s in chain[(loads[-1] if loads else 0):])
 
 
 def repaired_excluded(project, map_id: str) -> np.ndarray | None:

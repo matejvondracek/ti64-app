@@ -52,6 +52,17 @@ def upstream_reason(project: Project, step: RecipeStep) -> str | None:
         up = upstream_reason(project, gs)
         if up:
             return f"its grains {g} are out of date: {up}"
+    res = step.params.get("resolved")
+    if isinstance(res, dict) and step.op not in MAP_CHAIN_OPS:    # texture / elastic record the map they used
+        for key, used in res.items():                              # {"<phase>:<map_id>": {"source": step id}}
+            rmid = str(key).rsplit(":", 1)[-1]
+            used_src = (used or {}).get("source") if isinstance(used, dict) else None
+            u = by_id.get(used_src) if isinstance(used_src, str) else None
+            if u is None or u.op not in MAP_CHAIN_OPS:
+                continue
+            cur = current_map_step(steps, rmid)
+            if cur is not None and cur.id != used_src:
+                return f"the map changed after it ({cur.op} {cur.id})"
     r = step.params.get("recon")
     if isinstance(r, str) and r in by_id and step.op != "recon.run":
         new = _newest(steps, lambda t: t.op == "recon.run" and t.params.get("map_id") == mid)

@@ -434,6 +434,16 @@ class AnalysisBackend(Protocol):
         mean misorientation to the neighbours. Returns (quat (m, 4), that mean misorientation in deg (m))."""
         ...
 
+    def burgers_variant_ids(self, handle: EBSDHandle, parent_quat: np.ndarray, quat: np.ndarray
+                            ) -> tuple[np.ndarray, np.ndarray]:
+        """For m parent (beta) orientations and m alpha orientations: which of the 12 Burgers variants of its parent
+        each alpha orientation is closest to (index into the backend's variant list) and the angle to it (deg)."""
+        ...
+
+    def misorientation_deg(self, handle: EBSDHandle, phase: str, qa: np.ndarray, qb: np.ndarray) -> np.ndarray:
+        """Angle (deg) between orientations qa and qb ((n, 4) each) of one phase, with its crystal symmetry."""
+        ...
+
     def replace_points(self, handle: EBSDHandle, idx: np.ndarray, quat: np.ndarray, phase: list[str] | np.ndarray,
                        flag: int) -> EBSDHandle:
         """A new map: the points idx (FILE order) get these orientations and phases (phase names), cleanup flag

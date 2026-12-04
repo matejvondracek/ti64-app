@@ -180,7 +180,7 @@ def test_mcp_rename_plan_then_apply(linked, files, monkeypatch):
 def test_display_name_helpers():
     m = MapInfo(id="JU04_A", file=r"C:\d\MVH1_JU04_Area 1.ang", sample_id="JU04")
     assert display_name(m) == "MVH1_JU04_Area 1.ang" and file_label(m) == "JU04 / MVH1_JU04_Area 1.ang"
-    assert export_stem(m, "JU04_A") == "JU04_A"                                       # unchanged without a name
+    assert export_stem(m, "JU04_A") == "MVH1_JU04_Area 1"                    # the file name without a name (6.8.4)
     m2 = m.model_copy(update={"display_name": "tension: area 1.ang"})
     m2 = MapInfo.model_validate(m2.model_dump())
     assert display_name(m2) == "tension: area 1.ang" and file_label(m2) == "JU04 / tension: area 1.ang"
@@ -232,24 +232,9 @@ def test_display_name_in_export_names_and_json_in_project(project, crop300_ju02,
     assert target.is_file() and (project.root / e2.sidecar).is_file()
 
 
-# ---- item 8: export path per map -----------------------------------------------------------------------------------
-def test_remembered_path(tmp_path):
-    from ti64app.gui.export_dialog import remembered_path
-
-    d = tmp_path / "figs"
-    d.mkdir()
-    assert remembered_path(None, str(tmp_path), "JU04_ipf", ".png", "ipf") == tmp_path / "JU04_ipf.png"
-    mem = {"path": str(d / "my name_ipf.tif"), "kind": "ipf"}
-    assert remembered_path(mem, str(tmp_path), "JU04_ipf", ".png", "ipf") == d / "my name_ipf.png"
-    assert remembered_path(mem, str(tmp_path), "JU04_kam", ".png", "kam") == d / "my name_kam.png"
-    mem2 = {"path": str(d / "figure 3.png"), "kind": "ipf"}                            # never the IPF file for KAM
-    assert remembered_path(mem2, str(tmp_path), "JU04_kam", ".png", "kam") == d / "JU04_kam.png"
-    gone = {"path": str(tmp_path / "deleted" / "x_ipf.png"), "kind": "ipf"}
-    assert remembered_path(gone, str(tmp_path), "b", ".png", "ipf") == tmp_path / "x_ipf.png"
-
-
+# ---- item 8: export folder per map (the name is built from the export's content since fix 6.8.4) -------------------
 @pytest.mark.anyio
-async def test_export_dialog_remembers_path_per_map_and_enter_exports(tmp_path, crop300_ju02):
+async def test_export_dialog_remembers_folder_per_map_and_enter_exports(tmp_path, crop300_ju02):
     p = Project.create("g682e", base=tmp_path)
     service.run(p, "sample.set", sample_params(crop300_ju02))
     service.run(p, "ebsd.load", {"map_id": "JU02_c300"})
@@ -265,13 +250,14 @@ async def test_export_dialog_remembers_path_per_map_and_enter_exports(tmp_path, 
         user.find(marker="export_btn").click()
         await user.should_see(marker="export_dialog")
         dest = user.find(marker="exp_dest").elements.pop()
-        assert dest.value == str(out / "paper fig 2_ipf.png")                         # remembered, current format
-        dest.set_value(str(out / "paper fig 3_ipf.png"))
+        assert Path(dest.value).parent == out and Path(dest.value).suffix == ".png"   # remembered folder, PNG
+        assert "_IPF" in Path(dest.value).stem                                          # name from the content
+        dest.set_value(str(out / "paper fig 3_ipf.png"))                                # typed by hand: kept
         user.find(marker="exp_dest").trigger("keydown.enter")                          # Enter = Export
-        await user.should_see("Exported paper fig 3_ipf.png", retries=300)
-    assert (out / "paper fig 3_ipf.png").is_file() and not (out / "paper fig 3_ipf.json").exists()
+        await user.should_see("Exported paper_fig_3_ipf.png", retries=300)
+    assert (out / "paper_fig_3_ipf.png").is_file() and not (out / "paper_fig_3_ipf.json").exists()
     q = Project.open(p.root)
-    assert q.gui_state()["export_path"]["JU02_c300"] == {"path": str(out / "paper fig 3_ipf.png"), "kind": "ipf"}
+    assert q.gui_state()["export_path"]["JU02_c300"]["path"] == str(out / "paper_fig_3_ipf.png")
 
 
 # ---- item 12: probe status line --------------------------------------------------------------------------------------

@@ -1349,3 +1349,48 @@ Reports 2026-11-21 2009 - 2026-11-27 1351.
   their count, optional cyan marking) and can be left out of texture / elastic results. JU04_A, 6 um band along the
   scratch, reconstructed again: in the band untransformed alpha 6,613 -> 198 points, filled noise 2,775 -> 86.
   Replay: a repair whose reconstruction no longer exists rebuilds from its recorded points.
+
+## D42 (2026-12-04) Phase 6.8 fix 4: scratch repair along normals and laths, dependent results, defaults, theme, export names
+
+Scratch repair (report 0813; pymtex only, still EXPERIMENTAL; ops_repair.py METHOD "normal_parents+lath_alpha"):
+- Parents: the parent label of each band edge is read at stations every grid step along the line (first valid
+  parent outward along the normal, short runs < 1 um merged). The parent boundaries of the lower and the upper edge
+  are matched as transitions (same pair of parents, LCS with a shift penalty, max shift 3 x width + reach); between
+  matched transitions the band is filled along the normal, so a boundary that crosses the band is continued straight
+  from its entry to its exit point. An unmatched boundary (grain touching one edge only) ends at the band middle.
+  No Voronoi / nearest-grain cells.
+- Alpha: Burgers variant ids of the alpha outside the band (relative to its own parent); lath direction per
+  (parent, variant) from the second moments of its patches (nematic tensor, min 8 px, anisotropy >= 0.35, patches cut
+  by the band or the map edge excluded). Each band point copies the first unrepaired point along that direction
+  (both sides: nearer one) if it is that variant of the same parent, else the normal neighbour from its own side,
+  else from the other side, else the nearest variant of the filled parent; snapping to the closest variant of the
+  filled parent is the last resort. Only orientations within variant_tol_deg (5 deg) of a variant of the filled parent
+  are kept. At the band edge the normal neighbour wins (no new boundary along the edge).
+- Width: median IQ / CI (and KAM if computed) profile across the line (+-20 um); the suggested width covers the dip
+  plus 2 steps; the GUI warns when the band is > 2x the scratch and > 2 um wider.
+- Validation (scripts/check_fix684_scratch.py, synthetic 6 um band cut into the JU02 crop1000, 21 143 points):
+  parents median 0.5 deg, 82.6 % < 5 deg (reference: nearest damaged-recon parent 83.7 %); alpha median 57.5 deg,
+  44.3 % < 5 deg (nearest unrepaired point 47.1 %); lath copies 69.7 % vs 58.4 % nearest on the same points;
+  boundaries > 5 deg along the band edges 18.1 % (original 13.7 %). The alpha inside a 6 um band is NOT recovered
+  better than a nearest-neighbour guess on average; it is a cosmetic fill whose parents are right. Kept experimental;
+  "exclude repaired points from statistics" stays available.
+
+Dependent results (item 2): after a step that changes the map (load, cleanup, clean, scratch repair) the results of
+the map that used the old map (recon, grains, KAM/GROD/GOS/GND, grain size, texture, elastic; sample-level figures
+excluded) re-run in dependency order with the recorded backend (service.update_dependents, rebased_params). Settings
+'Update dependent results automatically' (default on); off: an "N results out of date" bar with Update. MCP tools
+load_map / cleanup_map / clean_map_step / scratch_repair do the same and report it.
+
+Defaults (items 3, 4, 6): alpha IPF key ipfTSLKey, beta ipfHKLKey. Preferences of older versions: stored alpha HKL ->
+TSL once (prefs_version 2, legacy_alpha_key); maps already loaded in a project keep HKL in their Map colours
+(pin_old_ipf_keys, once per project). Export format PNG by default. Settings > Scale bar 'None' = new maps, images
+and exports start without one.
+
+Theme (item 5): Settings > App > Theme System (follows Windows, default) / Light / Dark: Quasar dark mode + .body--dark
+CSS for the GUI incl. the Claude panel and dialogs; maps, figures and exports keep their own colours.
+
+Export names (items 7, 8; exportname.py): <name>[_repaired]_<KIND>[_GB][_ROI-<roi>|_crop][_<range>][_scale|
+_scale_directions][_legend][_annotations][_<resolution>].<ext>, name parts as checkboxes (range off by default,
+choice remembered), "Rebuild name" after a manual edit, existing file -> Overwrite or Rename to the next free
+name_N. Safe names: Greek / symbols to words, accents removed (NFKD), other characters -> _, Windows reserved names
++ _file, folder + name <= 250 chars by shortening <name>. The export log keeps the display name.

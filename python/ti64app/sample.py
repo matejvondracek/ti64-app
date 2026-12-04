@@ -286,10 +286,10 @@ _WIN_BAD = re.compile(r'[\\/:*?"<>|\x00-\x1f]+')
 
 def export_stem(m: "MapInfo | None", map_id: str) -> str:
     """Start of export file names: the display name (Windows-safe, without the file's extension) when one is set,
-    else the map ID (as before)."""
-    if m is None or not m.display_name:
+    else the file name without extension (fix 6.8.4 item 7; the map ID when there is no file)."""
+    if m is None:
         return map_id
-    name = m.display_name
+    name = m.display_name or Path(m.file).stem
     suf = Path(m.file).suffix
     if suf and name.lower().endswith(suf.lower()):
         name = name[: -len(suf)]

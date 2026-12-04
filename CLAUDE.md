@@ -155,3 +155,8 @@ Used by a human through a GUI and by Claude through MCP tools. Same core functio
   name with any extension (.png/.jpg/.jpeg/.bmp/.tif) and close variants of the name. One clear match ->
   use it and tell me the real path; none or several -> stop and ask me before doing that part.
   Never skip a check or invent a substitute because a file is missing.
+- Memory rule for tests and screenshots (16 GB PC): run them ONE AT A TIME. No parallel pytest (no -n /
+  xdist), never two app instances or browsers at once, one Playwright browser that is closed after each
+  screenshot session, at most one MATLAB engine, and wait for one heavy test (full maps, reconstruction,
+  MATLAB) to finish before starting the next. Check free RAM before a heavy run and say so if it is low.
+  Show screenshots of every changed screen, taken this way.

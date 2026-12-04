@@ -58,7 +58,7 @@ export default {
       crs, minZoom: -9, maxZoom: 7, zoomSnap: 1, zoomDelta: 1, wheelPxPerZoomLevel: 120,
       attributionControl: false, doubleClickZoom: false, boxZoom: true,
     });
-    this.$el.style.background = "#d8d8d8";
+    this.$el.style.background = "var(--ti-map-bg, #d8d8d8)";      // dark theme: theme.py (fix 6.8.4)
     this.shapeLayer = L.layerGroup().addTo(this.map);
     this.previewLayer = L.layerGroup().addTo(this.map);
     this.overlayLayers = [];
@@ -316,7 +316,7 @@ export default {
       this.zoomInfo.setAttribute("tabindex", "0");
       this.zoomInfo.setAttribute("data-testid", "viewer_zoominfo");
       this.zoomInfo.style.cssText = "position:absolute;left:50%;transform:translateX(-50%);top:8px;z-index:760;" +
-        "font:11px sans-serif;white-space:nowrap;" +
+        "font:11px sans-serif;white-space:nowrap;color:#1f2937;" +
         "background:rgba(255,255,255,.9);padding:2px 8px;border-radius:10px;border:1px solid #cbd5e1;cursor:help";
       this.$el.appendChild(this.zoomInfo);
       // hover / keyboard-focus tooltip drawn in the page (the explanation of brick vs hexagons)

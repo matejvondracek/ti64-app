@@ -381,7 +381,8 @@ def load_map(project: str, map_id: str, backend: Backend | None = None) -> dict[
     project (link_map with map_file + input_state); sample and build direction are not needed to load."""
     p = _project(project)
     step = service.apply(p, "ebsd.load", {"map_id": map_id}, backend=backend)
-    return {**_step_summary(step), "meta": _json_out(p, step, "meta"), "frame": _json_out(p, step, "frame")}
+    return {**_step_summary(step), "meta": _json_out(p, step, "meta"), "frame": _json_out(p, step, "frame"),
+            **_follow(p, map_id)}
 
 
 @server.tool()
@@ -441,7 +442,23 @@ def cleanup_map(project: str, map_id: str, overrides: CleanupOverrides | None = 
     ov = _set(CleanupOverrides, overrides)
     step = service.apply(p, "ebsd.cleanup", _clean({"map_id": map_id, "overrides": ov, "source": source}),
                        backend=backend)
-    return {**_step_summary(step), "report": _json_out(p, step, "report")}
+    return {**_step_summary(step), "report": _json_out(p, step, "report"), **_follow(p, map_id)}
+
+
+def _follow(p, map_id: str) -> dict[str, Any]:
+    """Fix 6.8.4 item 2: after a step that changed the map, re-run the results that depend on it (reconstruction,
+    grains, KAM, grain size, texture, elastic) when Settings 'Update dependent results automatically' is on (default),
+    else list them as out of date."""
+    from .settings import load_settings  # noqa: PLC0415
+
+    if load_settings().auto_update:
+        res = service.update_dependents(p, map_id)
+        return {"dependent_results": {"updated": res["updated"], "failed": res["failed"]}} \
+            if res["updated"] or res["failed"] else {}
+    left = [s.id for s in service.out_of_date(p, map_id)]
+    return {"dependent_results": {"out_of_date": left,
+                                  "note": "automatic update is off in Settings; apply these steps again"}} \
+        if left else {}
 
 
 @server.tool()
@@ -466,7 +483,7 @@ def clean_map_step(project: str, map_id: str,
     prm = {k: v for k, v in given.items() if k in CLEAN_OPS[operation].model_fields}
     step = service.apply(p, "ebsd.clean", _clean({"map_id": map_id, "operation": operation, "params": prm,
                                                    "source": source}), backend=backend)
-    return {**_step_summary(step), "report": _json_out(p, step, "report")}
+    return {**_step_summary(step), "report": _json_out(p, step, "report"), **_follow(p, map_id)}
 
 
 @server.tool()
@@ -537,25 +554,32 @@ def elastic_properties(project: str, map_id: str, region: Literal["map", "roi", 
 
 
 @server.tool()
-def scratch_repair(project: str, map_id: str, polyline: list[tuple[float, float]], width_um: float,
+def scratch_repair(project: str, map_id: str, polyline: list[tuple[float, float]], width_um: float = 5.0,
                    search_um: float = 5.0, min_parent_um2: float = 50.0, exclude_from_statistics: bool = False,
-                   preview: bool = False) -> dict[str, Any]:
+                   preview: bool = False, profile: bool = False) -> dict[str, Any]:
     """EXPERIMENTAL (pymtex only): repair a scratch on the current map. polyline = the scratch in map coordinates (um,
     x right, y down; e.g. from a drawn line annotation, get_annotations), width_um = full band width. Needs a prior-beta
-    reconstruction of the map: the parent grains (>= min_parent_um2) next to the band are extended across it, nearest
-    wins, then each band point gets the retained beta of that grain or the Burgers variant of its parent that best
-    matches the alpha outside the band. A recipe step 'Scratch repair (experimental)' (undo takes it back; the loaded
-    map is never changed); reconstruct again afterwards. preview=True only counts the band points. Only when the user
-    asks for it."""
+    reconstruction of the map. Prior-beta grains (>= min_parent_um2) are filled along the band normal from the two
+    band edges; where a parent boundary crosses the band it is continued straight from its entry to its exit point.
+    Alpha continues the laths: each band point copies the nearest unrepaired alpha along the lath direction of a
+    variant of its filled parent (else along the band normal from its own side); only variants of the filled parent
+    are kept. A recipe step 'Scratch repair (experimental)' (undo takes it back; the loaded map is never changed);
+    the reconstruction and the other results of the map are then re-run (Settings 'Update dependent results
+    automatically'). preview=True only counts the band points; profile=True returns the median IQ / CI / KAM profile
+    across the line with a suggested width (no repair). Only when the user asks for it."""
     from . import ops_repair  # noqa: PLC0415
 
     p = _project(project)
+    if profile:
+        pr = ops_repair.profile(p, map_id, polyline)
+        return {"profile": json.loads(json.dumps(pr, default=lambda o: o.tolist() if hasattr(o, "tolist")
+                                                 else str(o)))}
     if preview:
         return {"preview": ops_repair.preview(p, map_id, polyline, width_um)}
     step = service.apply(p, "ebsd.scratch_repair", {
         "map_id": map_id, "polyline": [list(v) for v in polyline], "width_um": width_um, "search_um": search_um,
         "min_parent_um2": min_parent_um2, "exclude_from_statistics": exclude_from_statistics}, backend="pymtex")
-    return {**_step_summary(step), "report": _json_out(p, step, "report")}
+    return {**_step_summary(step), "report": _json_out(p, step, "report"), **_follow(p, map_id)}
 
 
 @server.tool()

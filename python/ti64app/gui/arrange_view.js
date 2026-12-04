@@ -6,7 +6,7 @@
 export default {
   template: `
     <div class="ti64-arrange" tabindex="0" style="position:relative;width:100%;height:100%;overflow:hidden;
-         background:#e5e7eb;cursor:grab;outline:none" @wheel.prevent="onWheel" @pointerdown="onDown"
+         background:var(--ti-map-bg, #e5e7eb);cursor:grab;outline:none" @wheel.prevent="onWheel" @pointerdown="onDown"
          @dblclick="onDbl" @keydown="onKey">
       <div :style="innerStyle">
         <div v-for="t in tiles" :key="t.key" :data-key="t.key" :title="t.name"
@@ -17,7 +17,7 @@ export default {
         </div>
       </div>
       <div v-if="box" :style="boxStyle"></div>
-      <div style="position:absolute;right:8px;bottom:6px;font:11px sans-serif;background:rgba(255,255,255,.85);
+      <div style="position:absolute;right:8px;bottom:6px;font:11px sans-serif;color:#1f2937;background:rgba(255,255,255,.85);
            padding:2px 6px;border-radius:4px">{{ Math.round(scale * 1000) / 10 }} % · {{ selCount }} selected</div>
     </div>`,
   props: {

@@ -65,7 +65,9 @@ def _extent(project: Project, map_id: str) -> tuple[float, float, float, float] 
 def legends_of(gs: dict, map_id: str, tab: str) -> list[dict]:
     items = _get(gs, "legends", map_id, tab)
     if items is None:
-        items = [default_item("scale_bar").model_dump()]
+        from .legends import default_legends  # noqa: PLC0415
+
+        items = default_legends()
     return [dict(i) for i in items]
 
 
@@ -125,6 +127,35 @@ def layer_params(project: Project, gs: dict, map_id: str, tab: str) -> dict:
 # Apply, restored when the map is opened again and after a restart. Missing values: the old project-wide drafts of the
 # section (projects from before fix 6.8.3), then Settings. Colour limits are kept per map kind (KAM and IQ differ).
 MAP_COLOUR_FIELDS = ("key_alpha", "dir_alpha", "key_beta", "dir_beta", "cv_x", "cv_y", "cv_z", "opacity", "lw")
+
+
+def pin_old_ipf_keys(project: Project) -> int:
+    """Fix 6.8.4 item 3: the alpha IPF key default changed (ipfHKLKey -> ipfTSLKey). Maps of this project that were
+    loaded before and never chose their own key keep the one they showed (Settings.legacy_alpha_key, stored in their
+    'Map colours'), so existing maps and their exports do not change colour. Once per project. Returns maps pinned."""
+    from .settings import load_settings  # noqa: PLC0415
+
+    legacy = load_settings().legacy_alpha_key
+    if not legacy:
+        return 0
+    try:
+        gs = project.gui_state()
+    except Exception:  # noqa: BLE001
+        return 0
+    if gs.get("ipf_keys_pinned_684"):
+        return 0
+    loaded = {s.params.get("map_id") for s in project.recipe().steps if s.op == "ebsd.load"}
+    n = 0
+    for mid in sorted(m for m in loaded if m):
+        own = dict(_get(gs, "map_colours", mid, default={}) or {})
+        legacy_draft = (_get(gs, "drafts", "ipf", default={}) or {}).get("key_alpha")
+        if own.get("key_alpha") is None and legacy_draft is None:
+            own["key_alpha"] = legacy
+            gs.setdefault("map_colours", {})[mid] = own
+            n += 1
+    gs["ipf_keys_pinned_684"] = True
+    project.save_gui_state(gs)
+    return n
 
 
 def map_colours(gs: dict, map_id: str | None) -> dict:

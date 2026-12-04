@@ -138,7 +138,7 @@ def view_page() -> None:
     st: dict = {"key": key0, "src": None, "viewer": None, "timers": [], "setting": False}
 
     with ui.row().classes("w-full no-wrap gap-0 items-stretch").style("height: calc(100vh - 56px)"):
-        left = ui.column().classes("h-full shrink-0 bg-white border-r gap-0").style("width: 360px").mark("view_left")
+        left = ui.column().classes("h-full shrink-0 ti-surface border-r gap-0").style("width: 360px").mark("view_left")
         right = ui.column().classes("h-full grow gap-0 min-w-0")
     with left:
         with ui.column().classes("w-full p-3 gap-2"):
@@ -152,7 +152,7 @@ def view_page() -> None:
             exp_btn = ui.button("Export", icon="ios_share", on_click=lambda: do_export()).classes("grow") \
                 .mark("view_export")
     with right:
-        bar = ui.row().classes("w-full items-center gap-3 px-3 py-2 no-wrap bg-white border-b")
+        bar = ui.row().classes("w-full items-center gap-3 px-3 py-2 no-wrap ti-surface border-b")
         with bar:
             title = ui.label("").classes("font-semibold truncate grow").mark("view_title")
             sbar = ui.checkbox("scale bar", value=False).mark("view_sbar") \
@@ -163,7 +163,7 @@ def view_page() -> None:
                 .tooltip("Show the microscope info bar under the image (detector, kV, WD, magnification, scale bar, "
                          "image number, date), as saved by the SEM / the stitched mosaic")
         holder = ui.column().classes("w-full grow gap-0 min-h-0")
-        status = ui.label("").classes("text-xs ti-muted px-3 py-1 bg-white border-t w-full").mark("view_status")
+        status = ui.label("").classes("text-xs ti-muted px-3 py-1 ti-surface border-t w-full").mark("view_status")
 
     if not opts:
         with holder:
@@ -315,7 +315,7 @@ def view_page() -> None:
         with holder:
             with ui.row().classes("w-full h-full no-wrap gap-0 items-stretch").mark("up2_viewer"):
                 with ui.column().classes("grow h-full min-w-0 gap-0"):
-                    with ui.row().classes("w-full items-center gap-3 px-3 py-1 bg-white border-b").mark("up2_toolbar"):
+                    with ui.row().classes("w-full items-center gap-3 px-3 py-1 ti-surface border-b").mark("up2_toolbar"):
                         chan = ui.select(chans, value=o["channel"], label="Map").classes("w-56") \
                             .props("dense options-dense").mark("up2_channel") \
                             .tooltip("Pattern quality: Krieger Lassen image quality after static + dynamic background "
@@ -333,16 +333,16 @@ def view_page() -> None:
                             .props("dense no-caps").classes("px-3").mark("up2_compute")
                         stop = ui.button("Cancel", icon="stop", on_click=lambda: cancel()) \
                             .props("dense outline no-caps").classes("px-3").mark("up2_cancel")
-                    with ui.row().classes("w-full items-center gap-3 px-3 py-1 no-wrap bg-white border-b"):
+                    with ui.row().classes("w-full items-center gap-3 px-3 py-1 no-wrap ti-surface border-b"):
                         prog = ui.linear_progress(value=0, show_value=False).classes("grow").mark("up2_progress")
                         ptext = ui.label("").classes("text-xs ti-muted whitespace-nowrap").mark("up2_progress_text")
-                    cmp_lab = ui.label("").classes("w-full text-xs px-3 py-1 bg-white border-b").mark("up2_compare")
+                    cmp_lab = ui.label("").classes("w-full text-xs px-3 py-1 ti-surface border-b").mark("up2_compare")
                     cmp_lab.set_visibility(pair is not None)
                     mapbox = ui.column().classes("w-full grow min-h-0 gap-0")
                     # fix 5: the status line belongs to the map area and ends at the Pattern panel, which runs to
                     # the bottom of the window
-                    ustatus = ui.label("").classes("text-xs ti-muted px-3 py-1 bg-white border-t w-full truncate")                         .mark("view_status_up2")
-                with ui.column().classes("h-full shrink-0 bg-white border-l p-3 gap-2").style("width: 320px"):
+                    ustatus = ui.label("").classes("text-xs ti-muted px-3 py-1 ti-surface border-t w-full truncate")                         .mark("view_status_up2")
+                with ui.column().classes("h-full shrink-0 ti-surface border-l p-3 gap-2").style("width: 320px"):
                     ui.label("Pattern").classes("font-semibold")
                     img = ui.image().classes("border").style("width: 260px; height: 260px; "
                                                              "image-rendering: pixelated").mark("up2_pattern")
