@@ -54,6 +54,7 @@ def _hex_invariants(v):
     return np.degrees(np.arccos(abs(v[2]))), min(ph, 60 - ph)
 
 
+@pytest.mark.hough
 def test_probe_point_matches_oim(area4):
     be, h, d = area4
     i = I_PROBE
@@ -67,6 +68,7 @@ def test_probe_point_matches_oim(area4):
     assert np.allclose(np.degrees(frame.quat2euler(d.quat[i])), (302.598, 145.851, 278.404), atol=0.01)
 
 
+@pytest.mark.hough
 def test_crystal_frame_x_parallel_a(area4):
     """Item 3: the .ang says 'a || x, c* || z'; both backends load X||a. The crystal direction || A3 of the probe
     matches OIM's [5 -2 -3 7] with X||a; X||a* (30 deg about c) does not."""
@@ -89,6 +91,7 @@ def test_crystal_frame_x_parallel_a(area4):
 
 
 @pytest.mark.parametrize("app_axis,oim_axis", [((1, 0, 0), (0, 1, 0)), ((0, 1, 0), (1, 0, 0)), ((0, 0, 1), (0, 0, 1))])
+@pytest.mark.hough
 def test_ipf_colour_of_probe_equals_oim_axis(area4, app_axis, oim_axis):
     """Item 4: IPF-X of the app = OIM IPF along A2, IPF-Y = along A1, IPF-Z = along A3 (TSL key, probe point)."""
     be, h, d = area4

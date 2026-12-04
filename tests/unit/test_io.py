@@ -32,6 +32,7 @@ def _write_up2(path, n_cols=3, n_rows=2, w=4, h=5, hexgrid=False):
     return pats
 
 
+@pytest.mark.up2
 def test_up2_synthetic(tmp_path):
     f = tmp_path / "t.up2"
     pats = _write_up2(f)
@@ -43,6 +44,7 @@ def test_up2_synthetic(tmp_path):
         up2.read_patterns(f, 5, 2, hd)
 
 
+@pytest.mark.up2
 def test_up2_real_header(up2_file):
     hd = up2.read_header(up2_file)
     assert (hd.version, hd.pattern_width, hd.pattern_height) == (4, 60, 60)

@@ -82,6 +82,7 @@ def test_ju02_full_pymtex_option_off_unchanged():
 
 
 @pytest.mark.slow
+@pytest.mark.hough
 def test_ju04_area1_second_round():
     f = next((REPO / "data" / "JU04").rglob("JU04_area1.ang"), None)
     if f is None:

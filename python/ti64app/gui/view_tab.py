@@ -666,8 +666,12 @@ def view_page() -> None:
             finally:
                 n.dismiss()
         img = d["img"]
+        from ..raster import image_size_estimate  # noqa: PLC0415
+
         geometry = {"size_px": [img.shape[1], img.shape[0] - (d["strip_px"] if with_bar.value else 0)],
-                    "pixel_size_um": d["ps"]}
+                    "pixel_size_um": d["ps"],
+                    # file size from compressed samples of this image (fix 6.8.5 item 9)
+                    "size_estimate": lambda px_um, W, H, fmt, box: image_size_estimate(img, W, H, fmt)}
         # export defaults = what the view shows (fix 3.5): info bar as on the view, no overlays / annotations here
         shown = {"info_strip": bool(with_bar.value and d["strip_px"]), "overlays": False, "annotations": False}
         if d["kind"] == "mosaic":

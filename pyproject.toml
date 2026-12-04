@@ -31,7 +31,7 @@ patterns = ["pyebsdindex>=0.3.10", "kikuchipy>=0.13"]
 gui = ["nicegui>=3.18", "pywebview>=6.2",          # desktop window (Edge WebView2 on Windows)
        "pywinpty==3.1.2; sys_platform == 'win32'"]  # Claude panel: Claude Code in a pseudo-terminal (phase 6.8)
 mcp = ["mcp>=2.3"]
-dev = ["pytest>=9.2", "anyio>=4.15", "httpx>=0.28", "playwright>=1.64"]
+dev = ["pytest>=9.2", "anyio>=4.15", "httpx>=0.28", "playwright>=1.64", "pytest-timeout>=2.3", "psutil>=5.9"]
 
 [project.scripts]
 ti64 = "ti64app.cli:main"
@@ -49,4 +49,16 @@ addopts = "-ra --strict-markers -p anyio"
 markers = [
   "slow: full maps / long runs (deselect with -m 'not slow')",
   "matlab: needs MATLAB R2025b + MTEX 7.2 through the MATLAB Engine",
+  "up2: .up2 pattern-file tests; skipped unless TI64_RUN_UP2=1 (the .up2 data are not restored)",
+  "hough: needs the original Hough-indexed APEX exports data/JU04/**/JU04_area1/3/4.ang (lost; the restored JU04 maps are reindexed); skipped unless TI64_RUN_HOUGH=1",
 ]
+
+[tool.ti64.run_tests]
+# scripts/run_tests.py defaults (CLAUDE.md memory rule)
+max_attempts = 5
+min_free_gb = 4.0
+kill_free_gb = 0.6
+retry_wait_s = 30
+ram_wait_s = 600
+test_timeout_s = 1200
+group_timeout_s = 10800

@@ -800,24 +800,14 @@ def ebsd_page() -> None:
         dlg.open()
 
     def figure_name(step) -> tuple[str, str]:
-        """(<name> of a figure export, the name as shown): the map's display name (else the file name); the sample
-        name for a texture / elastic result over the whole sample (fix 6.8.4 item 7)."""
-        from ..sample import display_name, export_stem  # noqa: PLC0415
+        from ..exportdefaults import figure_name as _fn  # noqa: PLC0415  (shared with the MCP tools, fix 6.8.5)
 
-        mid = step.params.get("map_id") or st["map"]
-        if step.params.get("region") == "sample" and step.sample_id:
-            return step.sample_id, step.sample_id
-        m_ = p.file(mid) if mid else None
-        return export_stem(m_, mid or "figure"), display_name(m_, mid or "figure")
+        return _fn(p, step, st["map"])
 
     def figure_kind(step, variant: str | None) -> str:
-        if step.op == "texture.run":
-            return "PF" if (variant or "pf") == "pf" else "IPF_figure"
-        if step.op == "elastic.run":
-            return "E_3D" if variant == "sphere" else "E_projection"
-        base_ = {"recon.figure": "recon_figure", "grainsize.figure": "grain_size_figure"}.get(step.op, "figure")
-        k_ = step.params.get("kind")
-        return f"{base_}_{k_}" if k_ else base_
+        from ..exportdefaults import figure_kind as _fk  # noqa: PLC0415
+
+        return _fk(step, variant)
 
     # ---- viewer helpers ----------------------------------------------------------------------------------------
     ipf_w: dict = {}
@@ -1443,6 +1433,12 @@ def ebsd_page() -> None:
             if isinstance(e, SheetIncomplete):
                 not_ready(f"{kind.options.get(kind.value, kind.value)}: {e}", "Open map sheet",
                           lambda: ui.navigate.to(f"/files?sel={st['map']}"))
+            elif isinstance(e, lay.EngineUnavailable):     # fix 6.8.5 item 13: a message here, not a log error
+                be_now = p.info().backend
+                not_ready(f"{e} A figure always comes from the engine that computed it. Reconstruct with "
+                          f"{be_now} to draw this map here (the {e.backend} reconstruction stays in the History).",
+                          f"Reconstruct with {be_now}", lambda e=e: reconstruct_with(e.step_id, be_now))
+                return
             else:
                 not_ready(f"The {kind.options.get(kind.value, kind.value)} map could not be drawn (the message says "
                           "why).")
@@ -1490,6 +1486,23 @@ def ebsd_page() -> None:
                        + recon_info_text(L))
         sk._caption()                                  # the KAM section compares with the kind shown (fix 5)
         await prepare_original(L)
+
+    async def reconstruct_with(rid: str, backend: str):
+        """Run the reconstruction again with the same parameters on `backend` (EngineUnavailable in the map area)."""
+        try:
+            old = p.recipe().step(rid)
+        except KeyError:
+            ui.notify(f"Reconstruction {rid} is no longer in the recipe.", type="warning")
+            return
+        n = ui.notification(f"Prior-β reconstruction with {backend} …", spinner=True, timeout=None)
+        try:
+            await ng_run.io_bound(service.apply, p, "recon.run", service.rebased_params(p, old), backend)
+        except Exception as e:  # noqa: BLE001
+            error(e, "Reconstruction failed")
+            return
+        finally:
+            n.dismiss()
+        ui.navigate.reload()
 
     def not_ready(text: str, button: str | None = None, action=None):
         holder.clear()
@@ -1574,9 +1587,9 @@ def ebsd_page() -> None:
         sync_colours()                               # the colours of THIS map (fix 6.8.3 item 2)
         ov_av = lay.available(p, m, t)["overlays"]
         saved_ov = gs.get("overlays", m)
-        # the prior-beta map shows its prior-beta grain boundaries (parent grains) until the user unticks them
+        # no overlay until the user ticks one; the prior-beta GB overlay too (fix 6.8.5 item 14, report 1319)
         saved_ov = saved_ov.get(t) if isinstance(saved_ov, dict) and t in saved_ov else \
-            (saved_ov if t == "alpha" and isinstance(saved_ov, list) else (["beta_gb"] if t == "beta" else []))
+            (saved_ov if t == "alpha" and isinstance(saved_ov, list) else [])
         st["ovsel"] = [o for o in (saved_ov or []) if o in ov_av]
         refresh_overlay_menu(ov_av)
         saved_lg = gs.get("legends", m, t)
@@ -1998,7 +2011,7 @@ def ebsd_page() -> None:
                         n = step.metrics.get("n_grains")
                         ovs = gs.get("overlays", st["map"])
                         ovs = dict(ovs) if isinstance(ovs, dict) else {"alpha": ovs or []}
-                        ovs[t] = sorted(set(ovs.get(t) or (["beta_gb"] if t == "beta" else [])) | {"hagb"},
+                        ovs[t] = sorted(set(ovs.get(t) or []) | {"hagb"},
                                         key=lay.OVERLAYS.index)
                         gs.set("overlays", st["map"], ovs)
                         await select_map(st["map"], tab=t)
@@ -3033,7 +3046,8 @@ def ebsd_page() -> None:
         items = [a for a in load_annotations(p, st["map"]) if a.type in ROI_TYPES]
         rois = {a.id: f"ROI {a.text or a.id}" for a in items}
         L = st["layer"].layout
-        from ..raster import hex_crop_x  # noqa: PLC0415
+        from ..exportdefaults import has_annotations  # noqa: PLC0415
+        from ..raster import hex_crop_x, size_estimate  # noqa: PLC0415
 
         lay_ = st["layer"]
         geometry = {"extent": list(L.extent), "step": [L.dx, L.dy], "hex": bool(L.hex),
@@ -3041,12 +3055,17 @@ def ebsd_page() -> None:
                     # crop jagged hex edges (fix 6.7.2): the clean x range + magnified edge previews from this layer
                     "hex_crop_x": list(hex_crop_x(L)) if L.hex else None,
                     "edge_preview": (lambda side, crop, hexagons: edge_preview_url(lay_, side, crop, hexagons))
-                    if L.hex else None}
+                    if L.hex else None,
+                    # file size from compressed samples of this map (fix 6.8.5 item 9)
+                    "size_estimate": (lambda px_um, W, H, fmt, box: size_estimate(
+                        L, lay_.colors, px_um, W, H, fmt, hexagons=L.hex, box=box))}
         sty = {k: v for k, v in ov_style().items() if k in st["ovsel"]}
         await export_dialog(p, gs, kind="map", map_id=st["map"], layer=layer_params().model_dump(mode="json"),
                             overlays=list(st["ovsel"]), view=st["view"], rois=rois, run_step=run_step,
                             geometry=geometry, legends=legend_items(), overlay_style=sty,
-                            view_state={"overlays": bool(st["ovsel"]), "annotations": True})
+                            view_state={"overlays": bool(st["ovsel"]),
+                                        # only offered when the map has annotations (fix 6.8.5 item 7, report 1246)
+                                        "annotations": has_annotations(p, st["map"])})
     do_export = stable(do_export)
 
     sheet_info()

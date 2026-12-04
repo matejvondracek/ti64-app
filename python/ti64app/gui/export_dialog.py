@@ -230,8 +230,10 @@ def export_size(res: str, region_um: tuple[float, float], step: tuple[float, flo
             W, H = native_px
             px = py = w_um / max(W, 1)
         elif hexgrid and res != "raw":           # square pixels, true aspect at every scale (fix 6.8.3 item 4)
+            from ..raster import centre_count  # noqa: PLC0415  (pixel centres inside the map, fix 6.8.5 item 8)
+
             px = py = dx / k
-            W, H = math.ceil(w_um / px - 1e-6), math.ceil(h_um / py - 1e-6)
+            W, H = centre_count(w_um, px), centre_count(h_um, py)
         else:
             px, py = dx / k, dy / k
             W, H = math.ceil(w_um / px - 1e-6), math.ceil(h_um / py - 1e-6)
@@ -267,7 +269,7 @@ async def export_dialog(p: Project, gs: GuiState, kind: str, run_step, map_id: s
     last = {**DEFAULTS, **(gs.get("export", kind) or {})}
     last["format"] = "png"        # fix 6.8.4 item 4 (report 1013): every export starts as PNG, not the last format
     vs_ = view_state or {}
-    shown = {"overlays": bool(vs_.get("overlays", bool(overlays))), "annotations": bool(vs_.get("annotations", True)),
+    shown = {"overlays": bool(vs_.get("overlays", bool(overlays))), "annotations": bool(vs_.get("annotations", False)),
              "info_strip": bool(vs_.get("info_strip", True))}
     folder = gs.get("export_folder") or last.get("folder") or ""
     if not folder or not Path(folder).is_dir():
@@ -298,9 +300,9 @@ async def export_dialog(p: Project, gs: GuiState, kind: str, run_step, map_id: s
         base = export_stem(mfile, Path(image).stem) if image else "image"
         mem_key = mfile.id if mfile is not None else f"image:{image}"
         shown_name = display_name(mfile, Path(image or "image").name)
-    mem = gs.get("export_path", mem_key)                  # the folder of the last export of this map / image
-    if mem and mem.get("path") and Path(mem["path"]).parent.is_dir():
-        folder = str(Path(mem["path"]).parent)
+    from ..exportdefaults import default_folder  # noqa: PLC0415  (the same folder as the MCP tools, fix 6.8.5 item 10)
+
+    folder = str(default_folder(p, mem_key))
     hexgrid = bool(geometry.get("hex"))
     with ui.dialog() as dlg, ui.card().classes("w-[40rem] max-w-full gap-3").mark("export_dialog"):
         ui.label("Export " + (display_name(mfile, map_id) if is_map else f"{detector} mosaic" if kind == "mosaic"
@@ -364,22 +366,43 @@ async def export_dialog(p: Project, gs: GuiState, kind: str, run_step, map_id: s
         crop_lab = ui.label().classes("text-xs ti-muted").mark("exp_crop_extent")
         warn_box = ui.column().classes("w-full gap-1").mark("exp_size_warn")
         hex_lab = ui.label().classes("text-xs ti-muted").mark("exp_hex_note")
-        with ui.row().classes("w-full items-center gap-3"):
+        # fix 6.8.5 item 7 (reports 1246, 1249): only what is on the map is offered (and ticked): overlays when some
+        # are shown, annotations when the map has some; the scale bar is always offered, ticked when it is shown
+        with ui.row().classes("w-full items-center gap-3").mark("exp_include"):
             ui.label("Include").classes("w-24 ti-muted")
             ov = ann = strip = None
             if is_map:
-                ov = ui.checkbox(f"overlays ({', '.join(overlays or []) or 'none shown'})",
-                                 value=shown["overlays"] and bool(overlays)).mark("exp_overlays")
-                ann = ui.checkbox("annotations", value=shown["annotations"]).mark("exp_annotations")
+                if overlays:
+                    ov = ui.checkbox(f"overlays ({', '.join(overlays)})", value=shown["overlays"]) \
+                        .mark("exp_overlays")
+                if shown["annotations"]:
+                    ann = ui.checkbox("annotations", value=True).mark("exp_annotations")
             else:
                 strip = ui.checkbox(INFO_BAR_LABEL, value=shown["info_strip"]).mark("exp_strip") \
                     .tooltip(INFO_BAR_TIP)
+            sb_shown = any(it.get("kind") == "scale_bar" for it in legends)
+            sb_cb = ui.checkbox("scale bar", value=sb_shown).mark("exp_scale_bar").tooltip(
+                "The scale bar as placed on the view" if sb_shown else
+                "No scale bar is shown on the view: ticked, the default scale bar of Settings > Scale bar is added "
+                "(bottom left)")
+            if is_map and not overlays and not shown["annotations"]:
+                ui.label("(no overlays or annotations on this map)").classes("text-xs ti-muted") \
+                    .mark("exp_include_none")
+
+        def eff_legends() -> list[dict]:
+            """The legends of the export: those on the view, with the scale bar following 'scale bar'."""
+            out = [it for it in legends if it.get("kind") != "scale_bar" or sb_cb.value]
+            if sb_cb.value and not sb_shown:
+                from ..legends import default_item  # noqa: PLC0415
+
+                out.append(default_item("scale_bar").model_dump(mode="json"))
+            return out
         leg_lab = ui.label().classes("text-xs ti-muted").mark("exp_legends")
 
         def legends_text(_=None):
-            names = [LEGEND_NAMES[it["kind"]] for it in legends]
+            names = [LEGEND_NAMES[it["kind"]] for it in eff_legends()]
             strip_bar = (not is_map and strip is not None and strip.value
-                         and any(it["kind"] == "scale_bar" for it in legends))
+                         and any(it["kind"] == "scale_bar" for it in eff_legends()))
             if strip_bar:                 # the info bar has its own scale bar (user test, fix 16)
                 names = [n for n in names if n != LEGEND_NAMES["scale_bar"]]
             leg_lab.text = ("Legends as placed on the view: " + (", ".join(names) if names else "none") +
@@ -389,6 +412,7 @@ async def export_dialog(p: Project, gs: GuiState, kind: str, run_step, map_id: s
         legends_text()
         if strip is not None:
             strip.on_value_change(legends_text)
+        sb_cb.on_value_change(legends_text)
         def name_parts_now() -> list:
             from ..exportname import map_parts, name_parts  # noqa: PLC0415
 
@@ -396,10 +420,10 @@ async def export_dialog(p: Project, gs: GuiState, kind: str, run_step, map_id: s
             if is_map:
                 reg = region.value if region else "map"
                 return map_parts(layer or {}, overlays=overlays if (ov is not None and ov.value) else [],
-                                 annotations=bool(ann is not None and ann.value), legends=legends, region=reg,
+                                 annotations=bool(ann is not None and ann.value), legends=eff_legends(), region=reg,
                                  roi_name=(rois or {}).get(reg), crop=False, fmt=fmt.value, res=r_,
                                  dpi=dpi.value, repaired=repaired, px_w=pw.value)
-            sb = next((i for i in legends if i.get("kind") == "scale_bar"), None)
+            sb = next((i for i in eff_legends() if i.get("kind") == "scale_bar"), None)
             with_strip = strip is not None and strip.value
             return name_parts(kind=f"{detector}_mosaic" if kind == "mosaic" else None,
                               scale_bar=("app" if with_strip else (sb.get("style") or "app") if sb else None),
@@ -409,6 +433,11 @@ async def export_dialog(p: Project, gs: GuiState, kind: str, run_step, map_id: s
                      tooltip=(f"Folder of the last export of this {'map' if is_map else kind}; the name is built "
                               "from what the export contains (ticked parts below)."))
         dest = nb.dest
+        sb_cb.on_value_change(nb.refresh)
+        if ov is not None:
+            ov.on_value_change(nb.refresh)
+        if ann is not None:
+            ann.on_value_change(nb.refresh)
 
         def region_um() -> tuple[float, float]:
             if not is_map:
@@ -439,7 +468,8 @@ async def export_dialog(p: Project, gs: GuiState, kind: str, run_step, map_id: s
                     bx0, bx1 = nx0, nx1
             return bx0, bx1, by0, by1
 
-        state = {"lock": False, "res_px": res.value if res.value != "width" else "native", "svg_est": {}}
+        state = {"lock": False, "res_px": res.value if res.value != "width" else "native", "svg_est": {},
+                 "png_est": {}}
 
         def fmt_changed(_=None):
             """Map exports: SVG / PDF are figures of a width (fix 6.8.3 item 5): the resolution is 'width in mm' and
@@ -459,6 +489,26 @@ async def export_dialog(p: Project, gs: GuiState, kind: str, run_step, map_id: s
             dpi.set_visibility(fmt.value != "svg")           # SVG: vector, only the width matters
             fmt_note.text = SVG_NOTE if fmt.value == "svg" else PDF_NOTE if fmt.value == "pdf" else ""
             fmt_note.set_visibility(vec)
+
+        def size_text(s: dict) -> str:
+            """File size from compressed samples of the actual image (fix 6.8.5 item 9, report 1252), as a range when
+            the samples differ; the old per-pixel guess only when no sample can be drawn."""
+            est_fn = geometry.get("size_estimate")
+            if est_fn is None or fmt.value not in ("png", "tiff", "bigtiff"):
+                return f"≈ {fmt_bytes(estimate_bytes(fmt.value, s['W'], s['H'], kind))} (rough estimate)"
+            key = (fmt.value, s["W"], s["H"], round(s["px_um"], 9), region.value if region else None,
+                   bool(crop_cb.value) if crop_cb is not None else None)
+            est = state["png_est"].get(key)
+            if est is None:
+                try:
+                    est = est_fn(s["px_um"], s["W"], s["H"], fmt.value, region_box())
+                except Exception as e:  # noqa: BLE001
+                    return f"≈ {fmt_bytes(estimate_bytes(fmt.value, s['W'], s['H'], kind))} (rough estimate: {e})"
+                state["png_est"][key] = est
+            lo, hi = est["low"], est["high"]
+            if hi > 1.3 * lo:
+                return f"≈ {fmt_bytes(lo)} – {fmt_bytes(hi)} (estimate from compressed samples of this image)"
+            return f"≈ {fmt_bytes(est['bytes'])} (estimate from compressed samples of this image)"
 
         def size() -> dict:
             step = tuple(geometry.get("step") or (geometry.get("pixel_size_um") or 1.0,) * 2)
@@ -481,7 +531,7 @@ async def export_dialog(p: Project, gs: GuiState, kind: str, run_step, map_id: s
             ps_txt = (f"{s['px_um'] * 1000:.3g} nm" if s["px_um"] < 0.1 else f"{s['px_um']:.4g} µm") + \
                 ("" if abs(s["px_um"] - s["py_um"]) < 1e-9 else f" × {s['py_um']:.4g} µm (not square)")
             size_lab.text = (f"Final size: {s['W']:,} × {s['H']:,} px · {s['w_um']:.4g} × {s['h_um']:.4g} µm · pixel "
-                             f"{ps_txt} · ≈ {fmt_bytes(estimate_bytes(fmt.value, s['W'], s['H'], kind))} (estimate)")
+                             f"{ps_txt} · {size_text(s)}")
             if is_map and fmt.value == "svg":
                 est = state["svg_est"].get(svg_key())
                 size_lab.text = (f"Final size: {float(wmm.value or 120):.4g} mm wide (vector) · {s['w_um']:.4g} × "
@@ -607,7 +657,7 @@ async def export_dialog(p: Project, gs: GuiState, kind: str, run_step, map_id: s
             prm = {"map_id": map_id, "layer": layer, "overlays": overlays if c["overlays"] else [],
                    "annotations": c["annotations"], "format": c["format"], "name": stem,
                    "scale_bar": False, "colorbar": False, "legend": False, "title": False,
-                   "legends": legends, "overlay_style": overlay_style or {},
+                   "legends": eff_legends(), "overlay_style": overlay_style or {},
                    "crop_hex_edges": bool(c.get("crop_hex", False)) and hexgrid}
             if c["format"] in VECTOR_FORMATS or c["res"] == "width":
                 prm.update(mode="width", width_mm=c["width_mm"], dpi=c["dpi"])
@@ -646,7 +696,8 @@ async def export_dialog(p: Project, gs: GuiState, kind: str, run_step, map_id: s
             c = {"format": fmt.value, "res": res.value, "width_mm": float(wmm.value or 120), "dpi": int(dpi.value or 600),
                  "px_w": pw.value}
             if is_map:
-                c.update(overlays=ov.value, annotations=ann.value, region=region.value)
+                c.update(overlays=bool(ov is not None and ov.value), annotations=bool(ann is not None and ann.value),
+                         region=region.value)
                 if crop_cb is not None:
                     c["crop_hex"] = bool(crop_cb.value)
             else:
@@ -696,7 +747,7 @@ async def export_dialog(p: Project, gs: GuiState, kind: str, run_step, map_id: s
                        "mode": ("native" if c["res"] == "native" else "scale" if c["res"] in FRACTIONS else "width"),
                        "scale": 1.0 / FRACTIONS.get(c["res"], 1), "width_mm": c["width_mm"], "dpi": c["dpi"],
                        "info_strip": c["info_strip"], "name": target.stem, "sample_id": sample_id,
-                       "legends": legends, "scale_bar": False}
+                       "legends": eff_legends(), "scale_bar": False}
                 prm.update({"stitch": stitch_step} if kind == "mosaic" else {"image": image})
                 op = "sem.export"
             gs.set("export_folder", str(target.parent))           # remembered per project (fix 3.3)
@@ -746,7 +797,12 @@ async def run_export(p: Project, op: str, params: dict, target: Path, backend: s
         n.dismiss()
     if res is None:                                   # app shutting down
         return
-    notify_actions(f"Exported {target.name} to {target.parent} (listed under 'Earlier exports' in the Export dialog)",
+    try:
+        real = f" ({fmt_bytes(target.stat().st_size)})"               # the real file size (fix 6.8.5 item 9)
+    except OSError:
+        real = ""
+    notify_actions(f"Exported {target.name}{real} to {target.parent} (listed under 'Earlier exports' in the Export "
+                   "dialog)",
                    [("Show", f"() => fetch('/api/ti64/reveal?path={_q(target)}', {{method: 'POST'}})")],
                    type="positive", multi_line=False)
 

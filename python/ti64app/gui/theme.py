@@ -4,7 +4,8 @@ Contrast checked for text: #1f2937 on #f4f6f9 (14.6:1), white on #1e3a5f (11.6:1
 Dark theme (fix 6.8.4 item 5, report 0817): Settings > Theme System (default: follows Windows through the browser's
 prefers-color-scheme, Quasar dark mode 'auto') / Light / Dark. Quasar puts .body--dark on <body>; DARK_CSS recolours
 the app's own classes and the Tailwind colours used in the pages. Maps, figures and exports keep their colours: only
-the space around them changes. Dark contrast: #e5e7eb on #111827 (15.8:1), #9ca3af muted on #1f2937 (6.0:1)."""
+the space around them changes. Dark contrast: #e5e7eb on #111827 (15.8:1), #9ca3af muted on #1f2937 (6.0:1); every
+pair in DARK_PAIRS is checked to be >= 4.5:1 (WCAG AA) by a test (fix 6.8.5 item 15)."""
 from __future__ import annotations
 
 from nicegui import ui
@@ -69,6 +70,7 @@ input[type=number]::-webkit-inner-spin-button, input[type=number]::-webkit-outer
 """
 
 D_PAGE, D_CARD, D_RAISED, D_TEXT, D_MUTED, D_BORDER = "#111827", "#1f2937", "#273244", "#e5e7eb", "#9ca3af", "#374151"
+D_ACCENT, D_LINK, D_NEG, D_MISSING, D_SCROLL = "#7cb3ff", "#93c5fd", "#fca5a5", "#8b95a3", "#4b5563"
 DARK_CSS = f"""
 body.body--dark {{ background: {D_PAGE}; color: {D_TEXT}; --ti-border: {D_BORDER}; --ti-muted: {D_MUTED};
   --ti-map-bg: #2f3540; --q-dark-page: {D_PAGE}; --q-dark: {D_CARD}; }}
@@ -81,7 +83,6 @@ body.body--dark {{ background: {D_PAGE}; color: {D_TEXT}; --ti-border: {D_BORDER
 .body--dark .ti-row:hover {{ background: #1e2a3d; }}
 .body--dark .ti-row.selected {{ background: #1e3a5f; }}
 .body--dark .ti-row.drop-target {{ background: #1e3a5f; }}
-.body--dark .ti-row.missing {{ color: #6b7280; }}
 .body--dark .ti-tag {{ background: #1e3a5f; color: #bfdbfe; }}
 .body--dark .ti-stale {{ color: #fdba74; background: #3b2414; border-color: #9a3412; }}
 .body--dark .ti-applied {{ color: #86efac; border-color: #166534; }}
@@ -109,8 +110,42 @@ body.body--dark {{ background: {D_PAGE}; color: {D_TEXT}; --ti-border: {D_BORDER
 .body--dark .q-separator {{ background: {D_BORDER}; }}
 .body--dark .q-table__card, .body--dark .q-table {{ background: {D_CARD}; color: {D_TEXT}; }}
 .body--dark .cm-editor {{ background: {D_RAISED}; color: {D_TEXT}; }}
-.body--dark a {{ color: #93c5fd; }}
+.body--dark a {{ color: {D_LINK}; }}
+/* fix 6.8.5 item 15 (reports 1237, 1307, 1324): native controls (number spin arrows, scrollbars of dialogs, menus and
+   the Claude panel) follow the dark theme; the accent used as TEXT (outline / flat buttons such as 'Compare to
+   original', checkboxes, focused labels) is a lighter blue; filled buttons keep {PRIMARY} under white text (5.2:1) */
+body.body--dark {{ color-scheme: dark; --ti-primary: {D_ACCENT}; }}
+.body--dark, .body--dark * {{ scrollbar-color: {D_SCROLL} transparent; }}
+.body--dark ::-webkit-scrollbar-thumb {{ background: {D_SCROLL}; border-radius: 6px; }}
+.body--dark ::-webkit-scrollbar-track {{ background: transparent; }}
+.body--dark .text-primary {{ color: {D_ACCENT} !important; }}
+.body--dark .text-secondary {{ color: {D_LINK} !important; }}
+.body--dark .text-accent {{ color: #5eead4 !important; }}
+.body--dark .text-negative {{ color: {D_NEG} !important; }}
+.body--dark .text-positive {{ color: #86efac !important; }}
+.body--dark .text-warning {{ color: #fbbf24 !important; }}
+.body--dark .text-info {{ color: {D_LINK} !important; }}
+.body--dark .q-btn--outline.text-primary:before {{ border-color: {D_ACCENT}; }}
+.body--dark .ti-row.selected {{ outline-color: {D_ACCENT}; }}
+.body--dark .ti-row.missing {{ color: {D_MISSING}; }}
+.body--dark .q-menu, .body--dark .q-dialog .q-card {{ background: {D_CARD}; color: {D_TEXT}; }}
+.body--dark .q-field__label, .body--dark .q-field__native, .body--dark .q-field__input {{ color: {D_TEXT}; }}
+.body--dark .q-field--focused .q-field__label {{ color: {D_ACCENT}; }}
+.body--dark .q-field--disabled .q-field__native, .body--dark .q-field--disabled .q-field__label {{ color: {D_MUTED}; }}
+.body--dark .q-checkbox__inner, .body--dark .q-radio__inner {{ color: {D_MUTED}; }}
+.body--dark .q-checkbox__inner--truthy, .body--dark .q-radio__inner--truthy {{ color: {D_ACCENT}; }}
 """
+# always dark: the Claude terminal (xterm.js, background #1e1e1e) in both themes
+CSS += """
+.xterm .xterm-viewport { color-scheme: dark; scrollbar-color: #5a5a5a #1e1e1e; }
+"""
+
+# text / background pairs of the dark theme (checked by tests/unit/test_fix685_theme.py, WCAG AA 4.5:1)
+DARK_PAIRS = [(D_TEXT, D_PAGE), (D_TEXT, D_CARD), (D_TEXT, D_RAISED), (D_MUTED, D_CARD), (D_MUTED, D_RAISED),
+              (D_ACCENT, D_PAGE), (D_ACCENT, D_CARD), (D_ACCENT, D_RAISED), (D_LINK, D_CARD), (D_NEG, D_CARD),
+              (D_NEG, D_RAISED), (D_MISSING, D_PAGE), (D_MISSING, D_CARD), ("#86efac", D_CARD),
+              ("#fbbf24", D_CARD), ("#fdba74", "#3b2414"), ("#fca5a5", "#3a1414"), ("#bfdbfe", "#1e3a5f"),
+              ("#5eead4", D_CARD), ("#ffffff", PRIMARY), (D_TEXT, "#374151")]
 THEMES = {"system": None, "light": False, "dark": True}         # ui.dark_mode values (None = auto)
 
 

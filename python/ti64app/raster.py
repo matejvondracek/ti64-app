@@ -192,6 +192,11 @@ HEXAGON_MIN_SCALE = 4          # exports with >= 4 px per measurement draw true 
 HEXAGON_MIN_SCREEN_PX = 8      # the viewer draws true hexagons when a cell is >= 8 screen pixels
 
 
+def centre_count(length_um: float, p: float) -> int:
+    """Pixels of size p whose centres lie inside a length starting at a pixel edge: round(length / p), at least 1."""
+    return max(1, int(math.floor(length_um / p + 0.5 + EPS)))
+
+
 def hexagon_grid(L: CellLayout, scale: int, roi: tuple[float, float, float, float] | None = None) -> PixelGrid:
     """Square pixels of dx / scale um for true-hexagon exports of a hex map (regular hexagons need square pixels);
     covers the map (or ROI) extent."""
@@ -199,7 +204,10 @@ def hexagon_grid(L: CellLayout, scale: int, roi: tuple[float, float, float, floa
         raise ValueError("scale must be a positive integer")
     bx0, bx1, by0, by1 = _roi_box(L, roi)
     p = L.dx / scale
-    g = PixelGrid(bx0, by0, p, p, int(math.ceil((bx1 - bx0) / p - EPS)), int(math.ceil((by1 - by0) / p - EPS)))
+    # a pixel belongs to the export when its CENTRE is inside the map (fix 6.8.5 item 8, report 1325): rounding the
+    # size up added a last row (279.0 um of square 0.3 um pixels over 278.77 um of hex rows) whose centres lie below
+    # the map, i.e. a background-only (white) row at the bottom of native / 2x exports
+    g = PixelGrid(bx0, by0, p, p, centre_count(bx1 - bx0, p), centre_count(by1 - by0, p))
     g.notes.append(f"hex grid drawn as regular hexagons (width {L.dx:g} um = {scale} px), square pixels "
                    f"{p:.4g} um")
     return g
@@ -497,3 +505,66 @@ def write_raster(path: Path, img: np.ndarray, px_um: tuple[float, float], descri
     else:
         raise ValueError(f"pixel-exact export writes PNG or TIFF, not {path.suffix}")
     return path
+
+
+def size_estimate(L: CellLayout, colors: np.ndarray, px_um: float, W: int, H: int, fmt: str = "png",
+                  hexagons: bool = False, box: tuple[float, float, float, float] | None = None,
+                  window: int = 512) -> dict:
+    """File size of a pixel export estimated from compressed SAMPLES of the actual image (fix 6.8.5 item 9, report
+    1252: a fixed bytes-per-pixel guess was 3-10x too high because maps of large grains and up-scaled exports
+    compress much better). Up to three windows of window x window px (centre, upper left, lower right of the export
+    region, at the export's pixel size) are drawn and compressed like the export (PNG: PIL defaults; TIFF: zlib);
+    returns {bytes, low, high} for the whole W x H image (low / high from the least / most compressible window).
+    Overlays, annotations and legends are not in the samples (they add a little)."""
+    import io  # noqa: PLC0415
+
+    from PIL import Image  # noqa: PLC0415
+
+    x0, x1, y0, y1 = box or L.extent
+    w, h = min(window, W), min(window, H)
+    cx = [(x0 + x1) / 2 - w * px_um / 2, x0 + (x1 - x0) * 0.25 - w * px_um / 2, x0 + (x1 - x0) * 0.75 - w * px_um / 2]
+    cy = [(y0 + y1) / 2 - h * px_um / 2, y0 + (y1 - y0) * 0.25 - h * px_um / 2, y0 + (y1 - y0) * 0.75 - h * px_um / 2]
+    per = []
+    for gx, gy in ({(round(a, 6), round(b, 6)) for a, b in zip(cx, cy)} if W * H > w * h else {(x0, y0)}):
+        gx = min(max(gx, x0), max(x0, x1 - w * px_um))
+        gy = min(max(gy, y0), max(y0, y1 - h * px_um))
+        img = colour_image(L, PixelGrid(gx, gy, px_um, px_um, w, h), colors, hexagons=hexagons)[..., :3]
+        buf = io.BytesIO()
+        if fmt in ("tiff", "tif"):
+            import tifffile  # noqa: PLC0415
+
+            tifffile.imwrite(buf, np.ascontiguousarray(img), photometric="rgb", compression="zlib")
+        else:
+            Image.fromarray(np.ascontiguousarray(img), "RGB").save(buf, "PNG")
+        per.append(len(buf.getvalue()) / (w * h))
+    n = W * H
+    return {"bytes": n * float(np.mean(per)) + 2000, "low": n * min(per) + 2000, "high": n * max(per) + 2000,
+            "windows": len(per)}
+
+
+def image_size_estimate(img: np.ndarray, W: int, H: int, fmt: str = "png", window: int = 512) -> dict:
+    """File size of an image / mosaic export of W x H px estimated like size_estimate: up to three windows of the
+    source image, resized to the export scale and compressed like the export (fix 6.8.5 item 9)."""
+    import io  # noqa: PLC0415
+
+    from PIL import Image  # noqa: PLC0415
+
+    H0, W0 = img.shape[:2]
+    f = W / max(W0, 1)
+    w, h = min(window, W), min(window, H)
+    sw, sh = max(1, min(W0, int(round(w / f)))), max(1, min(H0, int(round(h / f))))
+    per = []
+    for fx, fy in ((0.5, 0.5), (0.25, 0.25), (0.75, 0.75)) if W * H > w * h else ((0.0, 0.0),):
+        x0 = int(min(max(fx * W0 - sw / 2, 0), W0 - sw))
+        y0 = int(min(max(fy * H0 - sh / 2, 0), H0 - sh))
+        crop = np.ascontiguousarray(img[y0:y0 + sh, x0:x0 + sw])
+        im = Image.fromarray(crop)
+        if im.size != (w, h):
+            im = im.resize((w, h), Image.BOX if f < 1 else Image.NEAREST)
+        buf = io.BytesIO()
+        im.save(buf, "TIFF" if fmt in ("tiff", "tif", "bigtiff") else "PNG",
+                **({"compression": "tiff_adobe_deflate"} if fmt in ("tiff", "tif", "bigtiff") else {}))
+        per.append(len(buf.getvalue()) / (w * h))
+    n = W * H
+    return {"bytes": n * float(np.mean(per)) + 2000, "low": n * min(per) + 2000, "high": n * max(per) + 2000,
+            "windows": len(per)}

@@ -1394,3 +1394,51 @@ _scale_directions][_legend][_annotations][_<resolution>].<ext>, name parts as ch
 choice remembered), "Rebuild name" after a manual edit, existing file -> Overwrite or Rename to the next free
 name_N. Safe names: Greek / symbols to words, accents removed (NFKD), other characters -> _, Windows reserved names
 + _file, folder + name <= 250 chars by shortening <name>. The export log keeps the display name.
+
+## D43 (2026-12-04) Phase 6.8 fix 5: test runner, exports, Claude panel tools, engine of a figure, dark theme
+
+Test runner (part A): scripts/run_tests.py is the only way tests are run. Groups (unit, conformance, integration,
+gui = files using NiceGUI's simulated user or a browser, matlab = tests marked matlab) run one after another, each in
+a fresh `python -m pytest` process; `--heavy` adds the slow tests. A small plugin (ti64_runner_plugin.py) writes
+every test's start and result to a JSONL file as it happens, so a killed process still tells which tests finished.
+Retried (up to max_attempts, default 5): tests that did not finish (process killed, crashed, exit code not 0/1/5,
+free RAM below kill_free_gb 0.6 GB for > 3 s, group timeout) and failures whose text names a resource problem
+(MemoryError, "Unable to allocate", WinError 1455 / 8, pytest-timeout, MATLAB engine died, browser closed). Assertion
+errors and exceptions in our code are never retried. Before each group and retry: free RAM >= min_free_gb (4 GB)
+or leftover processes of the test run are closed (only processes seen in a test's process tree with the same start
+time, or carrying the run's TI64_TEST_RUN tag; never the user's MATLAB / browser / app) and the runner waits.
+Defaults in [tool.ti64.run_tests] (pyproject.toml). A test that passed only on a retry is "flaky (resources)".
+
+Exports (items 7-10): the Include row of the Export dialog offers only what the map has; the scale bar is an include
+option (a ticked option on a view without one adds the Settings scale bar). Hex native / 2x exports used ceil() for
+the number of square pixels, which added a row whose centres were below the map (JU04_A_3: 1073 rows x 0.2598 um =
+278.77 um, 930 pixels of 0.3 um = 279.0 um, last row white); now a pixel is exported when its centre is inside the
+map (round), the dialog's size display uses the same rule, and a test checks that no exported image has a
+background-only edge row or column. The size estimate (fixed 0.45 B/px) was 3-10x too high; it now compresses up to
+three windows (512 px) of the actual image at the export's pixel size like the export does and scales to W x H
+(range shown when the windows differ by > 30 %). Default folder / name are one module (exportdefaults.py) used by the
+dialogs and the MCP tools: folder = last export of this map, else the project's last export folder, else Pictures;
+name = <display name>_<ticked parts>; the tools never overwrite with a default name (next free _N).
+
+Claude panel (items 11-12): new tools edit_annotations (add / change / delete single items; one undoable step),
+scratch_band_preview (image of the band before a repair), crack_overlay, link_files (non-.ang files; .ang needs the
+input state -> link_map), refresh_stale (re-applies stale steps in the project with rebased parameters, then the
+dependent results; replay_project only compares in a scratch copy), manage_export (rename / move / delete only files
+in the export log, never overwriting; the project copy stays) and read_docs (documentation.md + docs/*.md: list,
+search, read by section). The panel asks before deleting (manage_export delete, edit_annotations delete), changing
+Settings or the backend, creating projects, linking files, replacing all annotations and re-running stale steps.
+
+Engine of a figure (item 13): a reconstruction layer is drawn by the backend that computed the reconstruction
+(layers.layer_backend), also when the project's backend is another one; the viewer starts MATLAB itself (progress
+"starting the MATLAB engine"). If that engine cannot run, layers.EngineUnavailable is shown in the map area with
+"Reconstruct with <project backend>" (same parameters, rebased). Exports of such layers use the same engine.
+
+Display (items 14-16): the prior-beta GB overlay is off by default (both map tabs start without overlays). The map
+viewer re-measures Leaflet (invalidateSize) when its element changes size and fits the region visible before into
+the new size, once the size has settled (Claude / History panel opened or closed).
+
+Dark theme (item 15): Quasar's primary (#2563eb) stays for filled buttons (white text 5.2:1); as text colour
+(outline / flat buttons, checkboxes, focused labels) dark mode uses #7cb3ff (6.0-8.2:1). `color-scheme: dark` makes
+the native spin arrows and scrollbars dark; scrollbar-color is set for every element and the Claude terminal's
+viewport (always dark). Negative / positive / warning text colours are light variants. All text / background pairs of
+the dark theme (theme.DARK_PAIRS) are >= 4.5:1 (WCAG AA), checked by a test.

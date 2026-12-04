@@ -146,6 +146,7 @@ def _write_hex_up2(path: Path, n_cols=4, n_rows=5, w=3, h=2, extra=True, guid=GU
     return point
 
 
+@pytest.mark.up2
 def test_up2_hex_padding_skipped(tmp_path):
     f = tmp_path / "a.up2"
     n_points = _write_hex_up2(f)
@@ -165,6 +166,7 @@ def test_up2_hex_padding_skipped(tmp_path):
     assert [up2.read_pattern(f, int(a), int(b), hd)[0, 0] for a, b in zip(r, c)] == list(range(n_points))
 
 
+@pytest.mark.up2
 def test_up2_hex_without_padding_unchanged(tmp_path):
     f = tmp_path / "b.up2"
     n_points = _write_hex_up2(f, extra=False)
@@ -173,6 +175,7 @@ def test_up2_hex_without_padding_unchanged(tmp_path):
     np.testing.assert_array_equal(up2.read_points(f, 0, n_points, hd)[:, 0, 0], np.arange(n_points))
 
 
+@pytest.mark.up2
 def test_up2_paired_by_scan_id(tmp_path):
     f = tmp_path / "Area 1.up2"
     _write_hex_up2(f)
@@ -182,6 +185,7 @@ def test_up2_paired_by_scan_id(tmp_path):
     assert up2.find_paired_ang(f) == good
 
 
+@pytest.mark.up2
 def test_overview_hex_subsampling_keeps_hex_grid(tmp_path):
     from ti64app.modules import up2_overview as uo
 

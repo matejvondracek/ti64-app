@@ -307,6 +307,22 @@ Screenshots: `python scripts/gui_screenshots_fix5.py` → `projects/_screens_fix
 
 Screenshots: `python scripts/gui_screenshots_phase67.py` → `projects/_screens_phase67/` (git-ignored).
 
+### Phase 6.8 fix 5 – test runner, exports, Claude panel tools, display and dark theme (decision D43)
+
+| Change | Where |
+| --- | --- |
+| Tests run only through `python scripts/run_tests.py [groups or paths] [--heavy] [--max-attempts N]`: groups unit, conformance, integration, gui, matlab one after another, each in a fresh process; free RAM checked first (leftover test processes closed); killed / out-of-memory / crashed / hanging tests (pytest-timeout, group timeout) retried up to 5 times, real failures not; summary in `logs/test_runs/<date-time>.md` | `scripts/run_tests.py`, `scripts/ti64_runner_plugin.py`, `[tool.ti64.run_tests]` in `pyproject.toml` |
+| Export dialog: Include offers only what is on the map (overlays when shown, annotations when the map has some) plus 'scale bar' (ticked when shown; ticked without one = the Settings scale bar); file size estimated from compressed samples of the actual image (range when they differ); the notification gives the real size | `gui/export_dialog.py`, `raster.size_estimate`, `raster.image_size_estimate` |
+| Native / 2x exports of hex maps have no background-only row at the bottom (pixels whose centre lies inside the map) | `raster.centre_count`, `raster.hexagon_grid` |
+| MCP `export_map`, `export_again`, `export_stitch`, `export_result`: without `file` (or with a folder) the Export dialog's default folder and name; never overwriting (`_2` ...); `get_view` reports `export_default` (folder, name, name parts) | `exportdefaults.py`, `mcp_server.py`, `viewstate.py` |
+| New tools (also in the Claude panel): `edit_annotations`, `scratch_band_preview`, `crack_overlay`, `link_files`, `refresh_stale`, `manage_export` (rename / move / delete exported files only), `read_docs`; the panel may now use `projects`, `create_project`, `link_map`, `compare_backends`, `set_figure_style`, `set_figure_settings` (default IPF keys, not-indexed colour, default scale bar ...), `set_backend`, `replay_project`, `set_annotations`, `scratch_repair`; it asks before deletes, setting changes and linking | `mcp_server.py`, `claude_chat.py`, `docs_index.py`, `ops_repair.preview_png`, `service.refresh_stale` |
+| A reconstruction is drawn (and exported) by the engine that computed it, which is started if needed; without it the map area says so and offers 'Reconstruct with <backend>' | `layers.layer_backend`, `layers.EngineUnavailable`, `gui/ebsd_tab.py`, `service.export` |
+| Prior-β GB overlay off by default; the map is refitted when the Claude / History panel changes its width | `gui/ebsd_tab.py`, `viewstate.py`, `gui/map_viewer.js` |
+| Dark theme: lighter accent for text (#7cb3ff), dark native controls (spin arrows, scrollbars, `color-scheme: dark`), readable red / green / amber labels; every text / background pair ≥ 4.5:1 (`theme.DARK_PAIRS`, tested) | `gui/theme.py` |
+| Tests | `tests/unit/test_fix685.py`, `test_fix685_matlab.py`, `test_run_tests.py` |
+
+Screenshots: `python scripts/gui_screenshots_fix685.py` → `projects/_gui_screenshots/fix685/` (git-ignored).
+
 ### Stubs (later phases)
 `modules/registration.py`, `crack.py`, `bending.py`, `indexing.py`.
 

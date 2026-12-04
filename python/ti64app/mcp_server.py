@@ -171,9 +171,13 @@ def get_settings() -> dict[str, Any]:
 
 @server.tool()
 def set_figure_settings(figure: FigurePatch) -> dict[str, Any]:  # type: ignore[valid-type]
-    """Change the shared figure style used by both renderers: ipf {phase: {key ipfHKLKey|ipfTSLKey|ipfHSVKey|
-    ipfSpotKey, direction X|Y|Z|build|custom, custom_vector, key_in_figure}}, colormap_scalar (parula), colormap_kam
-    (turbo), boundary_line_width (1.0 pt), boundary_color (k), scale_bar (true), width_cm (12), dpi (600)."""
+    """Change the Settings figure defaults used by both renderers (Settings dialog > figures; the user's preferences,
+    all projects): ipf {phase: {key ipfHKLKey|ipfTSLKey|ipfHSVKey|ipfSpotKey, direction X|Y|Z|build|custom,
+    custom_vector, key_in_figure}} = default IPF keys of new views, not_indexed_color (white | black | grey |
+    transparent | #rrggbb), scale_bar (true / false = default scale bar on new views or none), scale_bar_style
+    {style app|mtex|mtex_axes, length_um, corner, size, opacity}, scale_bar_axes, untransformed_color,
+    filled_noise, colormap_scalar (parula), colormap_kam (turbo), boundary_line_width (1.0 pt), boundary_color (k),
+    width_cm (12), dpi (600). Changes no analysis; maps already open keep their own view settings (set_view)."""
     s = load_settings()
     s.figure = FigureStyle.model_validate({**s.figure.model_dump(), **_set(FigurePatch, figure)})
     save_preferences(s)
@@ -949,8 +953,11 @@ def export_map(project: str, map_id: str | None = None, tab: Literal["alpha", "b
     apart); width = width_mm at dpi drawn by the backend (pdf, png, tiff). svg is always vector (mode width): every
     measurement a hexagon / square, same-colour neighbours merged, boundaries as lines; very large for per-pixel maps
     of full scans (check the sidecar's vector.bytes). region 'map' | 'view' (zoom window) | ROI id; roi = x0, y0, x1,
-    y1 um. file = also save there.
-    Logged in the export log; returns the file and its JSON sidecar."""
+    y1 um. file = where to save it: a full path, or a folder (the name is then the Export dialog's default); without
+    file it goes to the Export dialog's default folder (the last folder used for this map, else the project's last
+    export folder, else Pictures) with the dialog's default name (<display name>_<kind>_<parts>, the name parts ticked
+    in the dialog; an existing file is never overwritten: _2, _3 ... is added). get_view reports the default name and
+    folder. Logged in the export log; returns the file, its JSON sidecar, the default name and folder."""
     from . import viewstate  # noqa: PLC0415
 
     p = _project(project)
@@ -980,9 +987,20 @@ def export_map(project: str, map_id: str | None = None, tab: Literal["alpha", "b
                   "roi": roi, "roi_id": region if region not in (None, "map", "view") else None,
                   "crop_hex_edges": True,             # as the GUI: straight left / right edges on hex maps
                   **_set(ExportOptions, options)}
-    step, e = service.export(p, "export.map", _clean(params), backend=backend, target=file)
+    from . import exportdefaults as ed  # noqa: PLC0415
+    from .sample import display_name  # noqa: PLC0415
+
+    params = _clean(params)
+    if params.get("annotations") and not ed.has_annotations(p, params["map_id"]):
+        params["annotations"] = False                 # nothing to draw: not in the name either (fix 6.8.5 item 7)
+    stem = ed.map_stem(p, params)
+    fmt_ = params.get("format") or "png"
+    target, where = ed.resolve_target(file, ed.default_folder(p, params["map_id"]), stem, ed.EXT[fmt_])
+    params["name"] = target.stem
+    step, e = service.export(p, "export.map", params, backend=backend, target=target,
+                             display_name=display_name(p.file(params["map_id"]), params["map_id"]))
     return {"export_id": e.id, "backend": step.backend, "seconds": step.metrics.get("seconds"),
-            "file": e.file or _path(p, step, "export"), "sidecar": _path(p, step, "sidecar"),
+            "file": e.file or _path(p, step, "export"), "sidecar": _path(p, step, "sidecar"), **where,
             "layout": "the on-screen view (Export button)" if use_view else "the arguments only",
             "meta": _json_out(p, step, "sidecar"),
             "note": "exports are not recipe steps; listed by export_log, repeatable with export_again"}
@@ -1065,15 +1083,21 @@ def export_stitch(project: str, stitch: str, detector: Literal["BSE", "SE"] = "B
     (any size): native pixels, a fraction of the original (mode 'scale', scale 0.5 / 0.25 / 0.125) or a width in mm
     at a DPI, with an optional scale bar (from the mosaic pixel size; left out when the info strip, which has its own,
     is included) and the mosaic's info strip. Sizes that do not fit in memory are refused with the alternatives. The
-    file stays in the project (path returned) with a JSON sidecar giving the pixel size of the exported image; `file`
-    = also save it there (as the Stitch tab's Export). Logged in the export log."""
+    file stays in the project with a JSON sidecar giving the pixel size of the exported image, and is saved to `file`
+    (a full path or a folder), else to the Stitch tab Export dialog's default folder with its default name (<sample>_
+    <detector>_mosaic_<parts>; never overwriting: _2 ...). name = your own file name stem instead of the default.
+    Logged in the export log."""
+    from . import exportdefaults as ed  # noqa: PLC0415
+
     p = _project(project)
-    step, e = service.export(p, "sem.export", {"stitch": stitch, "detector": detector, "format": format,
-                                               "mode": mode, "scale": scale, "width_mm": width_mm, "dpi": dpi,
-                                               "scale_bar": scale_bar, "info_strip": info_strip, "name": name},
-                             target=file)
+    prm = {"stitch": stitch, "detector": detector, "format": format, "mode": mode, "scale": scale,
+           "width_mm": width_mm, "dpi": dpi, "scale_bar": scale_bar, "info_strip": info_strip}
+    stem = ed.safe_name(name) if name else ed.stitch_stem(p, prm)
+    target, where = ed.resolve_target(file, ed.default_folder(p, f"mosaic:{stitch}:{detector}"), stem,
+                                      ed.EXT[format])
+    step, e = service.export(p, "sem.export", {**prm, "name": target.stem}, target=target)
     return {"export_id": e.id, "seconds": step.metrics.get("seconds"), "file": e.file or _path(p, step, "export"),
-            "sidecar": _json_out(p, step, "sidecar")}
+            "sidecar": _json_out(p, step, "sidecar"), **where}
 
 
 @server.tool()
@@ -1092,11 +1116,27 @@ def export_log(project: str) -> dict[str, Any]:
 @server.tool()
 def export_again(project: str, export_id: str, file: str | None = None,
                  backend: Backend | None = None) -> dict[str, Any]:
-    """Repeat a logged export with the same settings (id from export_log); `file` = where to save it (default: the
-    same file as before, if it had one). Uses the recorded backend unless `backend` is given."""
+    """Repeat a logged export with the same settings (id from export_log); `file` = where to save it: a full path, a
+    folder (keeps the export's name), or nothing = the same file as before (overwritten), and for an export that had
+    no file the Export dialog's default folder with the export's name (never overwriting). Uses the recorded backend
+    unless `backend` is given."""
+    from . import exportdefaults as ed  # noqa: PLC0415
+    from . import exportlog  # noqa: PLC0415
+
     p = _project(project)
-    step, e = service.export_again(p, export_id, file, backend)
-    return {"export_id": e.id, "file": e.file or _path(p, step, "export"), "sidecar": _path(p, step, "sidecar")}
+    old = exportlog.get(p.root, export_id)
+    where: dict[str, Any] = {}
+    if file is None and old.file:
+        target: Any = None                                  # the same file as before
+    else:
+        stem = Path(old.file).stem if old.file else (old.params.get("name") or Path(old.project_file).stem)
+        ext = Path(old.file or old.project_file).suffix or ed.EXT.get(old.params.get("format", "png"), ".png")
+        mem = old.map_id if old.op == "export.map" else (f"mosaic:{old.params.get('stitch')}:"
+                                                         f"{old.params.get('detector')}" if old.op == "sem.export" else None)
+        target, where = ed.resolve_target(file, ed.default_folder(p, mem), stem, ext)
+    step, e = service.export_again(p, export_id, target, backend)
+    return {"export_id": e.id, "file": e.file or (_path(p, step, "export") if step is not None else ""),
+            "sidecar": _path(p, step, "sidecar") if step is not None else "", **where}
 
 
 @server.tool()
@@ -1225,22 +1265,21 @@ def export_result(project: str, result: str, format: Literal["png", "jpg", "tif"
 
     tif / svg / pdf drawn again by its backend, or a table as csv / xlsx (grain-size tables: table = summary_table /
     alpha_grains / colonies / prior_beta, xlsx = the workbook; elastic E table; texture / reconstruction / grains
-    summaries). file default: the Export folder of the GUI. Logged in the export log (export_again repeats it)."""
+    summaries). file = a full path or a folder; default: the GUI's Export folder (the project's last export folder,
+    else Pictures) and the name the GUI's figure Export dialog gives (<display name>_<PF|IPF_figure|E_projection|...>
+    _<parts>; never overwriting: _2 ...). Logged in the export log (export_again repeats it)."""
+    from . import exportdefaults as ed  # noqa: PLC0415
     from . import panel_ops  # noqa: PLC0415
-    from .settings import pictures_dir  # noqa: PLC0415
 
     p = _project(project)
     s = service.find_step(p, result)
-    if file is None:
-        folder = Path((p.gui_state() or {}).get("export_folder") or pictures_dir())
-        mid = s.params.get("map_id") or "result"
-        file = str(folder / f"{mid}_{s.op.split('.')[0]}_{result}{('_' + (variant or table)) if (variant or table) else ''}"
-                            f".{format}")
+    stem = ed.result_stem(p, s, format, variant, table)
+    target, where = ed.resolve_target(file, ed.default_folder(p), stem, ed.EXT[format])
     if format in ("csv", "xlsx"):
-        e = panel_ops.export_table(p, result, format, file, table)
+        e = panel_ops.export_table(p, result, format, str(target), table)
     else:
-        e = service.export_result(p, result, format, file, variant)
-    return {"export_id": e.id, "file": e.file, "what": e.label(), "note": "logged in the export log"}
+        e = service.export_result(p, result, format, str(target), variant, None, ed.figure_name(p, s)[1])
+    return {"export_id": e.id, "file": e.file, "what": e.label(), "note": "logged in the export log", **where}
 
 
 @server.tool()
@@ -1461,6 +1500,138 @@ def compact_tool_list() -> None:
 
 
 compact_tool_list()
+
+
+# ---- fix 6.8.5 item 11-12 (reports 1331_bug, 1331_idea): the tools the Claude panel was missing ------------------
+class AnnotationEdit(BaseModel):
+    """Changes of ONE existing annotation / ROI (by id, from get_annotations); unset fields are kept."""
+    id: str
+    xy: list[tuple[float, float]] | None = None
+    text: str | None = None
+    color: str | None = None
+    width_pt: float | None = None
+    size_pt: float | None = None
+    export: bool | None = None
+
+
+@server.tool()
+def scratch_band_preview(project: str, map_id: str, polyline: list[tuple[float, float]],
+                         width_um: float = 5.0) -> list[TextContent | Image]:
+    """Picture of the scratch band BEFORE scratch_repair (nothing recorded): the map around the line in grey (IQ),
+    the points that would be repaired tinted red, not-indexed points dark, plus the point counts. Show it to the user
+    and agree on the line and width before repairing."""
+    from . import ops_repair  # noqa: PLC0415
+
+    p = _project(project)
+    cnt = ops_repair.preview(p, map_id, polyline, width_um)
+    png = ops_repair.preview_png(p, map_id, polyline, width_um)
+    return [TextContent(type="text", text=json.dumps({"map_id": map_id, "width_um": width_um, **cnt})),
+            _png_image(png)]
+
+
+@server.tool()
+def edit_annotations(project: str, map_id: str, add: list[AnnotationIn] | None = None,
+                     change: list[AnnotationEdit] | None = None, delete: list[str] | None = None) -> dict[str, Any]:
+    """Draw, edit or delete single annotations / ROIs of a map (the others stay): add = new items (type text, arrow,
+    line, polyline, point, crack, roi_rect, roi_poly; xy in um, map frame x right / y down), change = fields of
+    existing items by id, delete = ids. One recorded step (annotations.set), undoable like the GUI's drawing. A 'crack'
+    item is a crack path, shown by the 'crack' overlay (crack_overlay / set_view). ROIs (roi_rect two corners,
+    roi_poly >= 3 points) can be used by texture / elastic / export (roi_id = the id or its text)."""
+    from .annotations import Annotation as Ann, load_annotations, validate  # noqa: PLC0415
+
+    p = _project(project)
+    items = {a.id: a for a in load_annotations(p, map_id)}
+    gone = [i for i in (delete or []) if i in items]
+    unknown = [i for i in (delete or []) if i not in items] + [c.id for c in change or [] if c.id not in items]
+    if unknown:
+        raise ValueError(f"no annotation {unknown} on {map_id}; ids: {list(items)}")
+    for i in gone:
+        items.pop(i)
+    for c in change or []:
+        upd = {k: v for k, v in c.model_dump(exclude={"id"}).items() if v is not None}
+        items[c.id] = items[c.id].model_copy(update=upd)
+    added = []
+    for it in add or []:
+        a = Ann(**{**_clean(_set(AnnotationIn, it)), "map_id": map_id})
+        items[a.id] = a
+        added.append(a.id)
+    for a in items.values():
+        validate(a)
+    step = service.run(p, "annotations.set", {"map_id": map_id,
+                                               "items": [a.model_dump(mode="json") for a in items.values()]})
+    return {**_step_summary(step), "added": added, "changed": [c.id for c in change or []], "deleted": gone,
+            "annotations": [a.model_dump(mode="json") for a in items.values()]}
+
+
+@server.tool()
+def crack_overlay(project: str, map_id: str | None = None, show: bool = True,
+                  tab: Literal["alpha", "beta"] | None = None) -> dict[str, Any]:
+    """Show or hide the 'crack' overlay (the crack paths = 'crack' annotations of the map, drawn with
+    edit_annotations or on the Crack tab) on the EBSD map view; display only, the open EBSD tab redraws. Returns the
+    view."""
+    from . import viewstate  # noqa: PLC0415
+
+    p = _project(project)
+    v = viewstate.get_view(p, map_id, tab)
+    ov = [o for o in v["overlays"] if o != "crack"] + (["crack"] if show else [])
+    return viewstate.set_view(p, v["map_id"], v["tab"], None, ov, None, None, None, None, None, None)
+
+
+@server.tool()
+def link_files(project: str, files: list[str], sample: str | None = None) -> dict[str, Any]:
+    """Link SEM images (.bmp / .tif with their JEOL .txt), .up2 pattern files or other non-.ang files to a project, by
+    absolute path (never copied), optionally to a sample. A .ang map needs its input state from the user: use
+    link_map for it. Already linked files are returned unchanged. Not a recipe step (Files tab state; remove_file
+    unlinks, never deletes)."""
+    p = _project(project)
+    bad = [f for f in files if Path(f).suffix.lower() == ".ang"]
+    if bad:
+        raise ValueError(f"use link_map for .ang maps (input state raw / OIM-cleaned needed): {bad}")
+    missing = [f for f in files if not Path(f).is_file()]
+    if missing:
+        raise FileNotFoundError(f"not found: {missing}")
+    added = p.add_files([Path(f).absolute() for f in files], sample_id=sample)
+    return {"linked": [{"map_id": m.id, "file": m.file, "kind": m.kind, "sample": m.sample_id} for m in added]}
+
+
+@server.tool()
+def refresh_stale(project: str, map_id: str | None = None, step_ids: list[str] | None = None,
+                  backend: Backend | None = None) -> dict[str, Any]:
+    """Bring stale steps (recipe_history: stale) up to date IN the project: each is applied again with its own
+    parameters (references to earlier steps -> the newest current ones) on its recorded backend unless `backend` is
+    given, and the results depending on it follow. map_id / step_ids limit it (default: every stale step). Undo
+    brings the old steps back. replay_project instead only re-runs everything in a scratch copy and compares."""
+    return service.refresh_stale(_project(project), map_id, step_ids, backend)
+
+
+@server.tool()
+def manage_export(project: str, export_id: str, action: Literal["rename", "move", "delete"],
+                  new_name: str | None = None, folder: str | None = None) -> dict[str, Any]:
+    """Rename (new_name, same folder, extension kept), move (to an existing folder) or delete the file an export
+    saved; ONLY files the app exported (export_log ids), never anything else, never overwriting. The export log
+    follows; the copy kept in the project stays, so export_again can write it again. Delete only after the user
+    confirmed it."""
+    from . import exportdefaults as ed  # noqa: PLC0415
+
+    return ed.manage_export(_project(project), export_id, action, new_name, folder)
+
+
+@server.tool()
+def read_docs(query: str | None = None, page: str | None = None, section: str | None = None,
+              start_line: int = 1) -> dict[str, Any]:
+    """The app's user documentation (read-only): documentation.md and docs/*.md (decisions.md = method decisions
+    with DOIs, beta_reconstruction_method.md = the prior-beta method and the JU02 reference numbers, performance.md,
+    data_audit.md ...). No arguments: the list of pages with their sections. query: search all pages (every word must
+    occur), hits with page / section / line. page (+ section, a heading): read it; long pages come in parts
+    (next_line -> start_line). Use it for "how do I ..." questions and to compare the app's features with your
+    tools."""
+    from . import docs_index  # noqa: PLC0415
+
+    if page:
+        return docs_index.read(page, section, start_line)
+    if query:
+        return {"query": query, "hits": docs_index.search(query)}
+    return {"pages": docs_index.list_pages()}
 
 
 def _private_wire() -> tuple[Any, Any]:

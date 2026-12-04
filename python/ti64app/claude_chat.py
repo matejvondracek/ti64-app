@@ -35,15 +35,24 @@ SERVER = "ti64"
 TOOLS_READ = ("list_backends", "get_settings", "project_summary", "get_step", "get_sample_sheet", "map_directions",
               "viewer_layers", "recipe_history", "export_log", "get_annotations", "elastic_presets", "verify_outputs",
               # fix 6.8.1 items 8 / 11: the view as the user sees it, files of the project, SEM image sets
-              "get_view", "view_screenshot", "open_file", "scan_sem_images")
+              "get_view", "view_screenshot", "open_file", "scan_sem_images",
+              # fix 6.8.5 items 11-12: projects, documentation, band preview of a scratch repair
+              "projects", "read_docs", "scratch_band_preview", "list_operations")
 TOOLS_RUN = ("load_map", "cleanup_map", "clean_map_step", "add_default_cleanup", "calc_grains", "compute_map",
              "reconstruct_beta", "recon_figure", "recon_sweep", "grain_size", "grain_size_figure", "texture",
              "elastic_properties", "sample_youngs_modulus", "make_figure", "export_map", "export_odf",
              "export_again",
              # fix 6.8.1 items 8-13: view, exports like the GUI, sheets, files, stitching, reports
              "set_view", "export_result", "set_map_sheet", "set_sample_sheet", "auto_assign_files", "assign_file",
-             "stitch", "export_stitch", "save_report")
-TOOLS_ASK = ("set_map_sheet", "set_sample_sheet", "save_report")       # always shown to the user before they run
+             "stitch", "export_stitch", "save_report",
+             # fix 6.8.5 item 11 (report 1331): annotations / ROIs, scratch repair, crack overlay, projects and
+             # linking, compare backends, figure style and settings, project backend, stale steps, exported files
+             "edit_annotations", "set_annotations", "scratch_repair", "crack_overlay", "create_project", "link_map",
+             "link_files", "compare_backends", "set_figure_style", "set_figure_settings", "set_backend",
+             "refresh_stale", "replay_project", "manage_export")
+TOOLS_ASK = ("set_map_sheet", "set_sample_sheet", "save_report",       # always shown to the user before they run
+             "set_figure_settings", "set_backend", "create_project", "link_map", "link_files", "set_annotations",
+             "manage_export", "refresh_stale")
 TOOLS_UNDO = ("undo", "redo")
 TOOLS_ALLOWED = TOOLS_READ + TOOLS_RUN + TOOLS_UNDO
 LONG_S = 60.0                     # ask before a run expected to take about this long or longer
@@ -54,7 +63,8 @@ SECONDS_PER_MPT = {"load_map": 15, "cleanup_map": 25, "clean_map_step": 8, "add_
                    "calc_grains": 15, "compute_map": 20, "reconstruct_beta": 40, "recon_figure": 8,
                    "recon_sweep": 400, "grain_size": 10, "grain_size_figure": 4, "texture": 25,
                    "elastic_properties": 30, "sample_youngs_modulus": 30, "make_figure": 5, "export_map": 4,
-                   "export_odf": 2, "export_again": 4}
+                   "export_odf": 2, "export_again": 4, "compare_backends": 120, "replay_project": 200,
+                   "scratch_repair": 60}
 OP_OF_TOOL = {"load_map": "ebsd.load", "cleanup_map": "ebsd.cleanup", "clean_map_step": "ebsd.clean",
               "calc_grains": "grains.calc", "compute_map": "map.compute", "reconstruct_beta": "recon.run",
               "recon_sweep": "recon.sweep", "grain_size": "grainsize.run", "texture": "texture.run",
@@ -76,6 +86,8 @@ Results tab tagged "by Claude" and return a view_id.
 - Before exporting or describing a map, look at the view: get_view (map kind, legends with position / size / bar \
 length, not-indexed colour) or view_screenshot. export_map uses the on-screen layout by default (same as the Export \
 button); change the layout with set_view rather than export options.
+- read_docs: the app's documentation (how-to, decisions with DOIs, the prior-beta method); read it before answering "how do I ..." questions or saying a feature does not exist.
+- Exports without file= go where the Export dialog would save them (its default folder and name scheme; get_view export_default shows both); file= may be a folder. manage_export renames / moves / deletes ONLY exported files; ask before deleting. scratch_band_preview shows the band before scratch_repair.
 - open_file reads project files and outputs (images, CSV / XLSX / TXT). auto_assign_files: show the proposal first, \
 then apply. save_report: only after the user agreed; show them the description.
 - Units: um, deg, MPa. Long steps on full maps take 10 s - 3 min; say so before starting them.
@@ -504,17 +516,36 @@ def gate(project_root: Path | None, tool_name: str, args: dict) -> tuple[str, st
                        + (" (it is removed from the recipe; redo brings it back)." if tool == "undo" else "."))
     if tool in TOOLS_ASK:
         vals = {k: v for k, v in args.items() if k != "project" and v is not None}
+        if tool == "manage_export" and args.get("action") == "delete":       # Claude asks before deleting
+            return "ask", (f"Claude wants to DELETE the exported file of export {args.get('export_id')} from disk "
+                           "(the copy kept in the project stays; 'Export again' can write it again).")
         what = {"save_report": "save a report for Claude (reports folder)",
                 "set_map_sheet": f"change the map sheet of {args.get('map_id')}",
-                "set_sample_sheet": f"change the sample sheet of {args.get('sample_id')}"}[tool]
+                "set_sample_sheet": f"change the sample sheet of {args.get('sample_id')}",
+                "set_figure_settings": "change the Settings figure defaults (all projects)",
+                "set_backend": "switch the default backend" + (f" of project {args.get('project')}"
+                                                               if args.get("project") else ""),
+                "create_project": f"create the project {args.get('name')!r}",
+                "link_map": f"link the map {args.get('map_file')}",
+                "link_files": "link files to the project",
+                "set_annotations": f"replace ALL annotations / ROIs of {args.get('map_id')} (undoable)",
+                "manage_export": f"{args.get('action')} the exported file of export {args.get('export_id')}",
+                "refresh_stale": "re-run the stale steps" + (f" of {args.get('map_id')}" if args.get("map_id")
+                                                             else " of the project") + " (undoable)"}[tool]
         return "ask", f"Claude wants to {what}: " + json.dumps(vals, ensure_ascii=False)[:600]
     if tool == "auto_assign_files" and args.get("apply"):
         return "ask", ("Claude wants to assign files to samples: "
                        + (json.dumps(args.get("assignments"), ensure_ascii=False)[:600] if args.get("assignments")
                           else "the proposal shown (suggested from the file / folder names)") + " (undoable).")
+    if tool == "edit_annotations" and args.get("delete"):
+        return "ask", (f"Claude wants to delete {len(args['delete'])} annotation(s) / ROI(s) of {args.get('map_id')}: "
+                       + ", ".join(map(str, args["delete"])) + " (undoable).")
+    if tool == "scratch_repair" and not (args.get("preview") or args.get("profile")):
+        return "ask", (f"Claude wants to repair a scratch on {args.get('map_id')} (experimental; width "
+                       f"{args.get('width_um', 5)} um; undoable; dependent results are re-run).")
     target = args.get("file")
     if tool in ("export_odf", "export_again", "export_map", "export_result", "export_stitch") and target \
-            and Path(target).exists():
+            and Path(target).is_file():                   # a folder: the default name, never overwriting
         return "ask", f"This overwrites the existing file {target}."
     if tool == "export_again" and not target and project_root:
         try:

@@ -79,9 +79,13 @@ export default {
     this.map.on("zoomend", () => { for (const l of this.overlayLayers) this.showWhenLoaded(l);
                                    if (this.legendBox) this.legendBox.style.visibility = ""; });
     this.map.on("move", () => this.positionLegends());
-    this.resizeObs = new ResizeObserver(() => this.renderLegends());
+    // fix 6.8.5 item 16 (report 1325): when the map area changes size (Claude panel / History panel opened or
+    // closed, window resized) Leaflet keeps its old size and centre, so the map ran under the History panel; after
+    // the size settles, Leaflet re-measures and the region visible before is fitted into the new size
+    this.resizeObs = new ResizeObserver(() => { this.renderLegends(); this.onResize(); });
     this.resizeObs.observe(this.$el);
-    this.map.on("moveend", () => this.emitView());
+    this.map.on("moveend", () => { if (!this.resizeT) this.viewBounds = this.map.getBounds(); this.emitView(); });
+    this.viewBounds = this.map.getBounds();
     this.map.on("click", (e) => this.onClick(e));
     this.map.on("dblclick", (e) => this.finishMulti(e));
     this.map.on("mousemove", (e) => this.onMove(e));
@@ -95,6 +99,7 @@ export default {
   unmounted() {
     document.removeEventListener("keydown", this.keyHandler);
     if (this.resizeObs) this.resizeObs.disconnect();
+    clearTimeout(this.resizeT);
     if (this.map) this.map.remove();
   },
   watch: {
@@ -121,6 +126,30 @@ export default {
     bounds() {
       const [x0, x1, y0, y1] = this.extent;
       return L.latLngBounds(this.ll(x0, y0), this.ll(x1, y1));
+    },
+    onResize() {
+      if (!this.map) return;
+      const r = this.$el.getBoundingClientRect();
+      const sz = [Math.round(r.width), Math.round(r.height)];
+      if (sz[0] < 20 || sz[1] < 20) return;                       // hidden (other tab): nothing to fit
+      if (!this.lastSize) { this.lastSize = sz; return; }
+      if (sz[0] === this.lastSize[0] && sz[1] === this.lastSize[1]) return;
+      this.lastSize = sz;
+      if (!this.resizeT) this.preBounds = this.viewBounds;         // the view before the size started to change
+      clearTimeout(this.resizeT);
+      this.resizeT = setTimeout(() => {
+        this.resizeT = null;
+        this.map.invalidateSize({ animate: false, pan: false });
+        const b = this.preBounds;
+        if (b && b.isValid()) {
+          const full = this.bounds();
+          const clip = L.latLngBounds([Math.max(b.getSouth(), full.getSouth()), Math.max(b.getWest(), full.getWest())],
+                                      [Math.min(b.getNorth(), full.getNorth()), Math.min(b.getEast(), full.getEast())]);
+          this.map.fitBounds(clip.isValid() ? clip : full, { padding: [10, 10], animate: false });
+        } else this.fit();
+        this.viewBounds = this.map.getBounds();
+        this.renderLegends();
+      }, 160);
     },
     fit() {
       if (!this.map || !this.extent) return;

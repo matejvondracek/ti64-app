@@ -89,6 +89,7 @@ def test_unavailable_backend_is_reported(project, crop300_ju02, tmp_path, monkey
         service.run(project, "ebsd.load", {"map_id": "JU02_c300"}, backend="matlab")
 
 
+@pytest.mark.up2
 def test_up2_header_op(project, up2_file):
     step = service.run(project, "up2.header", {"file": str(up2_file)})
     h = json.loads((project.root / step.outputs["header"].path).read_text())

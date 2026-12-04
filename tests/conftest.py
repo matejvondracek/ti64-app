@@ -41,6 +41,21 @@ def full_map(request) -> Path:
     return _one(DATA, f"*{request.param}*.ang")
 
 
+def pytest_collection_modifyitems(config, items):
+    """Skip tests whose data are not available: marker up2 (the .up2 pattern files) and marker hough (the original
+    Hough-indexed JU04_area*.ang exports; the restored JU04 maps are reindexed). TI64_RUN_UP2=1 / TI64_RUN_HOUGH=1
+    run them again."""
+    import os
+
+    for marker, env in (("up2", "TI64_RUN_UP2"), ("hough", "TI64_RUN_HOUGH")):
+        if os.environ.get(env) == "1":
+            continue
+        skip = pytest.mark.skip(reason=f"{marker} tests skipped (set {env}=1 to run them)")
+        for item in items:
+            if marker in item.keywords:
+                item.add_marker(skip)
+
+
 @pytest.fixture
 def up2_file() -> Path:
     return _one(DATA, "*.up2")
@@ -52,6 +67,7 @@ def _isolated_user_state(tmp_path_factory, monkeypatch):
     monkeypatch.setenv("TI64_PREFS", str(tmp_path_factory.mktemp("prefs") / "preferences.json"))
     monkeypatch.setenv("TI64_PROJECTS_DIR", str(tmp_path_factory.mktemp("projects")))
     monkeypatch.setenv("TI64_CRASH_DIR", str(tmp_path_factory.mktemp("crashes")))
+    monkeypatch.setenv("TI64_PICTURES_DIR", str(tmp_path_factory.mktemp("pictures")))   # default export folder
 
 
 @pytest.fixture

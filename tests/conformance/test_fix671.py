@@ -58,6 +58,7 @@ def test_grain_ci_conformance_crop(crop300_ju02):
 
 
 @pytest.mark.slow
+@pytest.mark.hough
 def test_grain_ci_conformance_raw_apex():
     f = next((REPO / "data" / "JU04").rglob("JU04_area1.ang"), None)
     if f is None:
@@ -66,6 +67,7 @@ def test_grain_ci_conformance_raw_apex():
 
 
 @pytest.mark.slow
+@pytest.mark.hough
 def test_alpha_only_reconstruction_conformance(tmp_path):
     """JU04_area3 (raw APEX export, alpha only): both backends add the parent phase and agree on the result."""
     from tests.integration.test_fix5_orientation import _head_crop

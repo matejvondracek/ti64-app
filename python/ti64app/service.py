@@ -613,6 +613,43 @@ def update_dependents(project: Project, map_id: str, backend: str | None = None,
     return {"updated": updated, "failed": failed}
 
 
+def refresh_stale(project: Project, map_id: str | None = None, step_ids: list[str] | None = None,
+                  backend: str | None = None, on_step=None) -> dict:
+    """Bring stale steps up to date IN the project (fix 6.8.5 item 11; replay only compares in a scratch copy): each
+    stale step (of `map_id`, or the ids given) is applied again with its own parameters, references to earlier steps
+    pointing to the newest current ones (rebased_params), on its recorded backend unless `backend` is given; then the
+    results that depend on it follow (update_dependents). The old step leaves the recipe like any re-applied step
+    (undo brings it back). A step that fails is reported and left stale. Returns {updated, failed, skipped}."""
+    steps = project.recipe().steps
+    todo = [s for s in steps if s.stale and (step_ids is None or s.id in step_ids)
+            and (map_id is None or s.params.get("map_id") == map_id)]
+    updated: list[list[str]] = []
+    failed: list[list[str]] = []
+    skipped: list[list[str]] = []
+    for k, s in enumerate(todo):
+        if s.op not in OPS or s.op in EXPORT_OPS or s.op == "sample.set":
+            skipped.append([s.id, f"{s.op}: not re-run (sheets are edited on the Files tab)"])
+            continue
+        if not any(t.id == s.id and t.stale for t in project.recipe().steps):
+            continue                                         # already brought up to date by an earlier one
+        if on_step is not None:
+            on_step(k, len(todo), s, s.op)
+        try:
+            prm = rebased_params(project, s) if s.op in DEPENDENT_OPS else dict(s.params)
+            new = apply(project, s.op, prm, backend or s.backend)
+            updated.append([s.id, new.id])
+            if s.op in MAP_CHANGING_OPS and new.params.get("map_id"):
+                dep = update_dependents(project, new.params["map_id"], backend)
+                updated += dep["updated"]
+                failed += dep["failed"]
+        except Exception as e:  # noqa: BLE001
+            log.warning("refresh of %s %s failed: %s", s.op, s.id, e)
+            failed.append([s.id, f"{type(e).__name__}: {e}"])
+    return {"updated": updated, "failed": failed, "skipped": skipped,
+            "still_stale": [t.id for t in project.recipe().steps if t.stale
+                            and (map_id is None or t.params.get("map_id") == map_id)]}
+
+
 # ---- single-result analyses (fix 6.8.3 item 1) ------------------------------------------------------------------
 # One current result per map (and per phase / region / kind): applying it again replaces the earlier one wherever it
 # is in the recipe. The old step leaves the recipe (History > 'Deleted steps', Undo brings it back); later steps that
@@ -657,6 +694,14 @@ def export(project: Project, op_name: str, params: dict[str, Any] | BaseModel, b
 
     if op_name not in EXPORT_OPS:
         raise ValueError(f"{op_name} is not an export")
+    if backend is None and op_name == "export.map":            # a figure comes from the engine that computed it:
+        from .layers import LayerParams, layer_backend  # noqa: PLC0415  (fix 6.8.5 item 13)
+
+        prm = params.model_dump(mode="json") if isinstance(params, BaseModel) else params
+        try:
+            backend = layer_backend(project, prm["map_id"], LayerParams.model_validate(prm.get("layer") or {}))
+        except Exception:  # noqa: BLE001
+            backend = None
     eid = uuid.uuid4().hex[:8]
     step = run(project, op_name, params, backend, record=False, step_id=eid, out_dir=project.root / "exports" / eid)
     file = ""

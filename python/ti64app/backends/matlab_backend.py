@@ -83,6 +83,8 @@ class MatlabBackend:
         return self.unavailable_reason() == ""
 
     def unavailable_reason(self) -> str:
+        if os.environ.get("TI64_MATLAB_OFF"):               # tests / screenshots: behave as on a PC without MATLAB
+            return "MATLAB is turned off for this run (TI64_MATLAB_OFF)"
         try:
             if importlib.util.find_spec("matlab") is None or importlib.util.find_spec("matlab.engine") is None:
                 return "MATLAB Engine for Python (matlabengine==25.2.*) is not installed"

@@ -465,9 +465,33 @@ def _cache_key(project: Project, map_id: str, lp: LayerParams, backend: str, ext
     return json_hash([map_id, lp.model_dump(mode="json"), backend, deps, style, sheet, extra])[7:31]
 
 
+class EngineUnavailable(RuntimeError):
+    """A layer must be drawn by the engine that computed its result (a MATLAB reconstruction by MATLAB), and that
+    engine cannot run here; the viewer shows this in the map area with 'Reconstruct with <project backend>'."""
+
+    def __init__(self, backend: str, reason: str, step_id: str, what: str = "reconstruction"):
+        self.backend, self.reason, self.step_id, self.what = backend, reason, step_id, what
+        super().__init__(f"The {what} {step_id} was computed by {backend}, so only {backend} can draw it, and {backend} "
+                         f"is not available here ({reason}).")
+
+
+def layer_backend(project: Project, map_id: str, lp: LayerParams) -> str | None:
+    """The engine that must draw this layer (fix 6.8.5 item 13, report 1307): for reconstruction kinds the backend of
+    the reconstruction shown (a figure always comes from the engine that computed it), else None (= the project's)."""
+    if lp.kind not in RECON_KINDS:
+        return None
+    steps = project.recipe().steps
+    rid = lp.recon or _newest(steps, ("recon.run",), map_id=map_id)
+    s = next((t for t in steps if t.id == rid), None)
+    return s.backend if s is not None else None
+
+
 def get_layer(project: Project, map_id: str, lp: LayerParams, backend: str | None = None) -> Layer:
-    """Coloured layer (cached in memory and in cache/viewer/)."""
-    backend = backend or project.info().backend
+    """Coloured layer (cached in memory and in cache/viewer/). Without `backend`: the engine that computed the
+    result shown (layer_backend), else the project's; that engine is started if needed (progress 'starting MATLAB');
+    EngineUnavailable when it cannot run here."""
+    need = None if backend else layer_backend(project, map_id, lp)
+    backend = backend or need or project.info().backend
     key = _cache_key(project, map_id, lp, backend)
     with _LOCK:
         if key in _LAYERS:
@@ -482,7 +506,19 @@ def get_layer(project: Project, map_id: str, lp: LayerParams, backend: str | Non
             info = json.loads(str(z["info"]))
         L = Layer(key, colors, layout_for(project, map_id, info["source"]), info, info.get("meta", {}))
     else:
-        ctx = view_context(project, backend)
+        try:
+            ctx = view_context(project, backend)
+        except Exception as e:
+            from .backends.base import BackendUnavailable  # noqa: PLC0415
+
+            if need and isinstance(e, BackendUnavailable):
+                rid = lp.recon or _newest(project.recipe().steps, ("recon.run",), map_id=map_id)
+                raise EngineUnavailable(need, str(e), rid or "?") from e
+            raise
+        be = ctx.backend
+        if getattr(be, "name", "") == "matlab" and not getattr(be, "running", True):
+            progress.report("starting the MATLAB engine (about 30 s, once per session)", 0.2)
+            be.engine()
         spec, _h, meta, src = layer_spec(ctx, map_id, lp)
         progress.report("colouring map", 0.75)
         colors, cinfo = ctx.backend.measurement_colors(spec)

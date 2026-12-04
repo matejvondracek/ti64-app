@@ -26,28 +26,33 @@ def _need(files):
 @pytest.mark.parametrize("ang", SMALL, ids=[f.stem for f in SMALL])
 def test_apex_ang_loads_with_canonical_phases(ang, backend, project):
     """'Ti (Titanium, alpha/beta)' -> 'Ti (alpha)' / 'Ti (beta)' by symmetry; single-phase maps are phase 1 (MATLAB
-    used to return phase 0 = not indexed); raw state suggested from the name."""
+    used to return phase 0 = not indexed); input state suggested from the name (data/JU04, JU06 now also hold the
+    OIM-cleaned '_cleaned_cleaned' exports, fix 6.8.5); map id made by the app from the file name (no spaces)."""
     from ti64app import service
     from ti64app.backends import get_backend
-    from ti64app.sample import suggest_input_state
+    from ti64app.sample import map_id_from_file, suggest_input_state
 
     be = get_backend(backend)
     if not be.is_available():
         pytest.skip(be.unavailable_reason())
-    assert suggest_input_state(ang) == "raw"
+    state = "oim_cleaned" if "cleaned" in ang.stem.lower() else "raw"
+    assert suggest_input_state(ang) == state
     project.set_backend(backend)
-    service.run(project, "sample.set", {"map_id": ang.stem, "map_file": str(ang), "input_state": "raw"})
-    s = service.run(project, "ebsd.load", {"map_id": ang.stem})
+    mid = map_id_from_file(str(ang))
+    service.run(project, "sample.set", {"map_id": mid, "map_file": str(ang), "input_state": state})
+    s = service.run(project, "ebsd.load", {"map_id": mid})
     meta = json.loads((project.root / s.outputs["meta"].path).read_text(encoding="utf-8"))
     with np.load(project.root / s.outputs["ebsd"].path) as z:
         ph = z["phase"]
     names = meta["phase_names"]
     assert names["1"] == "Ti (alpha)" and set(names.values()) <= {"Ti (alpha)", "Ti (beta)"}
-    assert {x["original"] for x in meta["phases"]} <= {"Ti (Titanium, alpha)", "Ti (Titanium, beta)"}
+    # APEX names, or exports that already carry the canonical names (JU06 MID / tENSILE)
+    assert {x["original"] for x in meta["phases"]} <= {"Ti (Titanium, alpha)", "Ti (Titanium, beta)", "Ti (alpha)",
+                                                       "Ti (beta)"}
     assert (ph == 1).mean() > 0.5                         # alpha is indexed, not 'not indexed'
     if "Ti (beta)" in names.values():
         assert (ph == 2).any()
-    s = service.run(project, "figure", {"map_id": ang.stem, "kind": "ipf", "direction": "Z"})
+    s = service.run(project, "figure", {"map_id": mid, "kind": "ipf", "direction": "Z"})
     assert (project.root / s.outputs["figure"].path).stat().st_size > 1000
 
 
@@ -82,6 +87,7 @@ def test_prias_exports_match_their_maps(ang):
         assert c["key"] == "top"
 
 
+@pytest.mark.up2
 @pytest.mark.parametrize("area", sorted(UP2))
 def test_up2_hex_padding_and_pairing(area, tmp_path):
     """Scan ID pairs the .up2 with its .ang; the overview (every 2nd row / column) correlates with the .ang IQ at
@@ -113,6 +119,7 @@ def test_up2_hex_padding_and_pairing(area, tmp_path):
     assert abs(pr.compare(ov_old, pair)["r"]) < 0.1
 
 
+@pytest.mark.up2
 def test_up2_padding_at_end_full_resolution(tmp_path):
     """Full resolution, JU04 Area 2: odd (short) rows correlate as well as even rows with the padding at the end;
     with the padding at the start they drop (module doc of io/up2.py)."""

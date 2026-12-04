@@ -246,7 +246,11 @@ def _migrate_prefs(p: dict, path: Path) -> dict:
 def pictures_dir() -> Path:
     """The user's Pictures folder (Windows known folder FOLDERID_Pictures, so OneDrive redirection is followed);
     ~/Pictures elsewhere or if the shell call fails; the home folder if that does not exist. Default export folder
-    (fix 3.3)."""
+    (fix 3.3). TI64_PICTURES_DIR overrides it (tests: never the user's real folder)."""
+    forced = os.environ.get("TI64_PICTURES_DIR")
+    if forced:
+        Path(forced).mkdir(parents=True, exist_ok=True)
+        return Path(forced)
     if os.name == "nt":
         try:
             import ctypes  # noqa: PLC0415

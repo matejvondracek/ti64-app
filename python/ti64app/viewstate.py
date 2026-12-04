@@ -229,7 +229,7 @@ def get_view(project: Project, map_id: str | None = None, tab: str | None = None
     hidden = [k for k in LEGEND_KINDS if k not in {i["kind"] for i in legends}]
     name, rgb = lay.ni_color_rgb(lp.get("ni_color"))
     on = _get(gs, "overlays", mid, t)
-    overlays = list(on) if isinstance(on, list) else (["beta_gb"] if t == "beta" else [])
+    overlays = list(on) if isinstance(on, list) else []                 # prior-beta GB off by default (fix 6.8.5 item 14)
     view = _get(gs, "view", mid)
     return {"map_id": mid, "map_tab": "prior beta" if t == "beta" else "alpha (Map)", "tab": t,
             "app_tab": {"/files": "Files", "/view": "View", "/ebsd": "EBSD", "/crack": "Crack",
@@ -246,8 +246,31 @@ def get_view(project: Project, map_id: str | None = None, tab: str | None = None
             "map_colours": {**map_colours(gs, mid), "clim_per_kind": _get(gs, "map_colours", mid, "clim") or {}},
             "map_extent_um": list(ext) if ext else None,
             "zoom_window_um": view, "export_choices": {**EXPORT_DEFAULTS, **(_get(gs, "export", "map") or {})},
+            "export_default": _export_default(project, mid, t),
             "notes": "legend x / y / w = fractions of the map extent (left, top, width); box_um = the same in um. "
                      "Exports put the legends exactly there."}
+
+
+def _export_default(project: Project, map_id: str, tab: str) -> dict:
+    """Where the Export button (and export_map without file) would save this view and under which name (fix 6.8.5
+    item 10, reports 1329 / 1333): the Export dialog's default folder and name, and the name parts."""
+    from . import exportdefaults as ed  # noqa: PLC0415
+
+    try:
+        prm = export_params(project, map_id, tab)
+        if prm.get("annotations") and not ed.has_annotations(project, map_id):
+            prm["annotations"] = False
+        stem = ed.map_stem(project, prm)
+        folder = ed.default_folder(project, map_id)
+        parts = ed.map_name_parts(project, prm)
+        tk = ed.ticked(project)
+        return {"folder": str(folder), "name": stem + ed.EXT[prm.get("format") or "png"],
+                "name_parts": [{"part": pt.key, "text": pt.text, "ticked": tk.get(pt.key, pt.default)}
+                               for pt in parts],
+                "rule": "folder: last export of this map, else the project's last export folder, else Pictures; "
+                        "name: <display name>_<ticked parts>; an existing file gets _2, _3 ... (never overwritten)"}
+    except Exception as e:  # noqa: BLE001
+        return {"error": f"{type(e).__name__}: {e}"}
 
 
 # ---- changing the view --------------------------------------------------------------------------------------------
@@ -413,7 +436,7 @@ def export_params(project: Project, map_id: str | None = None, tab: str | None =
     c = {**EXPORT_DEFAULTS, **(_get(gs, "export", "map") or {}), **{k: v for k, v in over.items() if v is not None}}
     lp = layer_params(project, gs, mid, t)
     on = _get(gs, "overlays", mid, t)
-    overlays = list(on) if isinstance(on, list) else (["beta_gb"] if t == "beta" else [])
+    overlays = list(on) if isinstance(on, list) else []                 # prior-beta GB off by default (fix 6.8.5 item 14)
     sty = {k: v for k, v in (gs.get("overlay_style") or {}).items() if k in overlays}
     try:
         from . import layers as lay  # noqa: PLC0415

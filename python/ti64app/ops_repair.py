@@ -70,6 +70,40 @@ def preview(project, map_id: str, polyline, width_um: float) -> dict:
     return {"n_band": int(m.sum()), "n_not_indexed": ni, "source": s.id}
 
 
+def preview_png(project, map_id: str, polyline, width_um: float, margin_um: float = 15.0, max_px: int = 900) -> bytes:
+    """Picture of the band before a repair (fix 6.8.5 item 11, Claude panel): the map around the line in grey (IQ,
+    else CI), the band points tinted red, not-indexed points dark; nothing recorded."""
+    from . import layers as lay  # noqa: PLC0415
+    from .raster import PixelGrid, colour_image, png_bytes  # noqa: PLC0415
+
+    s = _current(project, map_id)
+    with np.load(project.root / s.outputs["ebsd"].path, allow_pickle=False) as z:
+        x, y = z["x"], z["y"]
+        q = next((z[f"prop_{k}"].astype(float) for k in ("iq", "ci") if f"prop_{k}" in z.files), None)
+        phase = z["phase"]
+    L = lay.layout_for(project, map_id, s.id)
+    if q is None:
+        q = np.ones(x.size)
+    lo, hi = np.nanpercentile(q, [1, 99]) if q.size else (0.0, 1.0)
+    g8 = (np.clip((q - lo) / max(hi - lo, 1e-12), 0, 1) * 200 + 40).astype(np.uint8)
+    col = np.stack([g8, g8, g8, np.full_like(g8, 255)], 1)
+    col[phase == 0, :3] = 25
+    band = sc.band_mask(x, y, polyline, width_um)
+    col[band, 0] = np.clip(col[band, 0].astype(int) * 0.4 + 255 * 0.6, 0, 255).astype(np.uint8)
+    col[band, 1] = (col[band, 1] * 0.4).astype(np.uint8)
+    col[band, 2] = (col[band, 2] * 0.4).astype(np.uint8)
+    pl = np.asarray(polyline, float)
+    x0e, x1e, y0e, y1e = L.extent
+    bx0, by0 = max(x0e, pl[:, 0].min() - width_um / 2 - margin_um), max(y0e, pl[:, 1].min() - width_um / 2 - margin_um)
+    bx1, by1 = min(x1e, pl[:, 0].max() + width_um / 2 + margin_um), min(y1e, pl[:, 1].max() + width_um / 2 + margin_um)
+    if bx1 <= bx0 or by1 <= by0:
+        raise ValueError("the line is outside the map")
+    px = max((bx1 - bx0), (by1 - by0)) / max_px
+    px = max(px, L.dx / 4)
+    g = PixelGrid(bx0, by0, px, px, max(1, int((bx1 - bx0) / px)), max(1, int((by1 - by0) / px)))
+    return png_bytes(colour_image(L, g, col, hexagons=L.hex))
+
+
 def profile(project, map_id: str, polyline, half_um: float = 20.0) -> dict:
     """IQ / CI (and KAM when a current KAM map exists) across the drawn line and the suggested band width
     (scratch.width_profile; fix 6.8.4 item 1)."""

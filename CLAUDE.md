@@ -160,3 +160,5 @@ Used by a human through a GUI and by Claude through MCP tools. Same core functio
   screenshot session, at most one MATLAB engine, and wait for one heavy test (full maps, reconstruction,
   MATLAB) to finish before starting the next. Check free RAM before a heavy run and say so if it is low.
   Show screenshots of every changed screen, taken this way.
+  Run tests only with scripts/run_tests.py. Unfinished or out-of-memory tests are retried automatically
+  (up to 5 attempts) before reporting; a round is only done when every test has finished.
