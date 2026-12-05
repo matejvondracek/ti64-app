@@ -203,6 +203,6 @@ Claude Code runs inside a Sandboxie box ("Blackwall"), started in auto mode. Ins
     backend) or MATLAB/conformance tests, remind the user first; otherwise fix its failures in this round.
   - The LAST lines of the final message of every round that touched MATLAB code, MATLAB tests or
     conformance tests are this reminder, with the tests that changed:
-    "Run outside the box (normal PowerShell, C:\Claude\ti64-app):
-    C:\Users\matej\miniforge3\envs\ti64\python.exe scripts\run_tests.py matlab".
+    "Run outside the box (normal PowerShell, any folder):
+    cd C:\Claude\ti64-app; C:\Users\matej\miniforge3\envs\ti64\python.exe scripts\run_tests.py matlab".
     Never call the round done without it.

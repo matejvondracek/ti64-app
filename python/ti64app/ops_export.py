@@ -274,7 +274,8 @@ def _export_map(ctx: OpContext) -> None:
         "step_um": [L.dx, L.dy], "mode": p.mode, "format": p.format,
         "backend": ctx.backend.name, "versions": ctx.step.versions, "app_version": __version__,
         "recipe_step": ctx.step.id, "figure_style": style.model_dump(mode="json"),
-        "scale_bars": [it.model_dump(mode="json") for it in p.legends or [] if it.kind == "scale_bar"], "warnings": list(meta.get("warnings", []))}
+        "scale_bars": [it.model_dump(mode="json") for it in p.legends or [] if it.kind == "scale_bar"],
+        "legend_pt_um": legend_info.get("pt_um"), "legend_axes": legend_info.get("axes"), "warnings": list(meta.get("warnings", []))}
     ext = {"png": ".png", "tiff": ".tif", "svg": ".svg", "pdf": ".pdf"}[p.format]
     out = ctx.out_dir / f"{stem}{ext}"
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -327,8 +328,8 @@ def _export_map(ctx: OpContext) -> None:
                     colour={"cmap": cinfo.get("cmap"), "clim": cinfo.get("clim")},
                     legends=[it.model_dump() for it in p.legends or []],
                     notes=g.notes + ["colours per measurement from the backend; pixel layout and lines from "
-                                     "ti64app.raster (decisions D15)"] +
-                          (["hexagonal cells rasterised by the backend (decisions D20)"] if hexagons and
+                                     "ti64app.raster"] +
+                          (["hexagonal cells rasterised by the backend"] if hexagons and
                            k >= HEXAGON_MIN_SCALE else []) +
 
                           ([] if p.legends else ["no scale bar or texts: see pixel_size_um"]))
@@ -360,7 +361,7 @@ def _export_map(ctx: OpContext) -> None:
                     notes=["vector SVG: every measurement its hexagon / square in the backend's colour, neighbours "
                            "of exactly the same colour merged into polygons, boundaries as lines, legends as "
                            "shapes and text (the IPF key's colour field is embedded as an image); geometry from "
-                           "ti64app.svg_vector (decisions D41)"])
+                           "ti64app.svg_vector"])
         ctx.output("export", p.format, out, stem)
     else:
         spec.exact = True

@@ -26,7 +26,7 @@ from .ops_ebsd import resolve_source, step_npz
 from .service import OpContext, latest_step, op
 
 FLAG_REPAIRED = 7          # cleanup flag (after the FLAG_* codes of pymtex_backend.py)
-METHOD = "normal_parents+lath_alpha (fix 6.8.4)"
+METHOD = "normal_parents+lath_alpha"   # recorded; older steps carry " (fix 6.8.4)"
 
 
 class ScratchRepairParams(BaseModel):
@@ -347,6 +347,9 @@ def repair_band(backend, h, M: dict, pg: np.ndarray, grain_id: np.ndarray, grain
             "n_matched": len(pairs), "step_um": step}
 
 
+SCRATCH_BACKENDS = ("pymtex",)                  # backends that can repair scratches
+
+
 @op("ebsd.scratch_repair", ScratchRepairParams, uses_backend=True)
 def _scratch_repair(ctx: OpContext) -> None:
     """EXPERIMENTAL. Repairs the points along a drawn scratch (polyline + width, um): parents filled along the band
@@ -355,6 +358,10 @@ def _scratch_repair(ctx: OpContext) -> None:
     Uses the newest reconstruction of this map to find the parents; produces a new current map (the input map stays
     as it is); the reconstruction and other dependent steps are updated afterwards. pymtex only for now."""
     p = ScratchRepairParams.model_validate(ctx.params)
+    if ctx.backend.name not in SCRATCH_BACKENDS:          # before any other precondition (reconstruction, ...)
+        from .backends.base import BackendFeatureUnavailable  # noqa: PLC0415
+
+        raise BackendFeatureUnavailable("scratch repair (experimental, pymtex only for now)", ctx.backend.name)
     src = resolve_source(ctx, p.map_id, p.source)
     rec = _recorded(ctx)
     if rec is not None and (ctx.need_object or not _exists(ctx, p.recon)):

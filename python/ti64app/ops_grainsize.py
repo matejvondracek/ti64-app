@@ -659,7 +659,7 @@ def _grainsize_compare_oim(ctx: OpContext) -> None:
            "ratio_area_weighted_mean": (s_app["area_weighted"]["mean"] / s_oim["area_weighted"]["mean"]
                                         if s_app and s_oim else None),
            "lath_partition": summ["lath_partition"], "note": "OIM grain definition (tolerance, min size) must match "
-           "grains.calc (hagb_deg, min_px) for a like-for-like comparison; OIM grain file format not yet verified (D14)"}
+           "grains.calc (hagb_deg, min_px) for a like-for-like comparison; OIM grain file format not yet verified"}
     c = _hist_chart(e_app, None, "alpha grain ECD (µm)", f"app ({ctx.backend.name}) vs OIM", fit=True)
     edges = np.r_[c.centers - c.bar_width / 2, c.centers[-1] + c.bar_width / 2]
     ho, _ = np.histogram(e_oim, edges)

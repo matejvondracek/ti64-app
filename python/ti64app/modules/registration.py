@@ -60,5 +60,5 @@ def reference_image(project, map_id: str, scale: int = 1) -> tuple[np.ndarray, R
 
 
 def register(bse_image, reference, **params):
-    raise NotImplementedError("registration: not implemented yet (phase 8)")
+    raise NotImplementedError("registration of BSE images on EBSD maps: not available yet")
 

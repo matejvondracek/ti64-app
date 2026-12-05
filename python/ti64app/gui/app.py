@@ -54,8 +54,8 @@ def crack_page() -> None:
     with ui.column().classes("w-full max-w-3xl mx-auto p-8 gap-3").mark("crack_placeholder"):
         ui.icon("timeline", size="48px").classes("text-primary")
         ui.label("Crack analysis").classes("text-2xl font-semibold")
-        ui.label("Coming in phase 8: trace fatigue cracks on BSE / EBSD maps (crack-path annotations already work in "
-                 "the EBSD tab), relate them to the microstructure and to the 4-point-bending stress.").classes("ti-muted")
+        ui.label("Not available yet: tracing fatigue cracks on BSE / EBSD maps (crack-path annotations already work in "
+                 "the EBSD tab) and relating them to the microstructure and to the 4-point-bending stress.").classes("ti-muted")
 
 
 def index_page() -> None:

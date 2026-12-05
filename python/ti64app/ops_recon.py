@@ -135,7 +135,7 @@ def _recon_run(ctx: OpContext) -> None:
         sweep_columns=["grains >= histMinECD", "ECD area-weighted (um)", "bridged steps (%)", "split noise (%)"],
         **state_summary(st),
         variants={"numbering": "12 ideal Burgers variants: packet = {110}beta || (0001)alpha (1..6), "
-                               "variant = 2 (packet - 1) + j (decisions D13)",
+                               "variant = 2 (packet - 1) + j",
                   "c_dev_deg_p50_p90": np.percentile(var["c_dev_deg"][ok], [50, 90]).tolist() if ok.any() else None,
                   "a_dev_deg_p50_p90": np.percentile(var["a_dev_deg"][ok], [50, 90]).tolist() if ok.any() else None,
                   **{k: v for k, v in vstats.items() if k != "grains"}},

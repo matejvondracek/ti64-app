@@ -1474,3 +1474,37 @@ Nothing is written; copies go through <name>.part + os.replace (whole file or no
 Documentation: documentation.md is a user manual ordered by the tabs, with methodology and the implementation per
 task in collapsed <details> blocks; docs_index treats a <summary> line as a sub-section, so read_docs finds them.
 Screenshots in docs/img/ show no measurement data (scripts/docs_screenshots.py).
+
+## D45 (2026-12-05) Phase 6.8 fix 7: scale bar test, scratch repair backend check, test memory, runner progress, manual
+
+Scale bar in figure exports: since fix 6.8.2 legends are sized in points; width-mode exports use the true points of
+the printed figure (pt_um = view width / (72 * width_mm / 25.4)). Both backends put the legends on the rendered
+figure with the same legends.compose call, so the bar is the same picture in both. The conformance test still built
+its reference with scale_bar_image(...) without pt_um (the old automatic size): the test was wrong, not the export
+(pymtex differences reproduced exactly: 71.64 / 70.01 / 38.21 / 37.03). The sidecar now records legend_pt_um and
+legend_axes; the test compares with legends.item_image at that size; a pymtex-only copy runs in the box.
+
+Scratch repair: the backend is checked before any other precondition (SCRATCH_BACKENDS = pymtex). The message is
+BackendFeatureUnavailable's "... is not available in the matlab backend. Run it with pymtex: Settings (gear icon, top
+right) > Analysis backend, or the backend option of the step."; the EBSD tab shows a dialog with "Run with pymtex"
+(this step only; the project's backend is unchanged).
+
+Memory of the MATLAB group (peak 9.1 GB, 0.2 GB free on 2026-12-05; no per-test numbers in that run): backend
+objects stayed in service.SESSION (pymtex and MATLAB workspace) for the whole process, and test_phase3
+reconstructed each 1000x1000 crop once per test in both backends. Now: at the end of every test module conftest
+releases all session objects, collects garbage and quits the MATLAB engine if the next module does not use it, if it
+uses more than 2.5 GB or if less than 4 GB RAM is free (one engine per process as before); test_phase3 reconstructs
+each crop once per module. The runner stops a test process tree at once when free RAM falls below 1.0 GB (was 0.6 GB
+after 3 s: fast allocations went past it) and retries the test that was running alone, then the rest; at most
+max_attempts per test. Per-test peak RAM (tree and MATLAB processes) goes to <group>_<attempt>_memory.json and the
+five largest are printed at the end of each group; the next MATLAB run names the tests that need the most.
+
+Runner progress: test counts per group from a --collect-only pass first, then a live line per finished test from the
+plugin's event file ([group] done/total - passed, failed, skipped - minutes, time left from this group's average,
+scaled by the durations of the same tests in earlier runs); failures printed when they happen; --no-progress turns it
+off. pytest run directly is unchanged (the plugin is only loaded by the runner).
+
+Manual: written for someone who never saw the development: no phase / fix / report / decision numbers, no build
+history, no links to internal notes; implementation blocks list the MTEX (MATLAB) and pymtex functions with their
+options per analysis, not the app's modules. App texts and tool descriptions say "not available yet" instead of a
+phase. Screenshots are taken with the window fitted to the content (or as whole elements), never cut.

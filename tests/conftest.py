@@ -155,6 +155,62 @@ class _RefuseMatlabImport:
         return None
 
 
+# ---- memory between modules (MATLAB group: peak 9.1 GB / 0.2 GB free on 2026-12-05) ------------------------------------
+MATLAB_KEEP_GB = 2.5         # an engine that grew beyond this is quit at the end of a module (a new one starts if needed)
+MATLAB_MIN_FREE_GB = 4.0     # ... and so is any engine when less RAM than this is free
+
+
+@pytest.hookimpl(hookwrapper=True)
+def pytest_runtest_teardown(item, nextitem):
+    """At the end of each module (after its fixtures are torn down): release the backend objects the module left in
+    the session (maps, grains, reconstructions in pymtex AND in the MATLAB workspace) and quit the MATLAB engine when
+    the next module does not use it, when it grew beyond MATLAB_KEEP_GB or when free RAM is low. One engine at a
+    time: the backend keeps one engine per process."""
+    yield
+    if nextitem is not None and nextitem.module is item.module:
+        return
+    why = module_cleanup(next_uses_matlab=nextitem is not None and nextitem.get_closest_marker("matlab") is not None)
+    if why:
+        print(f"\n[memory] {item.module.__name__}: {why}", flush=True)
+
+
+def module_cleanup(next_uses_matlab: bool) -> str:
+    """Release session objects, collect garbage, quit MATLAB if needed; returns what was done ('' = nothing)."""
+    import gc
+
+    done = []
+    service = sys.modules.get("ti64app.service")
+    if service is not None and service.SESSION:
+        n = 0
+        for key in list(service.SESSION):
+            h = service.SESSION.pop(key, None)
+            try:
+                service.get_backend(key[2]).release(h)
+                n += 1
+            except Exception:  # noqa: BLE001  (engine gone / restarted)
+                pass
+        done.append(f"released {n} backend object(s)")
+    gc.collect()
+    backends = sys.modules.get("ti64app.backends")
+    be = getattr(backends, "_instances", {}).get("matlab") if backends is not None else None
+    if be is not None and getattr(be, "running", False):
+        import psutil
+
+        try:
+            rss = psutil.Process(be._pid).memory_info().rss / 1024 ** 3 if be._pid else 0.0
+        except psutil.Error:
+            rss = 0.0
+        free = psutil.virtual_memory().available / 1024 ** 3
+        reason = ("the next module does not use it" if not next_uses_matlab else
+                  f"it uses {rss:.1f} GB (> {MATLAB_KEEP_GB} GB)" if rss > MATLAB_KEEP_GB else
+                  f"only {free:.1f} GB RAM free" if free < MATLAB_MIN_FREE_GB else "")
+        if reason:
+            be.close()
+            gc.collect()
+            done.append(f"MATLAB engine quit ({reason})")
+    return "; ".join(done)
+
+
 def pytest_addoption(parser):
     parser.addoption("--find-matlab-tests", action="store_true",
                      help="behave as outside the box in unmarked tests, so every test that would start the MATLAB "

@@ -322,7 +322,7 @@ def link_map(
     Phases are found by crystal symmetry (6/mmm -> 'Ti (alpha)', m-3m -> 'Ti (beta)'), never by name; phase_map
     ({file phase id: 'alpha' | 'beta' | 'other'}) is only needed when the symmetry does not decide (loading then says
     so) and must come from the user.
-    Map axes (fix 6.7.1): axes_mode 'exact' (default: BD + position define the specimen frame) or 'approximate':
+    Map axes: axes_mode 'exact' (default: BD + position define the specimen frame) or 'approximate':
     axis_labels = names of the map's horizontal (x), vertical (y) and normal (z, beam) axes, e.g. ['L', 'S', 'T'], and
     build_axis = which of them is the build direction. The labels name the directions in texture / elastic results."""
     bend = None
@@ -506,7 +506,7 @@ def texture(project: str, map_id: str, phase: Literal["alpha", "beta"] = "alpha"
             poles: list[str] | None = None, ipf_dirs: list[str] | None = None,
             custom_vector: tuple[float, float, float] | None = None,
             plot: Literal["density", "scatter", "both"] = "density", backend: Backend | None = None) -> dict[str, Any]:
-    """Texture (phase 6.7) of alpha or reconstructed prior-beta ('beta') orientations of a map, an ROI or all maps of
+    """Texture of alpha or reconstructed prior-beta ('beta') orientations of a map, an ROI or all maps of
     its sample, in the specimen frame (X beam axis, Y thickness, Z width, from the map sheet position; BD from the
     sample sheet): kernel-density ODF (halfwidth deg), max MRD, texture index, grains used (warns when few), pole
     figures (alpha {0001} {10-10} {11-20} {10-11}; beta {100} {110} {111}) and inverse pole figures drawn by the
@@ -538,7 +538,7 @@ def elastic_properties(project: str, map_id: str, region: Literal["map", "roi", 
                        directions: list[str] | None = None, custom_vector: tuple[float, float, float] | None = None,
                        bootstrap_runs: int = 200, porosity_pct: float = 0.0,
                        backend: Backend | None = None) -> dict[str, Any]:
-    """Young's modulus from texture (phase 6.7): single-crystal constants (Settings presets, GPa; list them with
+    """Young's modulus from texture: single-crystal constants (Settings presets, GPa; list them with
     elastic_presets) rotated into the specimen frame and averaged: Voigt / Reuss / Hill 6x6 matrices, E along the
     directions (names from map_directions, e.g. the user's axis labels L / S / T; default = the map's defaults) with
     +- SD from a bootstrap over grains, Emax / Emin; two figures: the stereographic projection and the 3D sphere
@@ -615,7 +615,7 @@ project: str, figure: Literal["pf", "ipf", "elastic"], colormap: str | None = No
 @server.tool()
 def sample_youngs_modulus(project: str, sample_id: str, direction: str = "beam axis") -> dict[str, Any]:
     """E along one direction (default the beam axis) for every EBSD map of a sample, from each map's newest elastic
-    result (input for the 4PB stress maps of phase 7). Maps without a result have E null."""
+    result (input for the 4PB stress maps, not available yet). Maps without a result have E null."""
     from .ops_texture import sample_E_table  # noqa: PLC0415
 
     return {"sample": sample_id, "direction": direction, "maps": sample_E_table(_project(project), sample_id, direction)}

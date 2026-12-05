@@ -19,6 +19,7 @@ from scipy.spatial.transform import Rotation
 from ti64app.backends import get_backend
 from ti64app.backends.base import RECON_TRANSFORMED, LoadParams, ReconParams
 from ti64app.modules.recon_analysis import grain_mean_parent, ti_variants
+from tests.conftest import CROPS, MAPS, _one
 
 pytestmark = pytest.mark.matlab
 
@@ -44,10 +45,13 @@ def _run(be, f, rp):
     return {"res": res, "par": par, "rd": rd, "st": st, "var": v}
 
 
-@pytest.fixture
-def recon(matlab, crop1000):
+@pytest.fixture(scope="module", params=MAPS)
+def recon(request, matlab):
+    """One reconstruction per crop and backend for all tests of the crop (was one per test: 9 instead of 3; the
+    previous crop's results are dropped before the next crop is reconstructed)."""
+    f = _one(CROPS, f"*{request.param}*_crop1000.ang")
     rp = ReconParams(orMode="burgers")
-    return {"pymtex": _run(get_backend("pymtex"), crop1000, rp), "matlab": _run(matlab, crop1000, rp)}
+    yield {"pymtex": _run(get_backend("pymtex"), f, rp), "matlab": _run(matlab, f, rp)}
 
 
 def cubic_misorientation_deg(q1: np.ndarray, q2: np.ndarray) -> np.ndarray:

@@ -27,7 +27,9 @@ class BackendFeatureUnavailable(NotImplementedError):
     """The requested operation is not available in this backend."""
 
     def __init__(self, op: str, backend: str):
-        super().__init__(f"{op} is not available in the {backend} backend")
+        alt = "pymtex" if backend == "matlab" else "the other backend"
+        super().__init__(f"{op} is not available in the {backend} backend. Run it with {alt}: Settings (gear icon, "
+                         "top right) > Analysis backend, or the backend option of the step.")
 
 
 class BackendUnavailable(RuntimeError):

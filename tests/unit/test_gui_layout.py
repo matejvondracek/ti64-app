@@ -281,5 +281,5 @@ async def test_crack_placeholder_and_home_redirect(tmp_path):
         _open(p.root)
         await user.open("/crack")
         await user.should_see(marker="crack_placeholder")
-        await user.should_see("phase 8")
+        await user.should_see("Not available yet")
     assert projects_dir()

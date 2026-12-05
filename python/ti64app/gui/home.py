@@ -23,9 +23,10 @@ FEATURES = [
     ("view_module", "Stitching",
      "Stitch overlapping JEOL BSE / SE images into one mosaic with a new info strip and scale bar."),
     ("timeline", "Crack analysis",
-     "Trace fatigue cracks on the map and relate them to the microstructure (coming in phase 8)."),
+     "Trace fatigue cracks on the map and relate them to the microstructure (not available yet)."),
     ("compress", "4-point-bending stress mapping",
-     "Stress at each map position from the specimen geometry and load (tension / middle / compression)."),
+     "Stress at each map position from the specimen geometry and load (tension / middle / compression; "
+     "not available yet)."),
 ]
 
 

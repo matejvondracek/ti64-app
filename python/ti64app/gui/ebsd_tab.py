@@ -482,7 +482,10 @@ def ebsd_page() -> None:
                 hooks["history"]()
             refresh_badges()
         except Exception as e:  # noqa: BLE001
-            error(e, f"{label} failed")
+            if type(e).__name__ == "BackendFeatureUnavailable" and (backend or p.info().backend) != "pymtex":
+                offer_pymtex(e, op, params, label, with_map, channel)
+            else:
+                error(e, f"{label} failed")
             return None
         finally:
             st["busy"] = False
@@ -494,6 +497,22 @@ def ebsd_page() -> None:
                 deps_bar()
         return step
     run_step = stable(run_step)
+
+    def offer_pymtex(e, op, params, label, with_map, channel) -> None:
+        """A step only pymtex can do, asked with MATLAB: say so and offer to run this one step with pymtex (the
+        project's backend stays as it is)."""
+        ok = not backend_status().get("pymtex")
+        with ui.dialog() as dlg, ui.card().classes("max-w-lg").mark("feature_unavailable"):
+            ui.label(f"{label}: not available with MATLAB").classes("text-base font-semibold")
+            ui.label(str(e)).classes("text-sm")
+            with ui.row().classes("w-full justify-end gap-2"):
+                ui.button("Cancel", on_click=dlg.close).props("flat").mark("feature_unavailable_cancel")
+                if ok:
+                    async def go():
+                        dlg.close()
+                        await run_step(op, params, f"{label}", "pymtex", with_map, channel)
+                    ui.button("Run with pymtex", on_click=go).mark("feature_unavailable_pymtex")
+        dlg.open()
 
     def deps_bar() -> None:
         """'N results of this map are out of date' + Update (shown when the automatic update is off or failed)."""

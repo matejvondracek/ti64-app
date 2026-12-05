@@ -15,6 +15,11 @@ instances, browsers, MATLAB engines) are closed and the runner waits for memory 
 A group that is killed, runs out of memory, crashes or hangs (per-test timeout via pytest-timeout,
 per-group timeout) is retried: free memory, wait --retry-wait s, rerun only the tests that did not finish
 or failed for a resource reason. Real failures (assertions, exceptions in our code) are NOT retried.
+While a group runs, a progress line is updated after every finished test (from the plugin's event file):
+    [matlab] 57/127 done - 55 passed, 2 failed, 0 skipped - 9.4 min, about 11 min left
+failures are printed as they happen; the number of tests per group (and in all) is printed before anything runs.
+A test process tree is stopped at once when free RAM falls below --kill-free-gb (1.0 GB); the test that was running
+is then retried alone. Per-test peak RAM is saved in the work folder (<group>_<attempt>_memory.json).
 A summary is printed and saved to logs/test_runs/<date-time>.md (git-ignored).
 Defaults come from [tool.ti64.run_tests] in pyproject.toml.
 """
@@ -56,7 +61,7 @@ def is_resource_failure(text: str) -> bool:
 
 
 def load_defaults() -> dict:
-    d = {"max_attempts": 5, "min_free_gb": 4.0, "kill_free_gb": 0.6, "retry_wait_s": 30, "ram_wait_s": 600,
+    d = {"max_attempts": 5, "min_free_gb": 4.0, "kill_free_gb": 1.0, "retry_wait_s": 30, "ram_wait_s": 600,
          "test_timeout_s": 1200, "group_timeout_s": 10800}
     try:
         cfg = tomllib.loads((REPO / "pyproject.toml").read_text(encoding="utf-8"))
@@ -145,8 +150,17 @@ def _matlab_blocked() -> str:
     return ""
 
 
+def free_ram() -> int:
+    """Available RAM in bytes (a function, so the runner's self-test can simulate low memory)."""
+    return psutil.virtual_memory().available
+
+
 class TreeMonitor(threading.Thread):
-    """Polls the RAM of a process tree, remembers every descendant, kills the tree if free RAM gets too low."""
+    """Polls the RAM of a process tree every 0.25 s, remembers every descendant, records the peak per test (the
+    runner sets `current` from the event stream) and kills the tree AT ONCE when free RAM falls below kill_free_gb
+    (default 1.0 GB, so a test is stopped before free RAM reaches 0.5 GB; it is then retried alone)."""
+
+    POLL_S = 0.25
 
     def __init__(self, proc: subprocess.Popen, kill_free_gb: float):
         super().__init__(daemon=True)
@@ -155,6 +169,8 @@ class TreeMonitor(threading.Thread):
         self.min_free = psutil.virtual_memory().available
         self.seen: dict[int, float] = {}
         self.oom_killed = False
+        self.current: str | None = None          # node id of the running test (set by the runner)
+        self.per_test: dict[str, dict] = {}      # node id -> peak tree / MATLAB RSS and lowest free RAM (GB)
         self._halt = threading.Event()
 
     def tree(self) -> list[psutil.Process]:
@@ -165,27 +181,31 @@ class TreeMonitor(threading.Thread):
             return []
 
     def run(self):
-        low_since = None
         while not self._halt.is_set() and self.proc.poll() is None:
-            rss = 0
+            rss = mat = 0
             for p in self.tree():
                 try:
-                    rss += p.memory_info().rss
+                    r = p.memory_info().rss
+                    rss += r
+                    if "matlab" in p.name().lower():
+                        mat += r
                     self.seen.setdefault(p.pid, p.create_time())
                 except psutil.Error:
                     pass
             self.peak_rss = max(self.peak_rss, rss)
-            free = psutil.virtual_memory().available
+            free = free_ram()
             self.min_free = min(self.min_free, free)
+            cur = self.current
+            if cur:
+                m = self.per_test.setdefault(cur, {"peak_gb": 0.0, "matlab_gb": 0.0, "min_free_gb": 99.0})
+                m["peak_gb"] = max(m["peak_gb"], rss / GB)
+                m["matlab_gb"] = max(m["matlab_gb"], mat / GB)
+                m["min_free_gb"] = min(m["min_free_gb"], free / GB)
             if free < self.kill_free * GB:
-                low_since = low_since or time.time()
-                if time.time() - low_since > 3:
-                    self.oom_killed = True
-                    kill_tree(self.proc.pid)
-                    break
-            else:
-                low_since = None
-            self._halt.wait(0.5)
+                self.oom_killed = True
+                kill_tree(self.proc.pid)
+                break
+            self._halt.wait(self.POLL_S)
 
     def stop(self):
         self._halt.set()
@@ -262,6 +282,7 @@ class TestState:
     attempts: int = 0
     resource_hits: int = 0          # attempts that ended unfinished or with a resource failure
     duration: float | None = None
+    peak_gb: float = 0.0            # highest RAM of the test process tree (with MATLAB) while it ran
 
 
 @dataclass
@@ -288,7 +309,152 @@ def read_events(path: Path) -> list[dict]:
     return out
 
 
-def run_attempt(group: str, args: list[str], opts, run_tag: str, work: Path, attempt: int, log):
+class EventTail:
+    """Reads the plugin's JSONL event file while pytest writes it (only complete lines)."""
+
+    def __init__(self, path: Path):
+        self.path, self.pos, self.buf = path, 0, b""
+
+    def new(self) -> list[dict]:
+        try:
+            with self.path.open("rb") as f:
+                f.seek(self.pos)
+                chunk = f.read()
+                self.pos = f.tell()
+        except OSError:
+            return []
+        self.buf += chunk
+        *lines, self.buf = self.buf.split(b"\n")
+        out = []
+        for ln in lines:
+            try:
+                out.append(json.loads(ln.decode("utf-8", errors="replace")))
+            except json.JSONDecodeError:
+                pass
+        return out
+
+
+def wall_durations(events: list[dict]) -> dict[str, float]:
+    """node id -> seconds from its start event to its result event (setup + call + teardown)."""
+    start, out = {}, {}
+    for e in events:
+        if e.get("ev") == "start":
+            start[e["nodeid"]] = e.get("t", 0.0)
+        elif e.get("ev") == "result" and e["nodeid"] in start:
+            out[e["nodeid"]] = max(0.0, e.get("t", 0.0) - start[e["nodeid"]])
+    return out
+
+
+def load_history(logdir: Path, skip: Path | None = None, max_runs: int = 40) -> dict[str, float]:
+    """Durations of tests in earlier runs (logs/test_runs/*_work/*.jsonl, newest run wins) for the time estimate."""
+    hist: dict[str, float] = {}
+    works = sorted((d for d in logdir.glob("*_work") if d.is_dir() and d != skip), reverse=True)[:max_runs]
+    for d in reversed(works):                             # oldest first, newer runs overwrite
+        for f in sorted(d.glob("*.jsonl")):
+            if f.stem.endswith("_collect"):
+                continue
+            hist.update(wall_durations(read_events(f)))
+    return hist
+
+
+def fmt_left(seconds: float) -> str:
+    if seconds < 60:
+        return "under 1 min left"
+    return f"about {seconds / 60:.0f} min left"
+
+
+class Progress:
+    """The live progress line of a group, updated after every finished test:
+         [matlab] 57/127 done - 55 passed, 2 failed, 0 skipped - 9.4 min, about 11 min left
+    (with 'attempt 2/5:' on retries). Failures are printed on their own line when they happen. The time left is the
+    average time per finished test of this group, refined with the durations of the same tests in earlier runs."""
+
+    def __init__(self, group: str, attempt: int, max_attempts: int, t_group: float, hist: dict[str, float],
+                 out=None, counted: bool = False):
+        self.group, self.attempt, self.max_attempts, self.t_group, self.hist = group, attempt, max_attempts, t_group, hist
+        self.out = out or sys.stdout
+        self.tty = bool(getattr(self.out, "isatty", lambda: False)())
+        self.collected: list[str] = []
+        self.done: dict[str, str] = {}                    # node id -> outcome
+        self.start: dict[str, float] = {}
+        self.walls: dict[str, float] = {}
+        self._open = False                                # a '\r' line is on screen
+        self.counted = counted                            # '[group] N tests' already printed before the run
+
+    def _write(self, s: str, transient: bool = False) -> None:
+        if self.tty and transient:
+            self.out.write("\r" + s.ljust(110))
+            self._open = True
+        else:
+            if self._open:
+                self.out.write("\n")
+                self._open = False
+            self.out.write(s + "\n")
+        self.out.flush()
+
+    def finish(self) -> None:
+        if self._open:
+            self.out.write("\n")
+            self._open = False
+            self.out.flush()
+
+    def estimate_left(self) -> float | None:
+        if not self.walls:
+            return None
+        remaining = [n for n in self.collected if n not in self.done]
+        avg = sum(self.walls.values()) / len(self.walls)
+        common = [n for n in self.walls if n in self.hist]
+        f = 1.0
+        if common and sum(self.hist[n] for n in common) > 1.0:
+            f = min(2.0, max(0.5, sum(self.walls[n] for n in common) / sum(self.hist[n] for n in common)))
+        return sum(self.hist[n] * f if n in self.hist else avg for n in remaining)
+
+    def line(self) -> str:
+        oc = list(self.done.values())
+        p = sum(o in ("passed", "xfailed", "xpassed") for o in oc)
+        fl = sum(o == "failed" for o in oc)
+        sk = sum(o == "skipped" for o in oc)
+        mins = (time.time() - self.t_group) / 60
+        left = self.estimate_left()
+        att = f"attempt {self.attempt}/{self.max_attempts}: " if self.attempt > 1 else ""
+        s = (f"[{self.group}] {att}{len(self.done)}/{len(self.collected)} done - {p} passed, {fl} failed, "
+             f"{sk} skipped - {mins:.1f} min")
+        return s + (f", {fmt_left(left)}" if left is not None and len(self.done) < len(self.collected) else "")
+
+    def feed(self, events: list[dict]) -> str | None:
+        """Process new events; returns the node id of the test now running (None if none)."""
+        changed = False
+        for e in events:
+            ev = e.get("ev")
+            if ev == "collected":
+                self.collected = list(e["nodeids"])
+                if self.attempt > 1 or not self.counted:          # the first count is printed before the run
+                    att = f" (attempt {self.attempt}/{self.max_attempts})" if self.attempt > 1 else ""
+                    self._write(f"[{self.group}] {len(self.collected)} tests{att}")
+            elif ev == "start":
+                self.start[e["nodeid"]] = e.get("t", time.time())
+            elif ev == "result":
+                n = e["nodeid"]
+                out = e.get("outcome") or "passed"
+                if out == "failed" and is_resource_failure(e.get("text", "")):
+                    self._write(f"  out of resources: {n} (retried)")
+                    out = "resource"
+                elif out == "failed":
+                    self._write(f"  FAILED {n}")
+                self.done[n] = out
+                if n in self.start:
+                    self.walls[n] = max(0.0, e.get("t", time.time()) - self.start[n])
+                changed = True
+            elif ev == "collect_error":
+                self._write(f"  collection error: {e.get('nodeid') or '<collection>'}")
+        if changed:
+            self._write(self.line(), transient=True)
+        running = [n for n in self.start if n not in self.done]
+        return running[-1] if running else None
+
+
+def run_attempt(group: str, args: list[str], opts, run_tag: str, work: Path, attempt: int, log,
+                progress: Progress | None = None):
     events = work / f"{group}_{attempt}.jsonl"
     argfile = work / f"{group}_{attempt}.args"
     outlog = work / f"{group}_{attempt}.log"
@@ -301,30 +467,69 @@ def run_attempt(group: str, args: list[str], opts, run_tag: str, work: Path, att
     env.update(TI64_TEST_EVENTS=str(events), TI64_TEST_RUN=run_tag, PYTHONUNBUFFERED="1",
                PYTHONPATH=os.pathsep.join([str(REPO / "scripts"), str(REPO / "python"), env.get("PYTHONPATH", "")]))
     t0 = time.time()
+    tail = EventTail(events)
     with outlog.open("w", encoding="utf-8", errors="replace") as fo:
         proc = subprocess.Popen(cmd, cwd=REPO, env=env, stdout=fo, stderr=subprocess.STDOUT)
         mon = TreeMonitor(proc, opts.kill_free_gb)
         mon.start()
         timed_out = False
-        try:
-            proc.wait(timeout=opts.group_timeout)
-        except subprocess.TimeoutExpired:
-            timed_out = True
-            kill_tree(proc.pid)
-            proc.wait()
+        while proc.poll() is None:                       # follow the events: progress line + test being run
+            if progress is not None:
+                mon.current = progress.feed(tail.new())
+            else:
+                for e in tail.new():
+                    if e.get("ev") == "start":
+                        mon.current = e["nodeid"]
+            if time.time() - t0 > opts.group_timeout:
+                timed_out = True
+                kill_tree(proc.pid)
+                proc.wait()
+                break
+            time.sleep(0.25)
         mon.stop()
         mon.join(5)
+        if progress is not None:
+            progress.feed(tail.new())
+            progress.finish()
+    mem = work / f"{group}_{attempt}_memory.json"           # per-test peak RAM (tree, MATLAB) and lowest free RAM
+    mem.write_text(json.dumps(dict(sorted(mon.per_test.items(), key=lambda kv: -kv[1]["peak_gb"])), indent=1),
+                   encoding="utf-8")
     return dict(rc=proc.returncode, events=read_events(events), log=outlog, timed_out=timed_out,
                 oom=mon.oom_killed, peak=mon.peak_rss / GB, min_free=mon.min_free / GB, seen=mon.seen,
-                seconds=time.time() - t0)
+                seconds=time.time() - t0, per_test=mon.per_test)
+
+
+def count_tests(group: str, args: list[str], opts, work: Path) -> int | None:
+    """Number of tests pytest collects for a group (a quick --collect-only run with the same marker expression)."""
+    events = work / f"{group}_collect.jsonl"
+    argfile = work / f"{group}_collect.args"
+    events.unlink(missing_ok=True)
+    argfile.write_text("\n".join(args) + "\n", encoding="utf-8")
+    cmd = [sys.executable, "-m", "pytest", "-p", "ti64_runner_plugin", "-p", "no:cacheprovider", "--collect-only",
+           "-q", "-m", marker_expr(group, opts.heavy), f"@{argfile}"] + list(opts.pytest_args)
+    env = dict(os.environ)
+    env.update(TI64_TEST_EVENTS=str(events), PYTHONUNBUFFERED="1",
+               PYTHONPATH=os.pathsep.join([str(REPO / "scripts"), str(REPO / "python"), env.get("PYTHONPATH", "")]))
+    try:
+        subprocess.run(cmd, cwd=REPO, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=600)
+    except subprocess.TimeoutExpired:
+        return None
+    cev = next((e for e in read_events(events) if e["ev"] == "collected"), None)
+    return len(cev["nodeids"]) if cev else None
 
 
 def run_group(group: str, args: list[str], opts, run_tag: str, work: Path, log) -> GroupResult:
     res = GroupResult(group)
-    todo = list(args)
+    queue: list[list[str]] = [list(args)]          # batches still to run (a test stopped for memory runs alone)
+    tries: dict[str, int] = {}                     # node id -> attempts it was part of
     seen_all: dict[int, float] = {}
     t_group = time.time()
-    for attempt in range(1, opts.max_attempts + 1):
+    hist = getattr(opts, "history", None) or {}
+    show = getattr(opts, "progress", True)
+    attempt = 0
+    while queue and attempt < 3 * opts.max_attempts:
+        todo = queue.pop(0)
+        attempt += 1
         res.attempts = attempt
         if attempt > 1:
             log(f"  freeing memory and waiting {opts.retry_wait} s before attempt {attempt}")
@@ -332,7 +537,12 @@ def run_group(group: str, args: list[str], opts, run_tag: str, work: Path, log) 
             time.sleep(opts.retry_wait)
         free, ok = wait_for_ram(opts.min_free_gb, opts.ram_wait, run_tag, seen_all, log)
         log(f"[{group}] attempt {attempt}/{opts.max_attempts}: {len(todo)} target(s), free RAM {free:.1f} GB")
-        r = run_attempt(group, todo, opts, run_tag, work, attempt, log)
+        prog = (Progress(group, attempt, opts.max_attempts, t_group, hist, counted=bool(getattr(opts, "history", None)
+                                                                                         is not None)) if show else None)
+        r = run_attempt(group, todo, opts, run_tag, work, attempt, log, prog)
+        for n, m in r.get("per_test", {}).items():
+            st_ = res.tests.setdefault(n, TestState())
+            st_.peak_gb = max(st_.peak_gb, m["peak_gb"])
         seen_all.update(r["seen"])
         res.peak_rss_gb = max(res.peak_rss_gb, r["peak"])
         res.min_free_gb = min(res.min_free_gb, r["min_free"])
@@ -366,8 +576,9 @@ def run_group(group: str, args: list[str], opts, run_tag: str, work: Path, log) 
             res.tests["<pytest>"] = TestState("failed", log_text[-4000:], attempt)   # usage / internal error
             break
         if collected is None:
-            if crash:
-                continue                                 # died before collecting: rerun the same targets
+            if crash and attempt < opts.max_attempts:
+                queue.insert(0, todo)                    # died before collecting: rerun the same targets
+                continue
             if r["rc"] != 5 and not res.collect_errors:  # 5 = nothing collected (e.g. all deselected)
                 res.tests["<pytest>"] = TestState("failed", log_text[-4000:], attempt)
             break
@@ -375,6 +586,7 @@ def run_group(group: str, args: list[str], opts, run_tag: str, work: Path, log) 
         for nid in collected:
             st = res.tests.setdefault(nid, TestState())
             st.attempts = attempt
+            tries[nid] = tries.get(nid, 0) + 1
             ev = results.get(nid)
             if ev is None:
                 st.outcome = "unfinished"
@@ -389,12 +601,27 @@ def run_group(group: str, args: list[str], opts, run_tag: str, work: Path, log) 
                 st.outcome, st.text, st.duration = ev["outcome"], ev["text"], ev.get("duration")
         n_pass = sum(1 for n in collected if res.tests[n].outcome == "passed")
         n_fail = sum(1 for n in collected if res.tests[n].outcome == "failed")
+        retry = [n for n in retry if tries[n] < opts.max_attempts]       # at most max_attempts per test
         log(f"  {len(collected)} collected: {n_pass} passed, {n_fail} failed, {len(retry)} to retry, "
             f"peak RAM {r['peak']:.1f} GB, {r['seconds']:.0f} s")
         if not retry:
-            break
-        # node ids are relative to pytest's rootdir; pass them so they resolve from the repo too
-        todo = [n if root == REPO else str(root / n.split("::")[0]) + n[len(n.split("::")[0]):] for n in retry]
+            continue
+
+        def arg(n: str) -> str:   # node ids are relative to pytest's rootdir; pass them so they resolve from the repo
+            return n if root == REPO else str(root / n.split("::")[0]) + n[len(n.split("::")[0]):]
+
+        if r["oom"] and hung in retry:
+            # stopped because free RAM ran low: that test runs again ALONE (nothing else in the process), then the rest
+            log(f"  {hung} is retried alone (free RAM fell below {opts.kill_free_gb:.1f} GB during it)")
+            rest = [arg(n) for n in retry if n != hung]
+            queue[:0] = [[arg(hung)]] + ([rest] if rest else [])
+        else:
+            queue.insert(0, [arg(n) for n in retry])
+    if getattr(opts, "progress", True):
+        top = sorted(((t.peak_gb, n) for n, t in res.tests.items() if t.peak_gb > 0), reverse=True)[:5]
+        if top:
+            log(f"[{group}] most memory (whole test process tree, GB): " +
+                "; ".join(f"{g:.1f} {n}" for g, n in top))
     res.seconds = time.time() - t_group
     free_memory(run_tag, seen_all, log)
     return res
@@ -465,6 +692,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--ram-wait", type=float, default=float(d["ram_wait_s"]))
     ap.add_argument("--test-timeout", type=int, default=int(d["test_timeout_s"]))
     ap.add_argument("--group-timeout", type=int, default=int(d["group_timeout_s"]))
+    ap.add_argument("--no-progress", action="store_true",
+                    help="no test counts before the run and no live progress line (only the summary)")
     ap.add_argument("--pytest-args", nargs=argparse.REMAINDER, default=[], help="passed on to pytest (last)")
     raw = list(sys.argv[1:] if argv is None else argv)
     opts = ap.parse_args(raw)
@@ -491,6 +720,16 @@ def main(argv: list[str] | None = None) -> int:
         opts.group_notes.append("matlab group skipped: MATLAB Engine not installed")
         groups.pop("matlab")
     log(f"run_tests: groups {', '.join(groups)}; heavy={opts.heavy}; logs in {work.relative_to(REPO)}")
+    opts.progress = not opts.no_progress
+    if opts.progress:
+        opts.history = load_history(logdir, skip=work)
+        total, known = 0, True
+        for g, args in groups.items():                     # how many tests each group has, before anything runs
+            n = count_tests(g, args, opts, work)
+            log(f"[{g}] {n if n is not None else '?'} tests")
+            total += n or 0
+            known = known and n is not None
+        log(f"total: {total}{'' if known else '+'} tests in {len(groups)} group(s)")
     results = []
     for g, args in groups.items():
         results.append(run_group(g, args, opts, run_tag, work, log))

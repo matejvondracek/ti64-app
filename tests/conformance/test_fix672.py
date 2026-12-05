@@ -1,6 +1,7 @@
 """Phase 6.7 fix 2 in both backends (JU02 300x300 crop): figure exports with 'crop jagged hex edges' have the same
-size from pymtex and MATLAB, and the scale bar (each of the three styles, opaque box) is pixel-identical: it is drawn
-by legends.scale_bar_image for both, at every resolution. MATLAB draws the IPF keys invisibly (report 1922)."""
+size from pymtex and MATLAB, and the scale bar (each of the three styles, opaque box) is pixel-identical: both are
+drawn by legends.item_image at the export's point size, at every resolution. MATLAB draws the IPF keys invisibly
+(report 1922)."""
 from __future__ import annotations
 
 import json
@@ -51,16 +52,19 @@ def test_figure_export_crop_and_scale_bar_same_in_both_backends(both, style, dpi
     x0, x1 = sa["hex_crop_x_um"]
     assert abs((x1 - x0) - (sa["cropped_extent_um"][2] - sa["cropped_extent_um"][0])) < 1e-9
     assert abs(a.shape[1] - b.shape[1]) <= 1 and abs(a.shape[0] - b.shape[0]) <= 1
-    # the scale bar box (opaque, at 5 % / 5 % of the image): same pixels from both backends
-    from ti64app.legends import scale_bar_image
+    # the scale bar box (opaque, at 5 % / 5 % of the image): same pixels from both backends, exactly the picture
+    # legends.item_image draws for the item at the export's point size (sidecar legend_pt_um: sizes in points)
+    from ti64app.legends import LegendItem, item_image
 
     view_w = sa["cropped_extent_um"][2] - sa["cropped_extent_um"][0]
+    assert sa["legend_pt_um"] == pytest.approx(view_w / (72.0 * 60 / 25.4)) and sb["legend_pt_um"] == sa["legend_pt_um"]
     crops = []
-    for im in (a, b):
+    for im, side in ((a, sa), (b, sb)):
         H, W = im.shape[:2]
-        bar = scale_bar_image(0.3 * W, view_w / W, style, None, 1.0, ["x", "y", "z"])
+        bar = item_image(LegendItem(**side["scale_bars"][0]), W, view_w / W,
+                         {"pt_um": side["legend_pt_um"], "axes": side["legend_axes"]})
         x, y = int(round(0.05 * W)), int(round(0.05 * H))
         crops.append(im[y + 2:y + bar.height - 2, x + 2:x + bar.width - 2].astype(int))
         ref = np.asarray(bar.convert("RGB"))[2:-2, 2:-2].astype(int)
-        assert np.abs(crops[-1] - ref).mean() < 1.0             # exactly the legends.scale_bar_image picture
+        assert np.abs(crops[-1] - ref).mean() < 1.0             # exactly the legends.item_image picture
     assert crops[0].shape == crops[1].shape and np.abs(crops[0] - crops[1]).mean() < 1.0
