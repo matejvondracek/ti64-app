@@ -683,6 +683,22 @@ from .sample import SHEET_RESULT_KEYS  # noqa: E402  (kept importable from here)
 
 
 # ---- exports (not recipe steps, fix 3.4) -----------------------------------------------------------
+def _copy_whole(src: Path, dst: Path) -> None:
+    """Copy to dst through a temporary file in the same folder + rename: dst is either the whole file or untouched
+    (a full disk or a lost drive never leaves half a picture)."""
+    tmp = dst.with_name(f".{dst.name}.{os.getpid()}.part")
+    try:
+        shutil.copy2(src, tmp)
+        os.replace(tmp, dst)
+    except OSError as e:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise OSError(e.errno, f"could not save {dst.name} in {dst.parent}: {e.strerror or e}; nothing was written "
+                               f"there (the export is kept in the project)") from e
+
+
 def export(project: Project, op_name: str, params: dict[str, Any] | BaseModel, backend: str | None = None,
            target: str | Path | None = None, display_name: str = "") -> tuple[RecipeStep, ExportEntry]:
     """Run an export op WITHOUT recording it in the recipe: files go to exports/<id>/ in the project, a copy to
@@ -702,15 +718,20 @@ def export(project: Project, op_name: str, params: dict[str, Any] | BaseModel, b
             backend = layer_backend(project, prm["map_id"], LayerParams.model_validate(prm.get("layer") or {}))
         except Exception:  # noqa: BLE001
             backend = None
+    if target:                     # a missing / read-only folder is reported before any work (fix 6.8.5+6 item 8)
+        from .exportdefaults import ExportFolderUnusable, folder_problem, project_exports_folder  # noqa: PLC0415
+
+        why = folder_problem(Path(target).parent, create=True)
+        if why:
+            raise ExportFolderUnusable(why, project_exports_folder(project))
     eid = uuid.uuid4().hex[:8]
     step = run(project, op_name, params, backend, record=False, step_id=eid, out_dir=project.root / "exports" / eid)
     file = ""
     if target:
         t = Path(target)
-        t.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(project.root / step.outputs["export"].path, t)
+        _copy_whole(project.root / step.outputs["export"].path, t)
         if "sidecar" in step.outputs and op_name not in ("export.map", "sem.export"):
-            shutil.copy2(project.root / step.outputs["sidecar"].path, t.with_suffix(".json"))
+            _copy_whole(project.root / step.outputs["sidecar"].path, t.with_suffix(".json"))
         file = str(t)
     e = ExportEntry(id=eid, op=op_name, params=step.params, backend=step.backend, versions=step.versions,
                     file=file, project_file=step.outputs["export"].path,

@@ -23,6 +23,8 @@ from pathlib import Path
 from nicegui import run as ng_run
 from nicegui import ui
 
+from .theme import add_style
+
 from .. import claude_chat as cc
 from ..settings import load_settings, save_preferences
 from .state import GuiState, autosave
@@ -468,7 +470,7 @@ def claude_drawer(p) -> None:
         # fix 6.8.2 item 10: the panel is a flex column of the drawer's height (never the viewport's): the header keeps
         # one line, the terminal area takes the rest (flex 1, min-height 0) and xterm.js re-fits its rows to it, so
         # Claude Code's input line at the bottom stays visible in any window size; older output scrolls in the terminal
-        ui.add_css(CLIP_CSS)
+        add_style(CLIP_CSS)
         with ui.column().classes("w-full h-full no-wrap gap-0").style("color: #ddd; overflow: hidden") \
                 .mark("claude_panel_col"):
             with ui.row().classes("w-full items-center no-wrap gap-1 px-2 py-1") \

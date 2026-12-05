@@ -49,8 +49,7 @@ addopts = "-ra --strict-markers -p anyio"
 markers = [
   "slow: full maps / long runs (deselect with -m 'not slow')",
   "matlab: needs MATLAB R2025b + MTEX 7.2 through the MATLAB Engine",
-  "up2: .up2 pattern-file tests; skipped unless TI64_RUN_UP2=1 (the .up2 data are not restored)",
-  "hough: needs the original Hough-indexed APEX exports data/JU04/**/JU04_area1/3/4.ang (lost; the restored JU04 maps are reindexed); skipped unless TI64_RUN_HOUGH=1",
+  "up2: reads real .up2 pattern files from the data folder (paths.data_dir); skipped when missing",
 ]
 
 [tool.ti64.run_tests]

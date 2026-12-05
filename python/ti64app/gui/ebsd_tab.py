@@ -16,6 +16,8 @@ import numpy as np
 from nicegui import run as ng_run
 from nicegui import ui
 
+from .theme import add_style
+
 from .. import layers as lay
 from .. import miller as _miller
 from .. import progress, service, views
@@ -253,6 +255,9 @@ class Section:
         return self.fields[name].value
 
     def applied(self) -> None:
+        # the applied values are the new baseline: with the old one (the values when the page was built) the next
+        # value event of a field (e.g. the map redrawn after Apply) stored the just-applied value as a draft again
+        self.defaults.update({k: w.value for k, w in self.fields.items()})
         self.drafts.clear()
         self.gs.pop("drafts", self.key)
         self._caption()
@@ -297,7 +302,7 @@ def ebsd_page() -> None:
     tab_vis: list = []                          # (element, tab) shown only on that map tab
     from ..reorder import NAMES as _STEP_NAMES  # noqa: PLC0415
     OP_NAMES = {**_STEP_NAMES, "recon.run": "reconstruction", "grainsize.run": "grain size"}
-    ui.add_css("""
+    add_style("""
       .ti64-pixelated img { image-rendering: pixelated; }
       .ti64-label span { font: 600 13px sans-serif; white-space: nowrap; text-shadow: 0 0 3px #fff; }
       .ti64-tip { font-size: 11px; padding: 0 4px; }
@@ -1435,6 +1440,8 @@ def ebsd_page() -> None:
                           lambda: ui.navigate.to(f"/files?sel={st['map']}"))
             elif isinstance(e, lay.EngineUnavailable):     # fix 6.8.5 item 13: a message here, not a log error
                 be_now = p.info().backend
+                if be_now == e.backend or backend_status().get(be_now):    # the project's own engine cannot run here
+                    be_now = "pymtex"
                 not_ready(f"{e} A figure always comes from the engine that computed it. Reconstruct with "
                           f"{be_now} to draw this map here (the {e.backend} reconstruction stays in the History).",
                           f"Reconstruct with {be_now}", lambda e=e: reconstruct_with(e.step_id, be_now))

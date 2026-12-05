@@ -27,6 +27,7 @@ class Paths(BaseModel):
     mtex_path: str = ""
     matlab_root: str = ""
     literature_dir: str = ""
+    data_dir: str = ""               # measurement data, read-only: <data_dir>/<sample>/EBSD and /SE_BSE (TI64_DATA_DIR)
     cache_dir: str = ""
 
 
@@ -243,13 +244,23 @@ def _migrate_prefs(p: dict, path: Path) -> dict:
     return p
 
 
+def data_dir() -> Path | None:
+    """The measurement-data folder (read-only for the app; <sample>/EBSD, <sample>/SE_BSE): the environment variable
+    TI64_DATA_DIR, else paths.data_dir of the settings; None when neither is set."""
+    v = os.environ.get("TI64_DATA_DIR") or load_settings().paths.data_dir
+    return Path(v) if v else None
+
+
 def pictures_dir() -> Path:
     """The user's Pictures folder (Windows known folder FOLDERID_Pictures, so OneDrive redirection is followed);
     ~/Pictures elsewhere or if the shell call fails; the home folder if that does not exist. Default export folder
     (fix 3.3). TI64_PICTURES_DIR overrides it (tests: never the user's real folder)."""
     forced = os.environ.get("TI64_PICTURES_DIR")
     if forced:
-        Path(forced).mkdir(parents=True, exist_ok=True)
+        try:
+            Path(forced).mkdir(parents=True, exist_ok=True)
+        except OSError:          # an unusable folder is named by the export checks (exportdefaults.folder_problem)
+            pass
         return Path(forced)
     if os.name == "nt":
         try:

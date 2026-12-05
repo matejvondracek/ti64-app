@@ -106,8 +106,11 @@ async def test_files_tab_missing_file_relocate_and_remove(tmp_path, crop300_ju02
     size, the matches are listed and relinked with one click; the list updates immediately (no second click).
     'Search another folder…' picks a folder. Remove asks once (also for a missing file)."""
     p = Project.create("gm", base=tmp_path)
-    ang = tmp_path / "moved.ang"
-    gone = tmp_path / "gone.ang"
+    # the files one level below tmp_path: 'Find missing' also walks the folder above a file's folder, which must be
+    # this test's tmp_path, not pytest's session folder with every other test's outputs (slow in a full run)
+    (tmp_path / "data").mkdir()
+    ang = tmp_path / "data" / "moved.ang"
+    gone = tmp_path / "data" / "gone.ang"
     shutil.copy(crop300_ju02, ang)
     shutil.copy(crop300_ju02, gone)
     m, m2 = p.add_files([ang, gone])

@@ -1,19 +1,18 @@
-"""Phase 6.6 fix 5: the single cleanup operations (incl. OIM-style grain dilation) in both backends on JU04_area1
-(raw APEX export, hex grid, 247,484 points). Counts compared within tolerances: the grains of the noise / void /
+"""Phase 6.6 fix 5: the single cleanup operations (incl. OIM-style grain dilation) in both backends on JU04 Area 1
+(raw export, hex grid, 247,484 points). The original Hough export JU04_area1.ang was lost on 2026-12-04; the
+reindexed raw map 'MVH1_JU04_Area 1_OIM Map 1_Rescan.ang' (same scan) is used instead, phases named from its header. Counts compared within tolerances: the grains of the noise / void /
 dilation steps come from each engine's calcGrains (alpha = 0), which differ slightly between MTEX 7.2 and pymtex."""
 from __future__ import annotations
-
-from pathlib import Path
 
 import numpy as np
 import pytest
 
+from tests.conftest import find_data
 from ti64app.backends import get_backend
 from ti64app.backends.base import LoadParams
+from ti64app.phases import for_file, load_names
 
-pytestmark = [pytest.mark.matlab, pytest.mark.slow, pytest.mark.hough]
-ANG = next((Path(__file__).resolve().parents[2] / "data" / "JU04").rglob("JU04_area1.ang"),
-           Path(__file__).resolve().parents[2] / "data" / "JU04" / "EBSD" / "JU04_area1.ang")
+pytestmark = [pytest.mark.matlab, pytest.mark.slow]
 CHAIN = [("ci_threshold", {"ci_threshold": 0.1}), ("spike_removal", {}), ("noise_removal", {}), ("void_fill", {}),
          ("grain_dilation", {"single_iteration": False}), ("grain_dilation", {"single_iteration": True, "multi_row": True, "min_grain_px": 4}),
          ("smoothing", {})]
@@ -21,14 +20,14 @@ CHAIN = [("ci_threshold", {"ci_threshold": 0.1}), ("spike_removal", {}), ("noise
 
 @pytest.fixture(scope="module")
 def runs():
-    if not ANG.is_file():
-        pytest.skip("data/JU04/JU04_area1.ang missing (git-ignored)")
+    ang = find_data("JU04", "EBSD/JU04_area1.ang", "EBSD/*Area 1_OIM Map 1_Rescan.ang")
+    names = load_names(for_file(ang))
     out = {}
     for name in ("pymtex", "matlab"):
         be = get_backend(name)
         if not be.is_available():
             pytest.skip(f"{name} unavailable: {be.unavailable_reason()}")
-        h = be.load_ebsd(LoadParams(file=ANG, input_state="raw", phase_names={1: "Ti (beta)", 2: "Ti (alpha)"}))
+        h = be.load_ebsd(LoadParams(file=ang, input_state="raw", phase_names=names))
         reps, phases = [], []
         cur = h
         for op, prm in CHAIN:

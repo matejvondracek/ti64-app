@@ -9,6 +9,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from tests.conftest import data_files, find_data
 from ti64app.backends import get_backend
 from ti64app.backends.base import LoadParams
 
@@ -58,24 +59,22 @@ def test_grain_ci_conformance_crop(crop300_ju02):
 
 
 @pytest.mark.slow
-@pytest.mark.hough
 def test_grain_ci_conformance_raw_apex():
-    f = next((REPO / "data" / "JU04").rglob("JU04_area1.ang"), None)
-    if f is None:
-        pytest.skip("data/JU04/EBSD/JU04_area1.ang missing (git-ignored)")
-    _check(_grain_ci_runs(f, "raw", {1: "Ti (beta)", 2: "Ti (alpha)"}))
+    from ti64app.phases import for_file, load_names
+
+    # the Hough export JU04_area1.ang was lost on 2026-12-04: its reindexed raw map (same scan) instead
+    f = find_data("JU04", "EBSD/JU04_area1.ang", "EBSD/*Area 1_OIM Map 1_Rescan.ang")
+    _check(_grain_ci_runs(f, "raw", load_names(for_file(f))))
 
 
 @pytest.mark.slow
-@pytest.mark.hough
 def test_alpha_only_reconstruction_conformance(tmp_path):
-    """JU04_area3 (raw APEX export, alpha only): both backends add the parent phase and agree on the result."""
+    """A raw APEX export with alpha only: both backends add the parent phase and agree on the result. Written for
+    JU04_area3.ang (lost on 2026-12-04; its reindexed map has two phases); JU06_compression.ang is alpha-only too."""
     from tests.integration.test_fix5_orientation import _head_crop
     from ti64app.backends.base import ReconParams
 
-    f = next((REPO / "data" / "JU04").rglob("JU04_area3.ang"), None)
-    if f is None:
-        pytest.skip("data/JU04/EBSD/JU04_area3.ang missing (git-ignored)")
+    f = (data_files("JU04", "EBSD/JU04_area3.ang") or [find_data("JU06", "EBSD/JU06_compression.ang")])[0]
     crop = _head_crop(f, tmp_path / "a3.ang", 150)
     res = {}
     for name, be in _backends().items():

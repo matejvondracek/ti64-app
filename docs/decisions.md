@@ -1442,3 +1442,35 @@ Dark theme (item 15): Quasar's primary (#2563eb) stays for filled buttons (white
 the native spin arrows and scrollbars dark; scrollbar-color is set for every element and the Claude terminal's
 viewport (always dark). Negative / positive / warning text colours are light variants. All text / background pairs of
 the dark theme (theme.DARK_PAIRS) are >= 4.5:1 (WCAG AA), checked by a test.
+
+## D44 (2026-12-05) Phase 6.8 fix 6: Sandboxie box, data folder on G:, no MATLAB in the box, export folders, manual
+
+Setup: Claude Code runs inside a Sandboxie box. Measurement data are read in place from paths.data_dir (G:\SEM_data,
+TI64_DATA_DIR overrides; <sample>\EBSD and <sample>\SE_BSE); data/test stays in the repo. Tests find files only through
+tests/conftest.py (data_files / find_data / sample_folder: sample folder + file pattern, case ignored). A lost file
+(Hough JU04_area1-4.ang, PRIAS exports, JU07) -> the equivalent reindexed map (MVH1_JU04_Area n_OIM Map n_Rescan.ang)
+where the test only needs "a JU04 map", else a skip naming the missing file.
+
+MATLAB: unusable when TI64_NO_MATLAB=1 or SbieDll.dll is loaded in the process (licence error 5201 in the box). Then
+the matlab backend is reported unavailable before anything imports matlab.engine (importing it inside the box loads
+MATLAB DLLs and crashed GUI tests); steps on it raise BackendUnavailable with "Switch to pymtex in Settings (gear
+icon, top right) > Analysis backend"; a reconstruction figure from MATLAB offers "Reconstruct with pymtex". Tests:
+every test that can start the engine is marked matlab; an autouse guard fails unmarked tests that reach
+MatlabBackend.engine() (pytest's Failed is a BaseException, so no `except Exception` hides it); in the box the
+matlab group is skipped ("MATLAB not available in the box - run outside"); --find-matlab-tests simulates the outside
+to find missing markers.
+
+numba: NUMBA_CACHE_DIR defaults to %LOCALAPPDATA%\ti64app\numba_cache, because the read-only site-packages made
+Windows tempfile retry endlessly (a hang, not an error).
+
+Hex exports: a pixel belongs to the export when its centre lies strictly inside the map (raster.centre_count), so
+there is no background-only column at the right edge (JU02 crop: 1000 x 866 px).
+
+Export folders: before an export, the target folder is checked (exists or can be created; a write probe with
+os.open O_EXCL). If not usable: the Export dialog shows "Cannot save here: ..." under Save as with "Use the project's
+exports folder"; service.export / the MCP tools raise ExportFolderUnusable naming the project's exports folder.
+Nothing is written; copies go through <name>.part + os.replace (whole file or nothing).
+
+Documentation: documentation.md is a user manual ordered by the tabs, with methodology and the implementation per
+task in collapsed <details> blocks; docs_index treats a <summary> line as a sub-section, so read_docs finds them.
+Screenshots in docs/img/ show no measurement data (scripts/docs_screenshots.py).

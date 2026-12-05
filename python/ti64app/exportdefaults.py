@@ -42,6 +42,46 @@ def default_folder(p: Project, mem_key: str | None = None) -> Path:
     return pictures_dir()
 
 
+def project_exports_folder(p: Project) -> Path:
+    """The project's own exports folder (always writable: it is inside the project)."""
+    return p.root / "exports"
+
+
+def folder_problem(folder: Path | str, create: bool = False) -> str:
+    """'' when files can be written into `folder`, else a plain reason ('does not exist' / 'cannot be written').
+    create=True (when exporting) makes a missing folder first; the Export dialog only checks. Probed with one
+    exclusive create of a unique file name (no tempfile: on Windows its retries loop for a very long time on a folder
+    without write permission)."""
+    import os  # noqa: PLC0415
+    import uuid  # noqa: PLC0415
+
+    f = Path(folder)
+    if create:
+        try:
+            f.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            pass
+    if not f.is_dir():
+        return f"the folder {f} does not exist" + (" and cannot be created" if create else "")
+    probe = f / f".ti64_write_test_{uuid.uuid4().hex[:8]}"
+    try:
+        fd = os.open(probe, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        os.close(fd)
+        probe.unlink()
+    except OSError as e:
+        return f"the folder {f} cannot be written ({e.strerror or type(e).__name__})"
+    return ""
+
+
+class ExportFolderUnusable(ValueError):
+    """The export folder does not exist or is not writable; nothing was written."""
+
+    def __init__(self, problem: str, alternative: Path):
+        self.problem, self.alternative = problem, alternative
+        super().__init__(f"Not exported: {problem}. Nothing was written. Choose another folder, or save in the "
+                         f"project's exports folder {alternative} (Claude panel tools: file='{alternative}\\').")
+
+
 def ticked(p: Project) -> dict[str, bool]:
     return dict(_gs(p).get("export_name_parts") or {})
 
@@ -159,14 +199,24 @@ def result_stem(p: Project, step, fmt: str, variant: str | None = None, table: s
     return build_name(nm, figure_parts(p, step, fmt, variant), ticked(p))
 
 
-def resolve_target(file: str | None, folder: Path, stem: str, ext: str) -> tuple[Path, dict[str, Any]]:
+def _usable(folder: Path, project_folder: Path | None) -> None:
+    """Raise ExportFolderUnusable (plain message + the project's exports folder) before anything is computed."""
+    why = folder_problem(folder, create=True)
+    if why:
+        raise ExportFolderUnusable(why, project_folder or folder)
+
+
+def resolve_target(file: str | None, folder: Path, stem: str, ext: str,
+                   project_folder: Path | None = None) -> tuple[Path, dict[str, Any]]:
     """Where an export goes: `file` (a full path), or <folder or file-as-folder>/<stem><ext> when `file` is None or
     an existing folder (or ends with a slash). A default name never overwrites: an existing file gets the next free
     number (name_2.png ...). Returns (path, info for the tool result)."""
     info: dict[str, Any] = {"default_folder": str(folder), "default_name": stem + ext}
     if file and not (Path(file).is_dir() or str(file).endswith(("/", "\\"))):
+        _usable(Path(file).parent, project_folder)
         return Path(file), {**info, "name_from": "file argument"}
     base = Path(file) if file else folder
+    _usable(base, project_folder)
     t = base / (stem + ext)
     if t.exists():
         t2 = next_free(t)

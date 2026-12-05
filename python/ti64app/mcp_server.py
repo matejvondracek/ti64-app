@@ -995,7 +995,8 @@ def export_map(project: str, map_id: str | None = None, tab: Literal["alpha", "b
         params["annotations"] = False                 # nothing to draw: not in the name either (fix 6.8.5 item 7)
     stem = ed.map_stem(p, params)
     fmt_ = params.get("format") or "png"
-    target, where = ed.resolve_target(file, ed.default_folder(p, params["map_id"]), stem, ed.EXT[fmt_])
+    target, where = ed.resolve_target(file, ed.default_folder(p, params["map_id"]), stem, ed.EXT[fmt_],
+                                      ed.project_exports_folder(p))
     params["name"] = target.stem
     step, e = service.export(p, "export.map", params, backend=backend, target=target,
                              display_name=display_name(p.file(params["map_id"]), params["map_id"]))
@@ -1094,7 +1095,7 @@ def export_stitch(project: str, stitch: str, detector: Literal["BSE", "SE"] = "B
            "width_mm": width_mm, "dpi": dpi, "scale_bar": scale_bar, "info_strip": info_strip}
     stem = ed.safe_name(name) if name else ed.stitch_stem(p, prm)
     target, where = ed.resolve_target(file, ed.default_folder(p, f"mosaic:{stitch}:{detector}"), stem,
-                                      ed.EXT[format])
+                                      ed.EXT[format], ed.project_exports_folder(p))
     step, e = service.export(p, "sem.export", {**prm, "name": target.stem}, target=target)
     return {"export_id": e.id, "seconds": step.metrics.get("seconds"), "file": e.file or _path(p, step, "export"),
             "sidecar": _json_out(p, step, "sidecar"), **where}
@@ -1133,7 +1134,8 @@ def export_again(project: str, export_id: str, file: str | None = None,
         ext = Path(old.file or old.project_file).suffix or ed.EXT.get(old.params.get("format", "png"), ".png")
         mem = old.map_id if old.op == "export.map" else (f"mosaic:{old.params.get('stitch')}:"
                                                          f"{old.params.get('detector')}" if old.op == "sem.export" else None)
-        target, where = ed.resolve_target(file, ed.default_folder(p, mem), stem, ext)
+        target, where = ed.resolve_target(file, ed.default_folder(p, mem), stem, ext,
+                                          ed.project_exports_folder(p))
     step, e = service.export_again(p, export_id, target, backend)
     return {"export_id": e.id, "file": e.file or (_path(p, step, "export") if step is not None else ""),
             "sidecar": _path(p, step, "sidecar") if step is not None else "", **where}
@@ -1274,7 +1276,8 @@ def export_result(project: str, result: str, format: Literal["png", "jpg", "tif"
     p = _project(project)
     s = service.find_step(p, result)
     stem = ed.result_stem(p, s, format, variant, table)
-    target, where = ed.resolve_target(file, ed.default_folder(p), stem, ed.EXT[format])
+    target, where = ed.resolve_target(file, ed.default_folder(p), stem, ed.EXT[format],
+                                      ed.project_exports_folder(p))
     if format in ("csv", "xlsx"):
         e = panel_ops.export_table(p, result, format, str(target), table)
     else:
@@ -1570,9 +1573,13 @@ def crack_overlay(project: str, map_id: str | None = None, show: bool = True,
     edit_annotations or on the Crack tab) on the EBSD map view; display only, the open EBSD tab redraws. Returns the
     view."""
     from . import viewstate  # noqa: PLC0415
+    from .annotations import load_annotations  # noqa: PLC0415
 
     p = _project(project)
     v = viewstate.get_view(p, map_id, tab)
+    if show and not any(a.type == "crack" for a in load_annotations(p, v["map_id"])):
+        raise ValueError(f"No crack path is drawn on map {v['map_id']} yet, so there is nothing to show. Draw one "
+                         "first: edit_annotations with an item of type 'crack' (xy in um), or on the Crack tab.")
     ov = [o for o in v["overlays"] if o != "crack"] + (["crack"] if show else [])
     return viewstate.set_view(p, v["map_id"], v["tab"], None, ov, None, None, None, None, None, None)
 

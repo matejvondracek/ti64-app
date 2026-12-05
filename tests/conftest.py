@@ -1,9 +1,14 @@
-"""Shared fixtures. Data live in data/test (git-ignored); tests that need them skip when missing.
+"""Shared fixtures. Test maps, crops and stitch tiles live in data/test (git-ignored); all other measurement data in
+the read-only data folder (paths.data_dir, TI64_DATA_DIR; G:/SEM_data in the box) and are found with find_data() /
+data_files(). Tests that need missing data skip naming the missing file; they never write next to the data.
 
 Crops are made with:  python scripts/make_crops.py   (300: unit tests, 1000: reconstruction tests)
 """
 from __future__ import annotations
 
+import fnmatch
+import functools
+import sys
 from pathlib import Path
 
 import pytest
@@ -19,6 +24,58 @@ def _one(folder: Path, pattern: str) -> Path:
     if not hits:
         pytest.skip(f"test data missing: {folder / pattern} (git-ignored; see docs/data_audit.md)")
     return hits[0]
+
+
+# ---- measurement data outside the repo (read-only; G:\SEM_data in the box): <data_dir>/<sample>/EBSD, /SE_BSE ---------
+def data_root() -> Path | None:
+    """paths.data_dir of the settings (TI64_DATA_DIR overrides it); None when not set or not reachable."""
+    from ti64app.settings import data_dir
+
+    d = data_dir()
+    return d if d is not None and d.is_dir() else None
+
+
+@functools.lru_cache(maxsize=None)
+def _listing(sample: str) -> tuple[Path, ...]:
+    """Every file under <data_dir>/<sample>, listed once per session (the data drive is an HDD)."""
+    root = data_root()
+    if root is None or not (root / sample).is_dir():
+        return ()
+    return tuple(sorted(p for p in (root / sample).rglob("*") if p.is_file()))
+
+
+def data_files(sample: str, pattern: str) -> list[Path]:
+    """Files of <data_dir>/<sample> whose path relative to the sample folder matches `pattern` (fnmatch, case
+    ignored, '*' also crosses folders), e.g. data_files('JU04', 'EBSD/*Area 1*_Rescan.ang'). Empty list when the data
+    are not there (safe at collection time)."""
+    base = (data_root() or Path(".")) / sample
+    pat = pattern.lower()
+    return [p for p in _listing(sample) if fnmatch.fnmatch(p.relative_to(base).as_posix().lower(), pat)
+            or fnmatch.fnmatch(p.name.lower(), pat)]
+
+
+def find_data(sample: str, *patterns: str) -> Path:
+    """The first existing file for `patterns`, tried in order: the first pattern is the file the test was written for,
+    the others are equivalent files that exist (several originals were lost on 2026-12-04, CLAUDE.md). Skips the test
+    naming the exact missing file when none exists."""
+    for pat in patterns:
+        hits = data_files(sample, pat)
+        if hits:
+            return hits[0]
+    root = data_root()
+    where = (root / sample) if root else "paths.data_dir / TI64_DATA_DIR (not set or not reachable)"
+    alt = f" (no equivalent either: {', '.join(patterns[1:])})" if len(patterns) > 1 else ""
+    pytest.skip(f"missing data: {sample}/{patterns[0]} not found in {where}{alt}")
+
+
+def sample_folder(sample: str, sub: str = "") -> Path:
+    """<data_dir>/<sample>/<sub>, or skip naming it."""
+    root = data_root()
+    f = (root / sample / sub) if root else None
+    if f is None or not f.is_dir():
+        pytest.skip(f"missing data: folder {sample}/{sub} not found in "
+                    f"{root or 'paths.data_dir / TI64_DATA_DIR (not set or not reachable)'}")
+    return f
 
 
 @pytest.fixture(params=MAPS)
@@ -42,23 +99,75 @@ def full_map(request) -> Path:
 
 
 def pytest_collection_modifyitems(config, items):
-    """Skip tests whose data are not available: marker up2 (the .up2 pattern files) and marker hough (the original
-    Hough-indexed JU04_area*.ang exports; the restored JU04 maps are reindexed). TI64_RUN_UP2=1 / TI64_RUN_HOUGH=1
-    run them again."""
-    import os
+    """Tests marked matlab are skipped where MATLAB cannot run (Sandboxie box, TI64_NO_MATLAB=1); the user runs them
+    outside the box with `scripts/run_tests.py matlab`. Data tests skip through find_data() naming the missing file."""
+    from ti64app.backends.matlab_backend import in_sandboxie, matlab_blocked_reason
 
-    for marker, env in (("up2", "TI64_RUN_UP2"), ("hough", "TI64_RUN_HOUGH")):
-        if os.environ.get(env) == "1":
-            continue
-        skip = pytest.mark.skip(reason=f"{marker} tests skipped (set {env}=1 to run them)")
+    if matlab_blocked_reason():
+        why = MATLAB_BOX_SKIP if in_sandboxie() else f"MATLAB not available ({matlab_blocked_reason()})"
+        skip_m = pytest.mark.skip(reason=why)
         for item in items:
-            if marker in item.keywords:
-                item.add_marker(skip)
+            if "matlab" in item.keywords:
+                item.add_marker(skip_m)
+
+
+MATLAB_BOX_SKIP = "MATLAB not available in the box - run outside"
+
+
+@pytest.fixture(autouse=True)
+def _matlab_engine_guard(request, monkeypatch):
+    """Only tests marked matlab may start the MATLAB engine (they are skipped in the Sandboxie box and run outside with
+    `scripts/run_tests.py matlab`). Any other test that reaches MatlabBackend.engine() fails here with a clear
+    message instead of starting MATLAB, waiting for a licence or hanging."""
+    if request.node.get_closest_marker("matlab") is not None:
+        return
+    from ti64app.backends.matlab_backend import MatlabBackend
+
+    def refuse(*_a, **_k):
+        pytest.fail(f"{request.node.nodeid} tries to start the MATLAB engine but is not marked matlab. Add "
+                    "@pytest.mark.matlab (MATLAB tests run outside the box: scripts/run_tests.py matlab), or set "
+                    "TI64_NO_MATLAB=1 in the test if it checks the 'MATLAB unavailable' path.", pytrace=False)
+
+    monkeypatch.setattr(MatlabBackend, "engine", refuse)
+    monkeypatch.setattr(MatlabBackend, "_start", refuse)
+    if request.config.getoption("--find-matlab-tests"):
+        # behave as outside the box (MATLAB installed, mtex_path set), so tests that would start the engine there
+        # reach the guard here too; TI64_NO_MATLAB / a missing mtex_path set by a test still count
+        from ti64app.backends import matlab_backend as mb
+
+        monkeypatch.setattr(mb, "in_sandboxie", lambda: False)
+        monkeypatch.setattr(mb, "engine_package_problem", lambda: "")   # never import the real 'matlab' in the box
+        # some backend methods import the 'matlab' package before they reach engine() (load_ebsd, _num, _mat); in
+        # the box that loads MATLAB's DLLs and kills the process (0xC0000005): the import is refused like engine()
+        if "matlab" not in sys.modules:
+            monkeypatch.setattr(sys, "meta_path", [_RefuseMatlabImport(refuse)] + sys.meta_path)
+
+
+class _RefuseMatlabImport:
+    """meta_path finder that fails the test on `import matlab` / `import matlab.engine` (discovery mode only)."""
+
+    def __init__(self, refuse) -> None:
+        self.refuse = refuse
+
+    def find_spec(self, name, path=None, target=None):
+        if name == "matlab" or name.startswith("matlab."):
+            self.refuse()
+        return None
+
+
+def pytest_addoption(parser):
+    parser.addoption("--find-matlab-tests", action="store_true",
+                     help="behave as outside the box in unmarked tests, so every test that would start the MATLAB "
+                          "engine there fails on the MATLAB guard (finds missing matlab markers inside the box)")
 
 
 @pytest.fixture
 def up2_file() -> Path:
-    return _one(DATA, "*.up2")
+    """A real .up2 pattern file (only its header and a few patterns are read): the DED map in the data folder, else
+    any JU04 one."""
+    root = data_root()
+    hits = sorted(root.glob("*.up2")) if root else []
+    return hits[0] if hits else find_data("JU04", "EBSD/*.up2")
 
 
 @pytest.fixture(autouse=True)

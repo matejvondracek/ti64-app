@@ -35,8 +35,11 @@ def fake_claude(tmp_path, monkeypatch):
 def test_server_tools_and_allowed_subset():
     tools = cc._server_tools()
     assert len(tools) > 40 and set(cc.TOOLS_ALLOWED) <= set(tools)
-    for t in ("remove_file", "rename_project", "run_operation", "set_figure_settings", "run_recipe"):
+    for t in ("remove_file", "rename_project", "run_operation", "run_recipe"):
         assert t in tools and t not in cc.TOOLS_ALLOWED
+    # fix 6.8.5 item 11: settings / backend changes are offered to the panel, but always asked first (D43)
+    for t in ("set_figure_settings", "set_backend", "manage_export"):
+        assert t in cc.TOOLS_ALLOWED and t in cc.TOOLS_ASK
 
 
 def test_launch_only_ti64_tools_plan_login(project, fake_claude):

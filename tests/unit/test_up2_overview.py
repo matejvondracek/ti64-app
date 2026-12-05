@@ -9,7 +9,6 @@ import pytest
 from ti64app.io import up2
 from ti64app.modules import up2_overview as uo
 
-pytestmark = pytest.mark.up2
 
 
 def _write_up2(path, n_cols, n_rows, w=12, h=10, hexgrid=False, seed=0):

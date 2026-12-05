@@ -82,8 +82,8 @@ def test_export_native_and_scale(xchain):
     s = service.run(xchain, "export.map", {"map_id": MAP, "overlays": ["hagb", "crack"]})
     f, side = _files(xchain, s)
     with Image.open(f) as im:            # fix 6.8.3 item 4: native = square pixels of one step (true aspect)
-        assert im.size == (1001, 867) and im.mode == "RGB"
-    assert side["image_px"] == [1001, 867] and side["pixel_size_um"] == pytest.approx([0.2, 0.2], abs=1e-6)
+        assert im.size == (1000, 866) and im.mode == "RGB"     # pixel centres inside the map (fix 6.8.5+6)
+    assert side["image_px"] == [1000, 866] and side["pixel_size_um"] == pytest.approx([0.2, 0.2], abs=1e-6)
     sr = service.run(xchain, "export.map", {"map_id": MAP, "mode": "raw", "name": "raw"})
     _fr, sider = _files(xchain, sr)
     assert sider["image_px"] == [1000, 1000] and sider["pixel_size_um"][0] == pytest.approx(0.2, abs=1e-6)

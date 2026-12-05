@@ -193,8 +193,10 @@ HEXAGON_MIN_SCREEN_PX = 8      # the viewer draws true hexagons when a cell is >
 
 
 def centre_count(length_um: float, p: float) -> int:
-    """Pixels of size p whose centres lie inside a length starting at a pixel edge: round(length / p), at least 1."""
-    return max(1, int(math.floor(length_um / p + 0.5 + EPS)))
+    """Pixels of size p whose centres lie strictly inside a length starting at a pixel edge, at least 1. A centre ON
+    the far edge does not count (fix 6.8.5+6): a JU02 crop of 200.1 um at 0.2 um gave 1001 columns whose last centre
+    sat on the map's right edge, i.e. a background-only column at the right of native exports."""
+    return max(1, int(math.ceil(length_um / p - 0.5 - EPS)))
 
 
 def hexagon_grid(L: CellLayout, scale: int, roi: tuple[float, float, float, float] | None = None) -> PixelGrid:

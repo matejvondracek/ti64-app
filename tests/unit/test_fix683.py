@@ -311,8 +311,13 @@ def test_scratch_repair_step_undo_and_matlab(loaded):
     service.undo(p)
     service.undo(p)
     assert current_map_step(p.recipe().steps, MID).id == before.id
+
+
+@pytest.mark.matlab
+def test_scratch_repair_not_in_matlab(loaded):
     with pytest.raises(Exception, match="not available in the matlab backend|unavailable"):
-        service.run(p, "ebsd.scratch_repair", {"map_id": MID, "polyline": line, "width_um": 2.0}, backend="matlab")
+        service.run(loaded[0], "ebsd.scratch_repair", {"map_id": MID, "polyline": [(10.0, 10.0), (50.0, 40.0)],
+                                                       "width_um": 2.0}, backend="matlab")
 
 
 @pytest.mark.anyio

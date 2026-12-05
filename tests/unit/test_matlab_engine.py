@@ -13,6 +13,8 @@ import pytest
 from ti64app.backends import matlab_backend as mb
 from ti64app.backends.base import EngineRestarted
 
+pytestmark = pytest.mark.matlab      # starts (mocked or real) engines: outside the box only (CLAUDE.md)
+
 
 # ---- fake matlab.engine --------------------------------------------------------------------------
 class EngineError(Exception):

@@ -1,7 +1,7 @@
 """Phase 6.6 fix 5, items 1, 3, 4 and 14 on the real maps (slow; both backends, MATLAB when available).
 
 Probe point of JU04_area4 (row 86, column 305, 0-based, hex grid), checked against the OIM Analysis status bar
-(data/reference/JU04/JU04_area4_OIM_IPF.jpg): Euler (147.4, 34.1, 98.4) deg, x,y 61.00,14.90 um, IQ 78013.4,
+(JU04_area4_OIM_IPF.jpg, lost with the Hough export on 2026-12-04): Euler (147.4, 34.1, 98.4) deg, x,y 61.00,14.90 um, IQ 78013.4,
 CI 0.436, crystal direction [5 -2 -3 7] || A3. docs/orientation_check.md.
 """
 from __future__ import annotations
@@ -11,12 +11,12 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from tests.conftest import data_files, find_data
 from ti64app import frame
 from ti64app.backends import get_backend
 from ti64app.backends.base import LoadParams
 
 REPO = Path(__file__).resolve().parents[2]
-ANG4 = next((REPO / "data" / "JU04").rglob("JU04_area4.ang"), REPO / "data" / "JU04" / "EBSD" / "JU04_area4.ang")
 I_PROBE = 43 * 1501 + 43 * 1500 + 305           # rows alternate NCOLS_ODD 1501 / NCOLS_EVEN 1500
 EULER_FILE = (2.57265, 0.59602, 1.71747)
 
@@ -32,12 +32,13 @@ def _backend(name):
 
 @pytest.fixture(scope="module", params=["pymtex", pytest.param("matlab", marks=pytest.mark.matlab)])
 def area4(request):
-    if not ANG4.is_file():
-        pytest.skip("data/JU04/EBSD/JU04_area4.ang missing (git-ignored)")
+    # the probe values are of the original Hough export (the reindexed Rescan map has other orientations): no
+    # equivalent file, so the probe tests skip naming it while it is missing
+    ang4 = find_data("JU04", "EBSD/JU04_area4.ang")
     be = _backend(request.param)
-    h = be.load_ebsd(LoadParams(file=ANG4, input_state="raw", setting=2, phase_names={1: "Ti (alpha)"}))
+    h = be.load_ebsd(LoadParams(file=ang4, input_state="raw", setting=2, phase_names={1: "Ti (alpha)"}))
     d = be.get_ebsd(h)
-    yield be, h, d
+    yield be, h, d, ang4
     be.release(h)
 
 
@@ -54,13 +55,12 @@ def _hex_invariants(v):
     return np.degrees(np.arccos(abs(v[2]))), min(ph, 60 - ph)
 
 
-@pytest.mark.hough
 def test_probe_point_matches_oim(area4):
-    be, h, d = area4
+    be, h, d, ang4 = area4
     i = I_PROBE
     assert (d.x[i], round(float(d.y[i]), 4)) == (61.0, 14.8956)
     assert d.props["iq"][i] == pytest.approx(78013.4) and d.props["ci"][i] == pytest.approx(0.436)
-    e = frame.file_euler(ANG4)
+    e = frame.file_euler(ang4)
     assert np.allclose(e[i], EULER_FILE)
     assert np.allclose(np.degrees(e[i]), (147.4, 34.1, 98.4), atol=0.06)            # OIM status bar
     # the backend holds the file orientation rotated by the setting-2 rotation (180 deg about (1,-1,0))
@@ -68,14 +68,13 @@ def test_probe_point_matches_oim(area4):
     assert np.allclose(np.degrees(frame.quat2euler(d.quat[i])), (302.598, 145.851, 278.404), atol=0.01)
 
 
-@pytest.mark.hough
 def test_crystal_frame_x_parallel_a(area4):
     """Item 3: the .ang says 'a || x, c* || z'; both backends load X||a. The crystal direction || A3 of the probe
     matches OIM's [5 -2 -3 7] with X||a; X||a* (30 deg about c) does not."""
-    be, h, d = area4
+    be, h, d, ang4 = area4
     from ti64app.io.ang import read_header
 
-    assert frame.check_alignment(read_header(ANG4).fields.get("CartesianAlignment")) is None
+    assert frame.check_alignment(read_header(ang4).fields.get("CartesianAlignment")) is None
     assert any("X||a" in v and "X||a*" not in v for v in d.alignment.values()), d.alignment
     a, c = 2.943, 4.698
     U, V, T, W = 5, -2, -3, 7
@@ -91,10 +90,9 @@ def test_crystal_frame_x_parallel_a(area4):
 
 
 @pytest.mark.parametrize("app_axis,oim_axis", [((1, 0, 0), (0, 1, 0)), ((0, 1, 0), (1, 0, 0)), ((0, 0, 1), (0, 0, 1))])
-@pytest.mark.hough
 def test_ipf_colour_of_probe_equals_oim_axis(area4, app_axis, oim_axis):
     """Item 4: IPF-X of the app = OIM IPF along A2, IPF-Y = along A1, IPF-Z = along A3 (TSL key, probe point)."""
-    be, h, d = area4
+    be, h, d, _ang4 = area4
     got = be.ipf_colors(h, "Ti (alpha)", "ipfTSLKey", app_axis)[I_PROBE]
     q_file = frame.euler2quat(*EULER_FILE)[None, :]                     # the orientation as OIM has it (A1 A2 A3)
     want = be.ipf_colors_quat(h, "Ti (alpha)", q_file, "ipfTSLKey", oim_axis)[0]
@@ -105,8 +103,9 @@ def test_ipf_colour_of_probe_equals_oim_axis(area4, app_axis, oim_axis):
     assert np.abs(got - other).max() > 0.05
 
 
-# ---- item 14: every .ang in data/ draws IPF, phase, KAM and grains in both backends ---------------------------------
-ANGS = sorted(f for f in (REPO / "data").rglob("*.ang") if "crops" not in f.parts)
+# ---- item 14: every .ang (data folder + data/test) draws IPF, phase, KAM and grains in both backends ------------------
+ANGS = sorted(f for s in ("JU02", "JU04", "JU05", "JU06", "JU07") for f in data_files(s, "EBSD/*.ang")) + \
+    sorted((REPO / "data" / "test").glob("*.ang"))
 
 
 def _head_crop(src: Path, dst: Path, n_rows: int = 120) -> Path:

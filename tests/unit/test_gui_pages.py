@@ -74,7 +74,8 @@ async def test_ebsd_tab_reconstruction_and_figure(crop300_ju02):
         assert user.find(marker="mtab_beta").elements.pop().visible
         await user.should_see(marker="map_viewer", retries=200)
         assert Project.open(p.root).gui_state()["mtab"]["JU02_c300"] == "beta"
-        assert Project.open(p.root).gui_state()["overlays"]["JU02_c300"]["beta"] == ["beta_gb"]
+        # the prior-beta GB overlay is off by default (fix 6.8.5 items 14-16, D43): switched on in Overlays
+        assert Project.open(p.root).gui_state()["overlays"]["JU02_c300"]["beta"] == []
         user.find(marker="rtab_results").click()
         await user.should_see("merge sweep")
         await user.should_see(marker="recon_summary")

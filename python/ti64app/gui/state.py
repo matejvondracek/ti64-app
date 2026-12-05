@@ -148,7 +148,8 @@ def plain_error(e: BaseException) -> str:
         lines = [ln for ln in msg.splitlines() if ln and not ln.startswith(("For further", " "))]
         return "Invalid value: " + "; ".join(lines[1:3] or lines[:1])
     if type(e).__name__ == "BackendUnavailable":
-        return msg + " (choose another backend in Settings)"
+        alt = "pymtex" if "matlab" in msg.lower() else "another backend"
+        return msg + f" Switch to {alt} in Settings (gear icon, top right) > Analysis backend."
     return msg[:400]
 
 

@@ -1,25 +1,21 @@
-"""Phase 6.6 fix 4 on the real data (slow; data/JU04, data/JU06 are git-ignored, tests skip without them):
-APEX phase names in both backends, PRIAS exports, hex .up2 with padding patterns + scan-ID pairing."""
+"""Phase 6.6 fix 4 on the real data (slow; JU04 / JU06 in the read-only data folder, G:/SEM_data in the box; tests
+skip naming the missing file): APEX phase names in both backends, PRIAS exports, hex .up2 with padding patterns +
+scan-ID pairing. Since 2026-12-04 the original Hough exports JU04_area1-4.ang and their PRIAS exports are lost; the
+.up2 files pair with the reindexed 'MVH1_JU04_Area n_OIM Map n_Rescan.ang' maps (same scan ID)."""
 from __future__ import annotations
 
 import json
-from pathlib import Path
 
 import numpy as np
 import pytest
 
+from tests.conftest import data_files, find_data
 from ti64app.io import prias, up2
 
 pytestmark = pytest.mark.slow
-REPO = Path(__file__).resolve().parents[2]
-NEW = sorted((REPO / "data" / "JU04").rglob("*.ang")) + sorted((REPO / "data" / "JU06").rglob("*.ang"))
-SMALL = [f for f in NEW if f.stat().st_size < 40e6]          # JU04_area1/2, JU06_* (area3/4 only in the script run)
-UP2 = {"Area 1": "JU04_area1.ang", "Area 2": "JU04_area2.ang"}
-
-
-def _need(files):
-    if not files:
-        pytest.skip("data/JU04 / data/JU06 missing (git-ignored)")
+NEW = data_files("JU04", "EBSD/*.ang") + data_files("JU06", "EBSD/*.ang")
+SMALL = [f for f in NEW if f.stat().st_size < 40e6]          # JU04 Area 1/2, JU06_* (Area 3/4 only in the script run)
+UP2 = {"Area 1": "MVH1_JU04_Area 1_OIM Map 1_Rescan.ang", "Area 2": "MVH1_JU04_Area 2_OIM Map 2_Rescan.ang"}
 
 
 @pytest.mark.parametrize("backend", ["pymtex", pytest.param("matlab", marks=pytest.mark.matlab)])
@@ -63,13 +59,12 @@ def test_phase_numbers_same_in_both_backends(project):
     from ti64app.backends.base import LoadParams
     from ti64app.phases import for_file, load_names
 
-    files = [f for f in SMALL if f.stem in ("JU04_area2", "JU06_tensile")]
-    _need(files)
+    files = [find_data("JU04", "EBSD/*Area 2*_Rescan.ang"), find_data("JU06", "EBSD/JU06_tensile.ang")]
     m = get_backend("matlab")
     if not m.is_available():
         pytest.skip(m.unavailable_reason())
     for f in files:
-        lp = LoadParams(file=f, input_state="raw", phase_names=load_names(for_file(f)))
+        lp = LoadParams(file=f, input_state="raw", phase_names=load_names(for_file(f)))      # one- and two-phase
         a = get_backend("pymtex").get_ebsd(get_backend("pymtex").load_ebsd(lp))
         b = m.get_ebsd(m.load_ebsd(lp))
         assert a.phase_names == b.phase_names
@@ -80,7 +75,8 @@ def test_phase_numbers_same_in_both_backends(project):
 def test_prias_exports_match_their_maps(ang):
     files = prias.find_files(ang)
     if not files:
-        pytest.skip(f"no PRIAS export for {ang.name}")
+        pytest.skip(f"missing data: no PRIAS export <map>_prias.txt next to {ang.name} (no PRIAS export "
+                    "exists in the data folder since 2026-12-04)")
     for f in files:
         c = prias.check(f, ang)
         assert c["ok"], c["message"]
@@ -97,8 +93,7 @@ def test_up2_hex_padding_and_pairing(area, tmp_path):
     from ti64app.modules import up2_overview as uo
     from ti64app.modules import up2_pair as pr
 
-    f = next(iter((REPO / "data" / "JU04").rglob(f"*{area}*.up2")), None)
-    _need([f] if f else [])
+    f = find_data("JU04", f"EBSD/*{area}*.up2")
     h = up2.read_header(f)
     assert h.hex_grid and h.extra_patterns and h.size_ok and h.n_patterns == h.n_rows * h.n_cols
     pair = pr.paired(None, f)
@@ -106,7 +101,7 @@ def test_up2_hex_padding_and_pairing(area, tmp_path):
     from ti64app.io.ang import read_header
 
     assert read_header(pair.ang).n_points == h.n_points
-    ov = uo.compute(f, tmp_path, 2)
+    ov = uo.compute(f, tmp_path, 2)                         # cache and outputs in tmp_path, never next to the data
     c = pr.compare(ov, pair)
     assert c["shift"] == (0, 0) and c["r"] > 0.3, c
     bad = dataclasses.replace(h, extra_patterns=False)        # the old reader: n_cols - 1 patterns per short row
@@ -126,8 +121,7 @@ def test_up2_padding_at_end_full_resolution(tmp_path):
     from ti64app.modules import up2_overview as uo
     from ti64app.modules import up2_pair as pr
 
-    f = next(iter((REPO / "data" / "JU04").rglob("*Area 2*.up2")), None)
-    _need([f] if f else [])
+    f = find_data("JU04", "EBSD/*Area 2*.up2")
     pair = pr.paired(None, f)
     c = pr.compare(uo.compute(f, tmp_path, 1), pair)
     assert c["odd"] > c["even"] - 0.03, c

@@ -199,9 +199,12 @@ def test_scratch_band_preview_and_crack_overlay(loaded, monkeypatch):
     out = m.scratch_band_preview(project="x", map_id=MID, polyline=[(5, 5), (50, 40)], width_um=4)
     info = json.loads(out[0].text)
     assert info["n_band"] > 0 and out[1].data[:4] == b"\x89PNG"
-    v = m.crack_overlay(project="x", map_id=MID, show=True)
-    assert "crack" in v["overlays"]
-    assert "crack" not in m.crack_overlay(project="x", map_id=MID, show=False)["overlays"]
+    with pytest.raises(ValueError, match="No crack path is drawn"):          # nothing to show yet: a plain message
+        m.crack_overlay(project="x", map_id=MID, show=True)
+    m.edit_annotations(project="x", map_id=MID, add=[m.AnnotationIn(type="crack", xy=[(5, 5), (30, 20), (50, 40)])])
+    v = m.crack_overlay(project="x", map_id=MID, show=True)            # set_view's result: {view, notes}
+    assert "crack" in v["view"]["overlays"]
+    assert "crack" not in m.crack_overlay(project="x", map_id=MID, show=False)["view"]["overlays"]
 
 
 def test_refresh_stale(loaded):

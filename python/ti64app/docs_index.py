@@ -22,16 +22,29 @@ def pages() -> dict[str, Path]:
     return out
 
 
+_SUMMARY = re.compile(r"^\s*(?:<details[^>]*>\s*)?<summary>(.*?)</summary>", re.IGNORECASE)
+
+
 def _sections(text: str) -> list[tuple[int, int, str]]:
-    """(line number from 0, level, heading) of the markdown headings."""
+    """(line number from 0, level, heading) of the markdown headings. A collapsed block's <summary> line
+    (<details><summary>Implementation: ...</summary>) counts as a heading one level below the heading it is under,
+    so read_docs / search find the collapsed parts like any other section (fix 6.8.5+6)."""
     out = []
     in_code = False
+    level = 1
     for i, line in enumerate(text.splitlines()):
         if line.startswith("```"):
             in_code = not in_code
-        m = None if in_code else re.match(r"^(#{1,6})\s+(.*\S)", line)
+        if in_code:
+            continue
+        m = re.match(r"^(#{1,6})\s+(.*\S)", line)
         if m:
-            out.append((i, len(m.group(1)), m.group(2)))
+            level = len(m.group(1))
+            out.append((i, level, m.group(2)))
+            continue
+        s = _SUMMARY.match(line)
+        if s and s.group(1).strip():
+            out.append((i, min(level + 1, 7), re.sub(r"<[^>]+>", "", s.group(1)).strip()))
     return out
 
 
@@ -91,6 +104,8 @@ def read(page: str, section: str | None = None, start_line: int = 1, max_lines: 
             raise KeyError(f"no section {section!r} in {page}; sections: {[h for _, _, h in secs][:80]}")
         lo, lv = secs[k][0], secs[k][1]
         hi = next((j for j, l2, _ in secs[k + 1:] if l2 <= lv), len(lines))
+        if _SUMMARY.match(lines[lo]):                     # a collapsed block ends at its </details>
+            hi = next((j + 1 for j in range(lo, hi) if "</details>" in lines[j].lower()), hi)
     a = lo + max(0, start_line - 1)
     b = min(hi, a + max_lines)
     text = "\n".join(lines[a:b])

@@ -1,6 +1,7 @@
 """SEM stitching on the real JEOL JSM-IT500HR images (git-ignored; skipped when missing):
 data/test/stitch (8 stage positions x BSE "BED-C" + SE "SED", 2560 x 2048 .bmp, 5000x, 10 nm/px) and the data-bar
-crop at all three resolutions on data/JU04-JU06. Stitching runs are marked slow."""
+crop at all three resolutions on the JU04-JU06 SEM images of the read-only data folder (<sample>/SE_BSE, G:/SEM_data in
+the box). Stitching runs are marked slow."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -10,12 +11,12 @@ import pytest
 import tifffile
 from PIL import Image
 
+from tests.conftest import data_files, sample_folder
 from ti64app.io import bse as bse_io
 from ti64app.modules import jeol_strip, stitching
 
 REPO = Path(__file__).resolve().parents[2]
 STITCH = REPO / "data" / "test" / "stitch"
-JU = [REPO / "data" / d for d in ("JU04", "JU05", "JU06")]
 EXPECTED_STRIP = {1280: 64, 2560: 128, 5120: 256}
 
 
@@ -59,9 +60,11 @@ def test_strip_detection_confirms_txt(tiles):
 
 
 def test_crop_at_three_resolutions():
-    files = [f for d in JU if d.is_dir() for f in d.rglob("*.bmp")]
+    # images whose .txt was lost on 2026-12-04 (e.g. JU06 9556 SED) have no data-bar height to compare with
+    # every JEOL image of the samples: the 1280 px ones are the EBSD positioning images (JU06/EBSD/EBSD positioning)
+    files = [f for s in ("JU04", "JU05", "JU06") for f in data_files(s, "*.bmp") if f.with_suffix(".txt").is_file()]
     if not files:
-        pytest.skip("data/JU04-JU06 missing (git-ignored)")
+        sample_folder("JU04", "SE_BSE")
     seen: dict[int, set] = {}
     checked_detect = set()
     for f in files:
@@ -178,10 +181,8 @@ def test_bse_and_se_mosaics_align(stitched):
 @pytest.mark.slow
 def test_stage_x_sign_from_ju05_overview():
     """The JU05 50x overview (stage moved along X only, same stage rotation) confirms +stage X -> -col."""
-    folder = REPO / "data" / "JU05"
-    if not folder.is_dir():
-        pytest.skip("data/JU05 missing")
-    tl = [t for t in stitching.scan(files=sorted(folder.glob("*BED*.bmp")))
+    sample_folder("JU05", "SE_BSE")
+    tl = [t for t in stitching.scan(files=data_files("JU05", "SE_BSE/*BED*.bmp"))
           if t.magnification == 50 and t.width == 2560 and t.stage_rotation_deg == pytest.approx(241.12)]
     if len(tl) < 2:
         pytest.skip("JU05 50x tiles not found")

@@ -19,6 +19,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 import traceback
 import urllib.request
@@ -29,12 +30,49 @@ REPO = Path(__file__).resolve().parents[1]
 DATA = REPO / "data" / "test"
 
 
+def safe_work_folder(path: str | Path) -> Path:
+    """A folder the screenshot scripts may EMPTY: only inside the repo (not the repo itself, data/, python/, tests/,
+    docs/, scripts/) or inside the temp folder. Anything else (G:\\, the user's folders) stops the script."""
+    p = Path(path).resolve()
+    tmp = Path(tempfile.gettempdir()).resolve()
+    protected = [REPO / d for d in ("data", "python", "tests", "docs", "scripts", "matlab", "reports", "logs")]
+    inside_repo = p.is_relative_to(REPO) and p != REPO
+    if (not inside_repo and not (p.is_relative_to(tmp) and p != tmp)) or any(p.is_relative_to(d) for d in protected):
+        raise SystemExit(f"refusing to empty {p}: --out / --work must be a folder inside the repo (e.g. projects/...) "
+                         f"or inside the temp folder {tmp}, never data/ or a folder outside")
+    return p
+
+
+def empty_folder(path: str | Path) -> Path:
+    """Delete and recreate a work / output folder after safe_work_folder() allowed it."""
+    p = safe_work_folder(path)
+    if p.exists():
+        shutil.rmtree(p)
+    p.mkdir(parents=True)
+    return p
+
+
+def open_dialog_text(page) -> str:
+    """Title / first text of the open dialog ('' when none is open)."""
+    d = page.locator(".q-dialog:visible").last
+    if not page.locator(".q-dialog:visible").count():
+        return ""
+    try:
+        return " ".join(d.inner_text(timeout=2000).split())[:160]
+    except Exception:  # noqa: BLE001
+        return "(a dialog)"
+
+
 class Run:
     def __init__(self, page, out: Path, mock: Path) -> None:
         self.page, self.out, self.mock, self.n, self.failed = page, out, mock, 0, []
         self.logs: list[str] = []
         page.on("console", lambda m: m.type == "error" and self.logs.append(f"console: {m.text}"))
         page.on("pageerror", lambda e: self.logs.append(f"pageerror: {e}"))
+        # 'Was this map re-indexed with spherical indexing?' opens by itself when a re-indexed map is opened and is
+        # persistent (Escape does not close it): answer 'Not sure' (no label) whenever it appears, before any action
+        page.add_locator_handler(page.locator('[data-testid="indexing_dialog"]'),
+                                 lambda: mark(page, "indexing_unsure").click())
 
     def shot(self, name: str, full: bool = False) -> None:
         self.n += 1
@@ -45,8 +83,20 @@ class Run:
     def step(self, name: str, fn) -> None:
         print(f"- {name}")
         try:
+            # a dialog left open by an earlier step blocks every click (60 s each): close it, else fail at once
+            for _ in range(3):
+                if not self.page.locator(".q-dialog:visible").count():
+                    break
+                self.page.keyboard.press("Escape")
+                self.page.wait_for_timeout(400)
+            left = open_dialog_text(self.page)
+            if left:
+                raise RuntimeError(f"a dialog is still open before this step and blocks it: {left!r}")
             fn()
         except Exception as e:  # noqa: BLE001
+            dlg = open_dialog_text(self.page)
+            if dlg and "still open" not in str(e):
+                e = RuntimeError(f"{type(e).__name__} while a dialog was open: {dlg!r} ({str(e).splitlines()[0]})")
             self.failed.append(f"{name}: {type(e).__name__}: {e}")
             traceback.print_exc()
             try:
@@ -95,6 +145,32 @@ def choose(page, testid: str, option: str) -> None:
     page.wait_for_timeout(300)
 
 
+def wait_file(page, target: Path, timeout_s: float = 300) -> None:
+    """Wait until an export has written `target` ('Exported' alone also matches the dialog's 'Exported extent');
+    fail at once with the app's message when it refuses ('Not exported: ...', e.g. an unusable folder)."""
+    t0 = time.time()
+    while time.time() - t0 < timeout_s:
+        if target.is_file():
+            return
+        refused = page.locator("text=/Not exported|Cannot save here/").locator("visible=true")
+        if refused.count() and not page.locator('[data-testid="apply_progress"]:visible').count():
+            raise AssertionError(f"export refused: {refused.first.inner_text()[:300]}")
+        page.wait_for_timeout(500)
+    raise AssertionError(f"export not written within {timeout_s:.0f} s: {target}")
+
+
+def ju04_bse() -> list[Path]:
+    """The JU04 BSE images (+ .txt) of the read-only data folder (paths.data_dir / TI64_DATA_DIR): <data>/JU04/SE_BSE."""
+    sys.path.insert(0, str(REPO / "python"))
+    from ti64app.settings import data_dir
+
+    d = data_dir()
+    if d is None or not (d / "JU04" / "SE_BSE").is_dir():
+        print(f"  JU04 SEM images not found ({d}/JU04/SE_BSE): the JU04 stitch screens are skipped")
+        return []
+    return [f for f in sorted((d / "JU04" / "SE_BSE").rglob("*BED-C*")) if f.suffix.lower() in (".bmp", ".txt")]
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--port", type=int, default=8095)
@@ -103,11 +179,7 @@ def main() -> int:
     ap.add_argument("--headed", action="store_true")
     ap.add_argument("--no-stitch", action="store_true", help="skip stitching (faster)")
     a = ap.parse_args()
-    out, work = Path(a.out), Path(a.work)
-    for d in (out, work):
-        if d.exists():
-            shutil.rmtree(d)
-        d.mkdir(parents=True)
+    out, work = empty_folder(a.out), empty_folder(a.work)
     crop = sorted((DATA / "crops").glob("*JU02*_crop1000.ang"))
     stitch = sorted((DATA / "stitch").glob("*.bmp")) + sorted((DATA / "stitch").glob("*.txt"))
     if not crop:
@@ -136,7 +208,7 @@ def main() -> int:
             page = br.new_page(viewport={"width": 1366, "height": 768})
             page.set_default_timeout(60_000)
             r = Run(page, out, mock)
-            ju04 = [f for f in sorted((REPO / "data" / "JU04").glob("*BED-C*")) if f.suffix.lower() in (".bmp", ".txt")]
+            ju04 = ju04_bse()                     # read in place from the data folder (never copied)
             up2 = next(iter(sorted(DATA.glob("*.up2"))), None)
             flow(r, page, base, work, crop[0], stitch, a.no_stitch, ju04, up2)
             # same screens at 1920 x 1080
@@ -260,6 +332,9 @@ def flow(r: Run, page, base: str, work: Path, crop: Path, stitch: list[Path], no
         page.wait_for_timeout(2500)
         r.shot("view_image")
         r.no_hscroll("view")
+        # a JEOL image shows the microscope info bar and no scale bar (fix 6.8.3): switch the scale bar on to move it
+        mark(page, "view_sbar").click()
+        page.wait_for_timeout(1200)
         lg = mark(page, "legend_scale_bar")
         box = lg.bounding_box()
         if box:
@@ -294,9 +369,15 @@ def flow(r: Run, page, base: str, work: Path, crop: Path, stitch: list[Path], no
         page.wait_for_timeout(2500)
         r.shot("ebsd_loaded_history_right")
         r.no_hscroll("ebsd")
-        inp(page, "cleanup_noise_max_void_px").fill("6")
-        inp(page, "cleanup_noise_max_void_px").blur()
-        mark(page, "run_cleanup").click()
+        # Cleanup: one Apply per operation (fix 6.8.5): open Cleanup > Void fill, change the size, Apply
+        if not mark(page, "sec_clean_void_fill").is_visible():
+            mark(page, "sec_cleanup").click()
+            page.wait_for_timeout(600)
+        mark(page, "sec_clean_void_fill").click()
+        page.wait_for_timeout(600)
+        inp(page, "clean_void_fill_max_void_px").fill("6")
+        inp(page, "clean_void_fill_max_void_px").blur()
+        mark(page, "run_clean_void_fill").click()
         wait_idle(page, 1000)
         page.wait_for_timeout(2000)
     r.step("EBSD load + cleanup", ebsd_load)
@@ -326,8 +407,10 @@ def flow(r: Run, page, base: str, work: Path, crop: Path, stitch: list[Path], no
     r.step("grains + overlay menu", grains_overlays)
 
     def legends_hex():
-        mark(page, "legend_btn_colorbar").click()
-        page.wait_for_timeout(600)
+        # only the legends the map has are offered (an IPF map has the IPF key and no colour bar, fix 6.8.5)
+        if mark(page, "legend_btn_colorbar").is_visible():
+            mark(page, "legend_btn_colorbar").click()
+            page.wait_for_timeout(600)
         mark(page, "legend_btn_ipf_key").click()
         page.wait_for_selector('[data-testid="legend_ipf_key"] img', timeout=120_000)
         page.wait_for_timeout(1500)
@@ -379,10 +462,8 @@ def flow(r: Run, page, base: str, work: Path, crop: Path, stitch: list[Path], no
         r.shot("export_dialog_8x_hex_tooltip")
         choose(page, "exp_mode", "4×")
         mark(page, "run_export").click()
-        page.wait_for_selector("text=Exported", timeout=300_000)
+        wait_file(page, target)
         r.shot("export_done")
-        if not target.is_file():
-            raise AssertionError(f"export not written: {target}")
         shutil.copy2(target, r.out / "export_result_JU02_4x_legends.png")
     r.step("export dialog", export)
 
@@ -476,7 +557,9 @@ def flow(r: Run, page, base: str, work: Path, crop: Path, stitch: list[Path], no
             page.mouse.move(b["x"] + b["width"] / 2 + 4, b["y"] + b["height"] / 2 + 2, steps=4)
             page.mouse.up()
         page.wait_for_timeout(500)
-        tiles.nth(0).click()
+        # JU05 holds 9771 twice (the relinked copy from "Find missing", shown as a possible repeat): the two tiles
+        # overlap, so the click lands on whichever is on top; either one is fine to select and lock
+        tiles.nth(0).click(force=True)
         mark(page, "st_lock").click()
         page.wait_for_timeout(300)
         mark(page, "st_all").click()
@@ -501,9 +584,7 @@ def flow(r: Run, page, base: str, work: Path, crop: Path, stitch: list[Path], no
         page.wait_for_timeout(500)
         r.shot("stitch_export_dialog")
         mark(page, "run_export").click()
-        page.wait_for_selector("text=Exported", timeout=300_000)
-        if not target.is_file():
-            raise AssertionError(f"mosaic export not written: {target}")
+        wait_file(page, target)
         mark(page, "st_tab_result").click()
         page.wait_for_timeout(800)
         mark(page, "st_view_BSE").click()

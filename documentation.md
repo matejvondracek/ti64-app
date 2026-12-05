@@ -1,392 +1,572 @@
-# Ti64 EBSD/BSE analysis app – documentation
+# Ti64 EBSD/BSE analysis app – user manual
 
-State after phase 6.6 and the fixes after the user test (2026-11-06). Details of decisions: `docs/decisions.md`; data facts:
-`docs/data_audit.md`; timings and RAM: `docs/performance.md`; reconstruction method (phase 3):
-`docs/beta_reconstruction_method.md`.
+This manual describes the app as it is now. The history of how it was built, phase by phase, is in the git log and
+in [docs/decisions.md](docs/decisions.md) (decisions D1–D44). Other reference pages:
+[docs/beta_reconstruction_method.md](docs/beta_reconstruction_method.md) (prior-β reconstruction method and the JU02
+reference results), [docs/data_audit.md](docs/data_audit.md) (facts about the test maps),
+[docs/orientation_check.md](docs/orientation_check.md) (reference frame checked against OIM Analysis) and
+[docs/performance.md](docs/performance.md) (timings and memory).
 
-## Purpose
+Implementation notes for programmers are folded away under each task or method: click a line
+"▶ Implementation: …" to open it.
 
-A local app for EBSD + BSE analysis of electron-beam-melted Ti-6Al-4V (alpha + retained beta):
-orientation and quality maps, cleanup, grains and grain boundaries, prior-beta reconstruction, and later
-grain-size statistics, 4-point-bending stress mapping and fatigue-crack analysis.
+## 1. What the app is for
 
-- One service layer, three front ends: a desktop app (NiceGUI in a pywebview window, for the user), MCP tools
-  (for Claude) and a CLI.
-- Two interchangeable analysis backends behind one interface, chosen in Settings:
-  **pymtex** (MTEX for Python 1.0.0, default) and **MATLAB R2025b + MTEX 7.2** (optional).
-  Each backend computes and draws its own figures; conformance tests check that both give the same numbers.
-- Every action is a recipe step in `projects/<name>/recipe.json` (parameters, inputs, outputs with
-  content hashes, backend, software versions), so any result can be replayed and checked.
+The app analyses EBSD maps and SEM (BSE / SE) images of electron-beam-melted Ti-6Al-4V with α and retained β:
+orientation and quality maps, cleanup, grains and grain boundaries, reconstruction of the prior-β grains, grain-size
+statistics, texture and the Young's modulus that follows from it, stitching of SEM images, and (later) the analysis
+of fatigue cracks in 4-point-bending specimens.
 
-## Running it
+Three things hold for everything in the app:
+
+- **Every analysis is a recorded step.** Each Apply adds a step to the project's recipe (`recipe.json`) with its
+  parameters, inputs, outputs, the analysis backend and the software versions. Steps can be undone, redone, re-run
+  with other parameters and replayed. Exports are not steps; they are kept in a separate export log.
+- **Two analysis backends give the same analysis.** *pymtex* (MTEX for Python, the default, needs nothing else) and
+  *MATLAB* (MATLAB R2025b with MTEX 7.2, optional). You choose one per project in Settings. A figure always comes
+  from the backend that computed its result. The two backends agree within stated tolerances, not bit for bit (see
+  [Implementation by backend](#5-implementation-by-backend)).
+- **Your files stay where they are.** A project links measurement files by their full path and never copies,
+  changes or deletes them. Every change in the app is saved at once; there is no Save button.
+
+### 1.1 Quick start
+
+1. **Start the app**: Start menu or Desktop shortcut **Ti64 EBSD-BSE**. The window opens on the home page.
+2. **Create a project**: **New Project**, type a name, choose where the project folder goes, **Create project**.
+3. **Add files**: on the **Files** tab press **Add file** and pick one or more `.ang` maps (and SEM images with their
+   `.txt` files if you like). Press **Auto-assign** to sort them into samples by their names, check the list and
+   confirm.
+4. **Fill in what the app cannot know**: select the map and open its **Map sheet**: the input state (raw or
+   OIM-cleaned; suggested from the file name) and, when you have it, the build direction. Steps that need the build
+   direction tell you when it is missing.
+5. **First map**: open the **EBSD** tab. The selected map loads by itself and shows as an IPF map. Use the sections
+   on the left (Cleanup, Grains and boundaries, Prior-β reconstruction …); each **Apply** is one step.
+6. **First export**: press **Export** under the map, check the file name and folder in **Save as**, press **Export**.
+
+![The home page](docs/img/home.png)
+
+<details><summary>Implementation: starting the app</summary>
 
 | What | Command (ti64 env: `C:\Users\matej\miniforge3\envs\ti64\python.exe`) |
 | --- | --- |
-| Desktop app | Start menu / Desktop shortcut **Ti64 EBSD-BSE**, or `Scripts\ti64-gui.exe` in the ti64 env (no console, no conda activate). One-time setup: `python -m pip install -e . --no-deps` (creates `ti64-gui.exe`), then `powershell -ExecutionPolicy Bypass -File scripts\make_shortcut.ps1`. Needs the Microsoft Edge WebView2 runtime (Windows 11 has it; else the Evergreen Bootstrapper from developer.microsoft.com/microsoft-edge/webview2). Log: `%APPDATA%\ti64app\logs\ti64-gui.log` |
-| GUI for development / tests / Claude | `python -m ti64app.gui --browser [--port 8064] [--project <root or name>] [--no-show]` or `ti64 gui --browser` → http://127.0.0.1:8064; without `--browser` both open the desktop window |
-| GUI click-through + screenshots | `python scripts/gui_screenshots.py [--no-stitch]` (Playwright + Chromium: `python -m playwright install chromium`; Windows dialogs mocked; screenshots in `projects/_gui_screenshots/`, demo project in `projects/_gui_demo/`) |
-| Demo project (older scripts) | `python scripts/make_demo_project.py [--map crop1000\|full] [--no-recon]` |
-| Viewer / export timings | `python scripts/bench_viewer.py --project phase5_full --map JU02_full` |
-| MCP server | `ti64 mcp` (stdio). Register in Claude Code (machine-local, not committed): `claude mcp add ti64 --scope local -- C:\Users\matej\miniforge3\envs\ti64\Scripts\ti64.exe mcp`; check with `claude mcp get ti64`; new tools appear in the next Claude Code session |
-| MCP demo (stdio client, both backends) | `python scripts/mcp_demo.py <map.ang> --angle <BD deg> [--map-id ID] [--prefix demo_mcp]` → projects `<prefix>_pymtex`, `<prefix>_matlab`, log `projects/<prefix>_log.json` |
-| CLI | `ti64 backends`, `ti64 ops`, `ti64 run <recipe.json> [--project P] [--backend B] [--include-stale] [--until ID] [--no-compare] [--json]`, `ti64 replay <project>` |
-| Stitch SEM images | `ti64 stitch <folder or files> [--scan] [--detector BSE\|SE\|both] [--se-layout bse] [--info-strip none\|keep\|generate] [--blend seam\|feather\|none] [--seam midline\|min_difference] [--band 32] [--no-stage] [--exclude 9771 ...] [--project P] [--json]`; GUI Stitch tab; MCP `scan_sem_images` (lists the stitch sets), `stitch_images` |
-| Hexagons of both backends side by side | `python scripts/hex_backends.py` → `projects/_gui_screenshots/hex_backends.png` (+ `_detail.png`) |
-| Tests | `python -m pytest` (`-m "not slow and not matlab"` for the fast part); MATLAB: `runtests('matlab/tests')` |
-| Test crops | `python scripts/make_crops.py` (300×300 and 1000×1000 points, into `data/test/crops/`) |
-| Full-map check | `python scripts/run_phase2_full.py JU02 pymtex --angle 270`; reconstruction: `python scripts/run_phase3_full.py JU02 pymtex --angle 270 [--or-mode burgers] [--sweep]`; grain size: `python scripts/run_phase4_full.py JU02 pymtex --angle 270 [--hagb 5]` |
+| Desktop app | Shortcut **Ti64 EBSD-BSE** or `Scripts\ti64-gui.exe` in the ti64 env. One-time setup: `python -m pip install -e . --no-deps`, then `powershell -ExecutionPolicy Bypass -File scripts\make_shortcut.ps1`. Needs the Microsoft Edge WebView2 runtime. Log: `%APPDATA%\ti64app\logs\ti64-gui.log` |
+| Browser mode (development, tests, screenshots) | `python -m ti64app.gui --browser [--port 8064] [--project <root or name>] [--no-show]` |
+| MCP server (Claude) | `ti64 mcp` (stdio); register once with `claude mcp add ti64 --scope local -- C:\Users\matej\miniforge3\envs\ti64\Scripts\ti64.exe mcp` |
+| CLI | `ti64 backends`, `ti64 ops`, `ti64 run <recipe.json> [--project P] [--backend B]`, `ti64 replay <project>`, `ti64 stitch <folder or files> …` |
+| Tests | only `python scripts/run_tests.py [groups or paths] [--heavy]` (groups unit, conformance, integration, gui, matlab, one at a time; summary in `logs/test_runs/`). The matlab group runs only outside the Sandboxie box. |
+| Machine paths | `settings.local.toml` (git-ignored; template `settings.example.toml`) or `%APPDATA%\ti64app\settings.toml`: `mtex_path`, `matlab_root`, `literature_dir`, `data_dir` (measurement data; `TI64_DATA_DIR` overrides it), `cache_dir` |
 
-Machine paths (MTEX folder, MATLAB, literature) go in `settings.local.toml` (git-ignored, template
-`settings.example.toml`) or `%APPDATA%\ti64app\settings.toml`.
+Code: `python/ti64app/gui/desktop.py` (pywebview window, one window per project), `gui/app.py` (pages),
+`gui/home.py`, `gui/shell.py` (top bar, Settings), `service.py` (the one service layer used by GUI, MCP and CLI).
+</details>
 
-## Implemented features
+## 2. What the app can do
 
-### Phase 0 – data audit and repo skeleton
-- Audit of the three .ang maps and the .up2 header; pymtex vs MTEX load comparison (identical);
-  reference-frame check against the bachelor thesis (`docs/data_audit.md`).
-- Scripts: `scripts/audit_ang.py`, `audit_pymtex.py`, `audit_mtex.m`, `compare_loads.py`, `make_crops.py`,
-  `bench_load.py`.
+The top bar has the tabs **Files | View | EBSD | Crack | Stitch**, the project name in the middle (click it for the
+project menu: New project…, Open project…, Rename…, Save copy as…, Show project folder, Close project), and on the
+right the memory use, the **Help** menu (?), **Claude**, **Feedback** and the **Settings** gear. "Saved" next to the
+name means that every change has been written.
 
-### Phase 1 – project model, loaders, backends, GUI/MCP
-| Feature | Implementation |
-| --- | --- |
-| Project + recipe, replay | `project.py` (`Project`), `recipe.py` (`Recipe`, `RecipeStep`), `service.py` (`run`, `replay`, `verify_outputs`, `materialize`), `hashing.py` (content hashes, input fingerprints) |
-| Backend interface | `backends/base.py` (`AnalysisBackend`, `LoadParams`, `EBSDData`, handles), registry `backends/__init__.py` |
-| pymtex backend | `backends/pymtex_backend.py` (objects kept in-process by ID) |
-| MATLAB backend | `backends/matlab_backend.py` (persistent engine, objects kept in MATLAB by ID via `matlab/+ti64/store.m`, arrays via temporary HDF5); `+ti64/setupMtex.m`, `readSettings.m`, `loadEbsd.m`, `exportEbsd.m` |
-| Availability detection | `unavailable_reason()` (no engine start); Settings page shows unavailable backends with the reason |
-| Sample sheet per map | `sample.py` (`SampleSheet`: specimen ID, input state raw/OIM-cleaned, build direction required as vector or angle from +x toward +y, 4PB geometry in mm and load in N, map position) |
-| Loaders | .ang via both backends (hex grid, EDAX setting 2); `io/ang.py` (header, column check, PRIAS reader); `io/up2.py` (header, memory-mapped patterns); `io/bse.py` (JEOL image + .txt metadata) |
-| GUI | `gui/app.py`: Project, Sample sheet, Settings pages |
-| MCP | `mcp_server.py`: projects, settings, sample sheet, load, .up2 header, BSE, replay |
+### 2.1 Files and samples (Files tab)
 
-### Phase 2 – cleanup, maps, grains, boundaries
-| Feature | Implementation |
-| --- | --- |
-| Cleanup (CI threshold, wild-spike removal, EBSD_part2 noise removal, grain-dilation fill, optional halfQuadraticFilter), preset from the raw / OIM-cleaned toggle, input never changed | `CleanupParams`, `CLEANUP_PRESETS` in `backends/base.py`; pymtex `PymtexBackend.cleanup` + `backends/hexgrid.py` (`neighbour_table`, `dilation_fill`); MATLAB `+ti64/cleanup.m`, `neighbourTable.m`, `dilationFill.m`; op `ebsd.cleanup` |
-| Grain segmentation (HAGB 15°, LAGB 2° inside grains) | `GrainParams`; pymtex `calc_grains`/`get_grains` (`backends/pymtex_analysis.py`); MATLAB `+ti64/calcGrains.m`, `exportGrains.m`; op `grains.calc` |
-| Boundary maps: LAGB, HAGB, α/β interface, Burgers α/α types (10.53, 60, 60.83, 63.26, 90°, tolerance 3°) | boundary table with misorientation and nearest Burgers type per segment (`burgers_types` from MTEX's Burgers variants); classes in `ops_ebsd.classify_boundaries` |
-| KAM (order 1–3, cutoff), GROD, GOS, GND (basal/prismatic/pyramidal ⟨a⟩ + pyramidal ⟨c+a⟩, '1hop' stencil) | `MapParams`; pymtex `compute_map`, `gnd_map` (incl. pymtex 1.0.0 bug workaround, chunked); MATLAB `+ti64/computeMap.m`; op `map.compute` |
-| Figures: IPF (key per phase and direction from Settings incl. build direction, phase filter), phase, CI, IQ, Fit, PRIAS, KAM, GROD, GOS, GND, boundaries, Burgers types, IPF key | `RenderSpec`; pymtex `backends/pymtex_plot.py` (native hex plotting); MATLAB `+ti64/render.m`, `hexRaster.m`, `ipfColors.m`, `renderKey.m` (corrected beta key); op `figure` |
-| Comparison with OIM images | `modules/oim_compare.py` (map area detection, 8 flips/rotations scored, side-by-side PNG); op `compare.oim` |
-| GUI / MCP | `gui/app.py` Maps page; MCP tools `cleanup_map`, `calc_grains`, `compute_map`, `make_figure`, `compare_with_oim` |
-| Tests | `tests/unit/`, `tests/conformance/test_phase2.py` (both backends, 3 crops), `test_phase2_full.py` (full JU02), `matlab/tests/Phase2Test.m` |
+![The Files tab of a new project](docs/img/files_empty.png)
 
-### Phase 3 – prior-beta reconstruction
-| Feature | Implementation |
-| --- | --- |
-| Reconstruction (EBSD_part2.m port: noise cleanup, alpha grains 1.5° + smoothing, Burgers OR + refinement with the visible 1° rule / orMode, variant graph or graph method, vote, merge single/progressive, inclusions, merge sweep with bridged steps / split noise, fit, run-log line) | `ReconParams` (`backends/base.py`); MATLAB `+ti64/reconstruct.m`; pymtex `backends/pymtex_recon.py`; backend method `reconstruct(handle, params, log_file)`; op `recon.run` (input = loaded map by default, D12) |
-| Backend-neutral results | parent map = loaded map with parent orientations, props `parent_grain`, `recon_fit`, `recon_state` (`get_ebsd` of the reconstruction handle); `ReconData` (`get_recon`): parent grains (mean orientation, ECD, edge flag), parent boundaries (misorientation of the grain means), pre-merge beta/beta boundaries with neighbour misorientation; MATLAB `+ti64/exportRecon.m` |
-| Ti variant and packet IDs (12 ideal Burgers variants, packet = {110}β ∥ (0001)α), variant-selection statistics (per map: share + mean fit per variant; per grain: number of variants / packets, largest variant share) | `modules/recon_analysis.py` (`ti_variants`, `grain_mean_parent`, `variant_stats`), Python-only, same for both backends (D13) |
-| Prior-β grain size (ECD) and caliper length along / across the build direction, aspect ratio (edge grains excluded, minimum pixels and ECD) | `recon_analysis.grain_shape`; summary + per-grain table in `recon.run` outputs |
-| Figures (drawn by the backend that computed the reconstruction): parent grain IPF map (grain mean, β key, boundaries > hagbAngle), α IPF with prior-β boundaries, fit, variant, packet, boundary misorientation map, β IPF key, histograms (neighbour misorientation, fit, ECD, variants per grain) | op `recon.figure`; `ipf_colors_quat` (pymtex / `+ti64/ipfColorsQuat.m`), `render_chart` + `ChartSpec` (matplotlib / `+ti64/renderChart.m`), per-segment line widths in `RenderSpec` |
-| Parameter sweep (all combinations of a grid of ReconParams: reconstructed fraction, fit quantiles, grain counts, ECD, bridged steps, split noise, thumbnails) | op `recon.sweep` |
-| GUI / MCP | `gui/app.py` Reconstruction page (`/recon`: parameters, summary + merge sweep, figures, sweep table + thumbnails); MCP tools `reconstruct_beta`, `recon_figure`, `recon_sweep` |
-| Tests | `tests/unit/test_recon_analysis.py` (synthetic Burgers variants, calipers), `test_ops_recon.py` (JU02 crop1000: run, figures, sweep, MCP, replay), `tests/conformance/test_phase3.py` (both backends, 3 crop1000s, same OR), `test_phase3_full.py` (full JU02 vs reference), `matlab/tests/ReconTest.m` |
-| Comparison script | `scripts/compare_recon.py` (full map, both backends, three OR modes), results in decisions D12 |
+- **Add file** links files (maps `.ang`, pattern files `.up2`, SEM images `.bmp` / `.tif` / `.png` / `.jpg` with
+  their JEOL `.txt`, OIM text exports). The `.txt` files are hidden in the list; they belong to their image.
+- **Remove file** removes a file from the project only; the file on disk is never touched.
+- Files are grouped as **Project → Sample → files**. **New sample** adds a sample; **Auto-assign** suggests the sample
+  of each unassigned file from its name or folder (for example `JU04` in `9445_MVH1_JU04_SED_1.bmp`) and shows the
+  list for you to confirm (**Assign checked files**). Drag a file onto a sample, or right-click it for "Move to
+  sample" and "New sample for this file". Click a sample's name to fold its files.
+- **Sample sheet** (select a sample): specimen data entered once per sample: material and process, build direction in
+  the specimen frame, and the 4-point-bending geometry (outer / inner span, width, thickness in mm, load in N).
+- **Map sheet** (select a map): data per file, inherited from its sample unless you override it (inherited values are
+  shown grey, "from sample"): input state **raw** or **OIM-cleaned**, build direction in map coordinates (angle from
+  +x toward +y, or a vector), position on the specimen, role (tension / middle / compression), display name,
+  phases (only when the crystal symmetry is ambiguous) and the PRIAS export that belongs to the map.
+- **Indexing label**: when a map looks re-indexed (its name contains "Rescan", or it has the older OIM phase names) the
+  app asks once: "Was this map re-indexed with spherical indexing?" The answer (Spherical, Hough or Not sure) is a tag
+  on the file, in reports and in export sidecars; change it later in the file details or with a right-click.
+- Missing files are shown grey with **Relocate**; **Find missing…** searches a folder (with subfolders) by name and
+  size and relinks every missing file it finds. Files changed on disk are flagged.
+- **Rename…**, **Display name…** and **Rename file…** change the name shown in the app or the file name on disk
+  (the app updates its links).
+- Double-click a file (or Enter) to open it in its tab: maps in EBSD, images and `.up2` in View.
 
-### Phase 4 – grain size (ISO 13067 / ASTM E2627 rules)
-| Feature | Implementation |
-| --- | --- |
-| Rules: minimum pixels per grain (default 5), edge grains excluded, method reported with every number; QA warnings (pixels per grain, number of grains) | `GrainSizeParams` in `ops_grainsize.py`; decisions D14 |
-| Alpha grain ECD, number- and area-weighted (lath partition = a `grains.calc` step, threshold configurable, default 15°) | op `grainsize.run`; MTEX area from each backend |
-| Per-grain MTEX geometry: perimeter, longest / shortest caliper, caliper direction | backend method `grain_geometry` (pymtex `PymtexAnalysis.grain_geometry`; MATLAB `+ti64/grainGeometry.m`) |
-| Lath thickness: minor axis of the second-moment ellipse; median linear intercept perpendicular to each lath's long axis | `modules/grain_size.py` (`moment_ellipse`, `GridIndex`, `chords`, `lath_intercepts`), Python-only, same for both backends |
-| Colony / packet size: alpha grains merged across Burgers 10.53° boundaries (mean orientations, tolerance 3°) | `ColonyParams`; backend method `merge_colonies` (pymtex `grain2d.merge`; MATLAB `+ti64/mergeColonies.m`) |
-| Prior-β ECD, width / length relative to the build direction: E112 mean intercepts across / along BD (edge chords counted half), chord distributions (line-length-weighted), per-grain calipers | `directional_intercepts`; `recon_analysis.grain_shape`; needs a `recon.run` step |
-| Retained-β fraction (loaded map, analysed map, reconstruction) | `grainsize.run` summary |
-| Statistics: mean, SD, median, p10/p90, number- and area-weighted log-normal fits (MLE, KS) | `dist_stats`, `lognormal_pdf`, `hist_edges` |
-| Tables per map: summary, alpha grains, colonies, prior β (CSV) + one XLSX workbook | output kinds `csv` / `xlsx` in `service.py` (XLSX hashed by cell values, replay compares tables numerically) |
-| Figures (drawn by the backend that computed the step): histograms with log-normal fits (alpha ECD number / area, lath thickness intercept / minor axis, colony ECD number / area, prior-β ECD, width, length), colony map | op `grainsize.figure`; `ChartSpec.curves` drawn by matplotlib and `+ti64/renderChart.m` |
-| Validation against OIM grain size (OIM grain file export, same rules, KS test, overlay histogram) | `read_oim_grain_file`, op `grainsize.compare_oim` (format not yet verified on a real export) |
-| GUI / MCP | `gui/app.py` Grain size page (`/grainsize`); MCP tools `grain_size`, `grain_size_figure`, `compare_oim_grain_size` |
-| Tests | `tests/unit/test_grain_size.py` (synthetic rectangles / ellipses on square + hex grids, E112, log-normal), `test_ops_grainsize.py` (crop300 + crop1000 with reconstruction, tables, figures, OIM, MCP, replay), `test_gui_pages.py`, `tests/conformance/test_phase4.py` (3 crop300s + JU02 crop1000), `matlab/tests/GrainSizeTest.m` |
+Nothing is guessed: the build direction, the specimen and the 4PB geometry always come from you. A map loads and most
+steps run without them; the steps that need them say so and offer **Open map sheet**.
 
-### Phase 5 – GUI, map viewer, export
-| Feature | Implementation |
-| --- | --- |
-| Project browser (all projects: backend, maps, steps, stale, last change; per map the pipeline status and Load / View) | `gui/pages.py` `project_page` (`/`) |
-| Map viewer: zoom / pan (whole zoom levels), tiles for 2.6 M-point maps, scale bar, probe (point, phase, CI, IQ, quaternion, colour), distance / angle measurement | `gui/viewer.py` (`/viewer`), Vue component `gui/map_viewer.js` (NiceGUI's bundled Leaflet, flat CRS in µm, y down), tile routes `gui/tiles.py` (`/api/ti64/tiles`, `/api/ti64/overlay`, LRU cache) |
-| Pixel geometry shared by both backends: brick cell layout of hex / square grids, nearest-neighbour sampling, tiles with averaging, line rasterisation, segment index, PNG / TIFF with physical pixel size | `raster.py` (decisions D15) |
-| Layers coloured by the active backend: IPF (key + reference direction per phase), phase, CI, IQ, Fit, PRIAS, KAM, GROD, GOS, GND, prior-β IPF, reconstruction fit, variant / packet ID; colour key (backend IPF key image, colour bar, legend); cached on disk | `layers.py` (`LayerParams`, `get_layer`, `available`); backend method `measurement_colors` (pymtex `pymtex_plot.measurement_colors`; MATLAB `+ti64/valueColors.m`) |
-| Overlays HAGB / LAGB / α/β interface / Burgers types / prior-β GB / crack, line width | `ops_ebsd.overlay_segments` (also used by the `figure` op: new overlays `beta_gb`, `crack`), `layers.get_overlay` |
-| Annotations and ROIs (text, arrow, line, polyline, point, crack path, ROI rectangle / polygon) drawn on the map, recorded and undoable | `annotations.py`; op `annotations.set` |
-| Crop to an ROI → new map (`.ang` rows inside the ROI, coordinates kept, sample sheet copied) | op `ebsd.crop` (`ops_export.crop_ang`) |
-| Export: native (1 px / measurement), 2× / 4× / 8× nearest neighbour (PNG / TIFF, pixel size in tags + sidecar), or a figure exactly *w* mm wide at a DPI (PNG / TIFF / SVG / PDF, drawn by the backend), whole map / current view / ROI, overlays, annotations, scale bar, title, colour bar, legend, background; JSON sidecar with every parameter | op `export.map` (`ops_export.py`); `RenderSpec.exact / xlim / ylim / prims`; pymtex `pymtex_plot._save_exact`; MATLAB `+ti64/render.m` (`printExact`, `drawPrims`) |
-| Recipe history: step table, parameters / inputs / outputs, re-run with edited parameters, undo / redo (also in the header), replay (all / up to a step / other backend / incl. stale) | `gui/pages.py` `recipe_page` (`/recipe`); `history.py`; `service.undo / redo / switch_backend`, `replay(until=)` |
-| Parameter panels for every operation, generated from the op's pydantic model | `gui/pages.py` `ops_page` (`/ops`, `param_form`) |
-| Settings: backend, IPF key / direction / custom vector / key-in-figure per phase, figure style (colour maps, line width, colour, scale bar, width, DPI), machine paths (override the TOML file) | `gui/pages.py` `settings_page`; `settings.save_preferences(paths=)` |
-| MCP | `get_annotations`, `set_annotations`, `crop_map`, `export_map`, `undo`, `redo`, `recipe_history`, `viewer_layers` |
-| Tests | `tests/unit/test_raster.py` (synthetic hex / square grids), `test_ops_export.py` (JU02 crop1000: layers, all export modes and formats, crop, undo / redo, replay, MCP), `test_gui_phase5.py` (simulated user: browser, viewer events, export, recipe undo / redo, op panels, settings), `tests/conformance/test_phase5.py` (colours, pixel-exact geometry, figure widths, SVG / PDF in both backends), `matlab/tests/ExportTest.m`, `tests/integration/test_gui_playwright.py` (slow, Playwright click-through) |
+<details><summary>Implementation: files and samples</summary>
 
-### Phase 6 – MCP tools, resources, CLI, compare backends
-| Feature | Implementation |
-| --- | --- |
-| Every service operation has a dedicated MCP tool (`TOOL_FOR_OP`, test-checked) plus `run_operation` / `list_operations` for any op by name; 39 tools | `mcp_server.py` |
-| Typed inputs: nested params are the service-layer pydantic models (`ReconParams`, `LayerParams`) or models derived from them without copying fields (`CleanupOverrides`, `GrainSizeOptions`, `ExportOptions`, `FigurePatch`, `AnnotationIn`); only the generic `params` of `run_operation` / `compare_backends` stay dicts (validated by the op's model) | `mcp_server._options`, `_partial`, `_set` |
-| New tools: `compare_backends`, `run_recipe`, `run_operation`, `list_operations`, `get_step`, `verify_outputs`, `set_figure_settings`; tools refuse unknown projects instead of creating them (except `set_sample_sheet`, `run_recipe`) | `mcp_server.py` |
-| Resources: `ti64://settings`, `ti64://backends`, `ti64://operations`, `ti64://projects`, `ti64://projects/{project}` (state + undo / redo), `.../recipe` (recipe.json), `.../steps/{step_id}`, `.../samples/{map_id}` | `mcp_server.py` |
-| Stdio safety: protocol on private duplicates of fd 0 / 1; fd 1 and `sys.stdout` → stderr, fd 0 → NUL (pymtex prints the OR scan in cp1252, which corrupted the stream) | `mcp_server._private_wire` (decisions D16) |
-| `ti64 run recipe.json`: runs a project's recipe.json or a hand-written list of `{op, params[, backend]}` steps into a (new) project, keeps step ids, compares recorded outputs; relative map paths resolved against the working directory and recorded absolute. Replay is the same function into a scratch project | `service.run_recipe`, `load_recipe_file`, `replay`; `cli.py`; GUI `/recipe` "Run recipe file"; MCP `run_recipe` |
-| Compare backends: one backend op on pymtex AND MATLAB in a scratch copy of the project, every number of its JSON outputs side by side (abs / rel difference, > 1 % flagged), both figures (each from its own engine) + side-by-side montage; one `compare.backends` step in the project recipe | op `compare.backends` (`ops_compare.py`); GUI `/compare`; MCP `compare_backends` |
-| Tests | `tests/unit/test_phase6.py` (tool coverage, typed schemas, protocol chain + resources via in-memory client, `ti64 run` of project and hand-written recipes, compare helpers), `test_mcp_stdio.py` (stray stdout over real stdio), `test_gui_phase6.py`, `tests/conformance/test_phase6.py` (compare cleanup via MCP, reconstruction on the three crop1000s) |
+`gui/files_tab.py`; `sample.py` (`SampleInfo`, `MapInfo`, `SheetIncomplete`, `suggest_sample_id`,
+`suggest_input_state`); `project.py` (`files.json`, linking by absolute path, size + mtime fingerprint,
+`find_missing`); `renaming.py`; `io/prias.py` (PRIAS export detection and matching by x / y). Decisions D18, D23, D32,
+D37. A sheet change marks results stale only when the input state, build direction, 4PB geometry, position or the file
+changes (`sample.stale_on_sheet_change`). Before a step uses a map, the current map sheet is recorded as a
+`sample.set` step so that the recipe alone replays the project.
+</details>
 
-Demo (2026-11-01, full JU02 map, BD 270°, OIM-cleaned, default parameters, `scripts/mcp_demo.py` over stdio):
-load → cleanup → `reconstruct_beta` → `recon_figure` → `export_map` (prior-β IPF + β GB, 120 mm, 300 dpi; native
-IPF ∥ BD) on both backends, then `compare_backends` on `recon.run`. Results reproduce D12: pymtex OR dev 1.01° →
-Burgers, 53 (796) grains, fit 3.57°, ECDaw 89.5 µm; MATLAB 0.97° → refined OR, 46 (708) grains, 3.36°, 94.4 µm;
-the compare table flags `or_used` burgers vs refined as the cause. Times: pymtex recon 20 s, MATLAB 78 s, compare
-109 s. `ti64 run projects/demo_mcp_pymtex/recipe.json` reproduced 21/21 recorded outputs (incl. the compare step).
+### 2.2 View tab: images, mosaics and pattern files
 
-### Phase 6.5 – SEM image stitching
-| Feature | Implementation |
-| --- | --- |
-| Scan a folder / file list of JEOL images (.bmp first; .tif/.png/.jpg): image + .txt by base name, detector class from `$SM_DETECTOR` (file name as fallback), counts per detector, image number, stage, pixel size (`$CM_FIELD_OF_VIEW` / width), magnification, scan / stage rotation, beam shift | `modules/stitching.py` `scan`, `read_tile`, `detector_counts`; `io/bse.py` (real JEOL keys, D5 update) |
-| Data bar cropped: file height − `$CM_IMAGE_SIZE` height (64 / 128 / 256 px at 1280 / 2560 / 5120); without .txt the 4:3 rule confirmed by strip detection; manual `strip_px` last | `stitching.detect_strip`, `read_tile` |
-| Refuses tiles with another pixel size / magnification (unless `allow_rescale`), scan rotation, stage rotation or tilt | `check_consistency` |
-| Stage → image axis mapping chosen from the data (signed permutations scored by overlap NCC); measured default +Y → down, +X → left | `choose_stage_map`, `DEFAULT_STAGE_MAP` (D17) |
-| Pairwise registration: phase correlation + masked NCC surface at ~640 px, NCC score, subpixel phase correlation at full resolution; weak / far pairs rejected; all-pairs search without .txt; optional rotation check | `register_pair`, `ncc_surface`, `rotation_check` |
-| Global least squares over good pairs anchored to the stage, worst pair dropped while residual > 3 px; stage-only tiles flagged | `solve_positions` |
-| Per-tile gain / offset normalisation, linear feathering or no blending (raw pixels); integer placement, subpixel positions reported | `intensity_correction`, `render` |
-| "Stitch BSE, apply the layout to SE": SE tile matched to its BSE tile (same image number), same canvas → aligned mosaics | `se_layout="bse"`, `_se_from_bse` |
-| Info strip: none / keep original (single column; bottom tile's strip) / generate new (JEOL look, ranges, image numbers, redrawn round scale bar) | `modules/jeol_strip.py` |
-| Output per detector: TIFF (BigTIFF + pyramid when large), PNG preview, JSON sidecar (inputs, positions px + µm, pixel size, stage → mosaic transform, scores, residuals, strip height), CSV tile table; band-wise rendering into a disk-backed array (RAM) | `write_tiff`, `write_preview`, op `sem.stitch` (`ops_stitch.py`, output kind `mosaic`) |
-| GUI `/stitch`: folder / file browser, detector counts, options, stage-predicted thumbnail layout, stitch with progress, tile borders coloured by match score, click a tile → nudge / exclude → re-stitch, export dialog | `gui/stitch_page.py` |
-| MCP `scan_sem_images` (read-only), `stitch_images`; CLI `ti64 stitch` | `mcp_server.py`, `cli.py` |
-| Tests | `tests/unit/test_stitching.py` (synthetic tiles with known subpixel offsets, noise, gain changes, fake data bar, three stage mappings, no-.txt path, blending, SE layout, strips, pyramid, recipe replay, MCP + CLI), `test_gui_stitch.py`, `tests/integration/test_stitching_real.py` (data/test/stitch + JU04–JU06) |
+- **Images and mosaics**: zoom and pan, the image's metadata (JEOL `.txt`: detector, kV, WD, magnification, pixel
+  size, stage), the microscope info bar on (and the app's scale bar off) for JEOL images, a draggable scale bar for
+  images without an info bar, **Export**.
+- **Pattern files (`.up2`)**: the header (pattern size, grid, step, number of patterns), the paired `.ang` map (found by
+  the scan ID), and **Compute overview**: a pattern-quality / virtual-BSE map made once by streaming through the file
+  (subsampled, cached, can be cancelled and resumed). Click a point to load only that pattern. The app never loads a
+  whole `.up2` file into memory.
 
-Real data (data/test/stitch, BSE, 2026-11-06): 8 tiles → 2618 × 11 861 px at 10 nm/px, all 7 neighbour pairs
-registered (NCC 0.44–0.88), no stage-only tiles; order top → bottom 9776, 9775, 9774, 9773, 9772, 9771, 9777,
-9778 (= increasing stage Y). BSE + SE with the BSE layout and kept strip: 20 s, peak RAM 0.9 GB.
+<details><summary>Implementation: View tab</summary>
 
-### Phase 6.6 – GUI redesign: desktop window, Files / EBSD / Crack / Stitch tabs, samples, autosave
-Layout from the sketches in `docs/gui_mockups/` (01_home, 02_ebsd, 03_files); one colour scheme (navy top bar, blue
-primary, white cards; `gui/theme.py`), rounded buttons, number boxes with increment arrows, hover explanations for every
-option (`gui/tips.py`). Decisions: D18 (samples / files), D19 (desktop, autosave, recovery). The phase 5 / 6 pages
-(`/viewer`, `/maps`, `/recon`, `/grainsize`, `/ops`, `/recipe`, `/compare`, `/sample`, `/settings`) now live in these tabs;
-the old URLs redirect.
+`gui/view_tab.py`, `gui/tiles.py` (image tiles), `io/bse.py` (JEOL metadata), `io/up2.py` (header, streaming in
+chunks, hex grids with one padding pattern per short row), `modules/up2_overview.py`, `modules/up2_pair.py`
+(scan-ID pairing, correlation of the overview with the map's IQ). Decisions D27, D30, D32.
+</details>
 
-| Feature | Where |
-| --- | --- |
-| Desktop window "Ti64 EBSD/BSE" (pywebview + Edge WebView2, server thread on a free port), `ti64-gui.exe` gui-script, app icon `docs/icon.ico`, Desktop / Start-menu shortcut, log file + plain error box with "Open log", WebView2 check, one window per project (`.window.lock`; opening it again brings the window to the front, another project opens a new window) | `gui/desktop.py`, `scripts/make_shortcut.ps1`, `pyproject.toml` `[project.gui-scripts]` |
-| `--browser` mode for Playwright / Claude / development; Windows dialogs native in the window, tkinter in the browser, mocked in tests | `gui/app.py`, `gui/dialogs.py` |
-| Home (no project): New Project (name + location), Open Project (folder dialog + recent projects), title page | `gui/home.py`, `gui/shell.py` |
-| Top bar: tabs Files / EBSD / Crack / Stitch, project name with menu (new, open, save copy as, show folder, close), "Saved / Saving... / error" indicator, Settings gear → dialog (backend + availability, IPF key per phase, figure style, paths, project disk use + Clear cache), every change saved at once | `gui/shell.py` |
-| Files tab: Add file (multi-file dialog, linked by absolute path), Remove (project only, confirmed), tree Project → Sample → files grouped by type and folder, JEOL .txt hidden, missing files greyed with Relocate, changed files flagged, New sample, drag and drop / right-click "Move to sample", Auto-assign (suggested from the file / folder name, confirmed in a list), sample sheet and map sheet (inherited values greyed "from sample", per-file overrides), file metadata (.ang header, JEOL .txt, .up2 header), open a file in its tool (double-click, Enter or button) | `gui/files_tab.py`; `sample.py` `SampleInfo`, `MapInfo`; `project.py` |
-| EBSD tab: accordion of edit sections (Load and cleanup, Map colours, Grains and boundaries, KAM / GND, Prior-β reconstruction + figures + sweep, Grain size + figures + OIM, Annotations and ROIs, OIM image, any operation), History (undo / redo, re-run with edited parameters, replay, run a recipe file, restore a recipe version, interrupted step) and Compare backends; Apply = one recipe step with a progress bar; fields start from the last applied step; unapplied values kept as drafts ("● not applied"); Export and Compare to original (hold: mouse or Space / Enter) at the bottom; right: Sample / file dropdown, map type, overlays, tool, the tiled viewer and a Results tab | `gui/ebsd_tab.py`, `gui/history_panel.py`, `gui/viewer.py` + `map_viewer.js` (`showAlt`, `initial_view`) |
-| Export dialog (EBSD and Stitch): PNG / TIFF / SVG / PDF, native / 2× / 4× / 8× / width in mm at DPI, region, scale bar, IPF key / colour bar, overlays, annotations, info strip, Windows save dialog, last choices remembered; mosaics through the new op `sem.export` | `gui/export_dialog.py`, `ops_stitch.py` |
-| Stitch tab: images = all images of a sample / a folder / picked files, detector filter with counts, info strip, blending, min. score; layout, result (tile borders by score, nudge / exclude, re-stitch), image view with metadata | `gui/stitch_page.py` |
-| Crack tab: placeholder until phase 8 | `gui/app.py` |
-| Autosave and recovery: atomic writes of every state file, `gui_state.json` (tab, selection, viewer bounds, overlays, drafts, export choices), undo history in `.history/undo/` (survives closing and Clear cache), last 20 recipe.json versions in `.history/recipe/`, `running.json` → "interrupted, rerun?", Save copy as, linked-file size + mtime | `project.py`, `recipe.py`, `history.py`, `gui/state.py` |
-| Samples in the recipe: every step records `sample_id`; output folders `outputs/<sample>_<step>/`; export names start with the sample ID; the current map sheet is recorded as a `sample.set` step before an op uses the map (so the recipe alone replays the project); a sheet change marks results stale only when input state, build direction, 4PB, position or the file change | `service.py` (`record_sheet`, `step_sample`) |
-| Tests | `tests/unit/test_project_samples.py` (inheritance, migration, stale rules, recorded sheets + replay, files, recipe versions, interrupted, copy, cache), `test_gui_layout.py` (home → new project → files / samples / auto-assign → EBSD load + cleanup + drafts + undo → Settings → interrupted → Crack), `test_gui_pages.py`, `test_gui_phase5.py`, `test_gui_phase6.py`, `test_gui_stitch.py` (sections of the new tabs), `tests/integration/test_gui_playwright.py` (slow: `scripts/gui_screenshots.py`, incl. holding Compare to original and both exports) |
+### 2.3 EBSD tab
 
-Screenshots (`projects/_gui_screenshots/`, made by `scripts/gui_screenshots.py`; git-ignored): home and Open menu,
-new-project dialog, Files tab (empty, unassigned, by sample, auto-assign, sample sheet, map sheet, image sheet, context
-menu), EBSD tab (not loaded, loaded, draft, running, applied, Compare to original held by mouse / keyboard, each
-section, tooltip, History, Compare backends), export dialog, Settings, Stitch (layout, result, export), Crack, keyboard
-focus, and Files / EBSD / Stitch at 1920 × 1080; `00_desktop_window.png` is the native window.
+The EBSD tab has the edit sections on the left, the map in the middle and the **History** panel on the right
+(toggle it with the History button). Above the map: the sample / file selector, the map tabs **Map**, **prior β**
+(after a reconstruction), **Results**, **Pole figures**, **Inverse pole figures** and **Elastic**, the map type, the
+**Overlays** menu and the drawing tools. Under the map: **Export** and **Compare to original** (hold it with the
+mouse, or Space / Enter, to see the map before the last cleanup step).
 
-### Phase 6.6 fixes after the user test (2026-11-06)
-Decisions D20 (true hexagons), D21 (stitching), D22 (GUI). Tabs are now **Files | View | EBSD | Crack | Stitch**.
+How sections work:
 
-| Change | Where |
-| --- | --- |
-| Stitching never mixes magnifications / pixel sizes: a selection is grouped into **stitch sets** (same magnification + resolution + overlapping stage footprints, e.g. JU04 9475–9479 at 10000×); the Stitch tab lists the sets, single images are listed as not stitchable; a mixed selection is refused with the list of sets (`allow_rescale` removed) | `modules/stitching.py` (`stitch_sets`, `check_one_set`), `gui/stitch_page.py` |
-| **Arrange view**: thumbnails at the stage positions (in a row without stage data), drag, zoom, lock; select with click / Shift-click / Shift-drag box (= the images to stitch, also a checklist filtered by detector); **Refine** searches only within a radius (default 10 % of the tile size) around these positions; the manual layout is saved in the recipe (`manual_layout`, `locked`, `refine_radius`) | `gui/arrange_view.js`, `gui/stitch_page.py`, `modules/stitching.py` |
-| **No ghosting**: subpixel placement (cubic resampling of the fractional offset), full-resolution subpixel pair refinement, blending only in a band around each seam (`blend="seam"`, 32 px; seam = midline or a minimum-difference path); residual misalignment after placement per overlap + a difference-image view (Overlaps tab) | `modules/stitching.py` (`render`, `seam_owner`, `min_difference_seams`, `pair_alignment`, `overlap_difference`) |
-| Info strip "keep the original data bar": greyed out with the reason as a hover tooltip when the images are not one column | `gui/stitch_page.py` |
-| **View tab**: any image or mosaic (zoom / pan, metadata, draggable scale bar, export), `.up2` files (header table + pattern viewer: row / column, step to neighbours; indexing in phase 9) | `gui/view_tab.py`, `gui/tiles.py` (`ImageLayer`, thumbnails), `io/up2.py` (`read_pattern`, `pattern_index`) |
-| Files tab: **Find missing…** searches a folder (with subfolders) by name and size and relinks all missing files at once (list of what was found); the list updates immediately (stale-slot bug fixed for all dialogs: `state.stable`, row clicks ignore buttons); Add file starts with "All files (*.*)"; right-click "New sample for this file" asks for the ID (prefilled) and moves the file; clicking a sample's name folds its files (remembered) | `gui/files_tab.py`, `gui/dialogs.py`, `project.py` (`find_missing`) |
-| EBSD tab: overlay menu in columns (grows to the right) with colour and line width per boundary type; map tabs **α map · prior β · Results**, each map tab with its own layer, overlays and history; the reconstruction focuses the prior-β tab (its prior-β boundaries shown, D24) | `gui/ebsd_tab.py`, `ops_ebsd.py` (`OverlayStyle`), `layers.py` |
-| **History panel right of the map**: drag a step onto another to reorder; invalid orders are refused with the reason (e.g. "Cleanup needs a loaded map before it"); a valid order re-runs from the first changed step, old results stay as stale, one undo entry | `gui/history_panel.py`, `reorder.py`, `history.py` (`group`) |
-| **True hexagons**: the viewer draws regular hexagons when a cell is ≥ 8 screen px (zoom indicator says brick / hexagons, tooltip explains both); exports: native and 2× brick, 4× / 8× hexagons drawn by each backend (`cell_image`: pymtex `raster.hexagon_image`, MATLAB `+ti64/hexRasterize.m`); MATLAB `render.m` figures with ≥ 4 px per measurement use hexagons | `raster.py`, `backends/*`, `matlab/+ti64/hexImage.m`, `hexRasterize.m`, `render.m` |
-| **Export dialog**: final size in px, physical size in µm, estimated file size; type the width or height in px (aspect locked), or scale / mm at DPI; hexagon note for hex maps; no legend options any more | `gui/export_dialog.py` |
-| **Legends on the map** (scale bar, colour bar / colour legend, IPF key): toggled in the map toolbar, dragged and resized on the map; exports put them exactly there (PNG / TIFF burnt in, SVG embedded, PDF overlay page via pypdf) | `gui/map_viewer.js`, `legends.py`, `ops_export.py`, `ops_stitch.py` (`sem.export`: also single images) |
-| Tests | `tests/unit/test_stitching.py` (stitch sets, subpixel no-ghosting, min-difference seam + difference image, manual layout + lock + radius), `test_hexagons.py` (per backend, MATLAB marked), `test_reorder.py`, `test_gui_layout.py` (find missing, new sample for a file, fold), GUI tests updated; `scripts/gui_screenshots.py` covers every changed screen |
+- Every section has an **Apply** button; one Apply = one recorded step with a progress bar.
+- Fields start from the last applied step. Values you change but do not apply are kept as drafts and the section
+  shows **● changed, not applied**; other badges are "applied HH:MM" and "stale" (something before it changed).
+- Applying the same operation again directly after itself **replaces** that step (useful for tuning); Undo brings
+  the old one back.
+- Only what exists is offered: boundary overlays after grains, the prior-β tab after a reconstruction, KAM / GND
+  after they were computed, a crack overlay after a crack path was drawn.
 
-Screenshots of every changed screen (`python scripts/gui_screenshots.py`, 46 screens, plus
-`python scripts/hex_backends.py` for the pymtex / MATLAB hexagon comparison) are in `projects/_gui_screenshots/`
-(git-ignored; `index.html` shows them all).
+![EBSD tab without a map](docs/img/ebsd_no_map.png)
 
-### Phase 6.6 fixes, second round (2026-11-09)
-Decisions D23–D28.
+#### Loading and the indexing label
 
-| Change | Where |
-| --- | --- |
-| A map **loads without sample or build direction** (input state suggested from the file name until set); steps that need the build direction say so with an **Open map sheet** button (Files tab, file selected); steps that can do the rest run and say what they left out; entering the BD later only makes BD-dependent results stale | `sample.py` (`SheetIncomplete`, `require_build_direction`, `stale_on_sheet_change`), `project.py`, `ops_*`, `gui/shell.py` (`sheet_missing`), `gui/files_tab.py` (`/files?sel=`), MCP `set_sample_sheet` |
-| The selected map **loads by itself** when the EBSD tab opens or another map is picked (progress shown); loaded-map **cache per backend** in `cache/maps/` | `gui/ebsd_tab.py`, `service.py` (`ebsd.load`) |
-| **Replay**: profiled (`scripts/profile_replay.py`), unused backend objects released (RAM 6.5 GB → ≤ 0.6 GB, no MemoryError), no value-by-value comparison with another backend's outputs; progress dialog "step 3 of 9: … (pymtex)", bar, elapsed time, Cancel; slowest steps listed | `service.py` (`run_recipe`, `replay`, `release_stale`), `gui/history_panel.py` (`run_with_progress`) |
-| History: **Delete all steps…** / **Delete stale steps (n)…** (map tab or whole project, confirmation, dependents included, one undo entry) | `service.py` (`plan_delete`, `delete_steps`), `recipe.py` (`references`), `gui/history_panel.py` |
-| **MATLAB engine**: own headless process (`-nodesktop -nosplash`, never the user's MATLAB), crash watchdog, one restart with a plain-language message, the step runs again; logs in `%APPDATA%\ti64app\logs\` | `backends/matlab_backend.py`, `backends/base.py` (`EngineRestarted`), `logs.py`, `service.py` |
-| Edit menu: **switched-off options hide their parameters**; only maps / overlays / figures that exist are offered (no Fit / PRIAS when not stored, α boundaries after grains, prior-β boundaries after the reconstruction, crack after drawing one) | `gui/ebsd_tab.py`, `layers.py` (`available`, `stored_data`) |
-| **Prior β tab** shows the prior-β grain boundaries of the parent grains; **grain size works on the map tab it is started from** (`grainsize.run target`); histogram **bin width** (µm) with the log-normal fits | `ops_grainsize.py`, `modules/grain_size.py` (`hist_edges`), `gui/ebsd_tab.py`, `gui/history_panel.py`, `reorder.py` |
-| Boundary lines keep their **screen width** while zooming; **legends anchored to the map** (move / scale with zoom and pan, exported exactly there for any region) | `gui/map_viewer.js`, `legends.py` (`frame`, `in_region`), `ops_export.py` |
-| **.up2 overview**: pattern-quality / virtual-BSE map computed once by streaming (subsampled, cached, cancellable, resumable); a click loads only that pattern (row, column, x, y) | `modules/up2_overview.py`, `gui/view_tab.py`, MCP `up2_overview` |
-| **Stitch**: one Stitch button (refinement within the search radius); unknown stage axes (no spread / identical positions) searched by image matching and reported, possible repeats flagged (JU04); export size estimate with 1/2–1/8 and tiled BigTIFF, large-export failure fixed; one scale bar with the info strip | `modules/stitching.py`, `ops_stitch.py`, `gui/stitch_page.py`, `gui/export_dialog.py`, `hashing.py` |
-| Tests | `tests/unit/test_fix2_ebsd.py`, `test_matlab_engine.py`, `test_up2_overview.py`, `test_stitching.py`, `test_gui_stitch.py`; older tests updated to the new rules |
+The selected map loads by itself when the tab opens (progress in the map area). **Load again** reloads it (for
+example after you changed the input state); **Map sheet** opens the map's sheet on the Files tab. The phases are
+identified by crystal symmetry (6/mmm = α, m-3m = β), never by name, so APEX names like "Ti (Titanium, alpha)" work.
 
-Screenshots of the changed screens: `python scripts/gui_screenshots_fix2.py` → `projects/_gui_screenshots_fix2/`
-(git-ignored; `index.html`).
+#### Cleanup and scratch repair
 
-### Phase 6.6 fix 3 – View and Stitch (third user test, decisions D30)
+Section **Cleanup**: each operation has its own Apply and works on the result of the previous step, so you decide the
+order. **Add default cleanup** adds the preset for the map's input state (raw: CI threshold 0.1, noise-grain removal,
+void fill; OIM-cleaned: noise-grain removal, void fill).
 
-| Change | Where |
-| --- | --- |
-| **View**: .bmp / .tif images open with the **microscope info bar** ON (JEOL data bar: detector, kV, WD, magnification, scale bar, image number, date) and the app's scale bar OFF; an image without an info bar shows the app's scale bar; the choice is remembered per image; the export starts from what the view shows | `gui/view_tab.py` |
-| **Stitch result zoomable**: the mosaic opens in the tiled viewer (pan / zoom to full resolution; pyramid TIFF read lazily, a few tens of MB), optional **tile borders** (coloured by match score, image number · score) and **seams** (saved by `sem.stitch` as output `seams_<DET>`; older steps: midline seams computed for display); click a tile to nudge / exclude it | `gui/mosaic_tiles.py`, `gui/stitch_page.py`, `modules/stitching.py` (`seam_segments`) |
-| **No stage-axis warning / no automatic full-range search** along a constant stage axis (JU04 was a faulty stage); new option **Do not use stage positions** (`sem.stitch use_stage=False`; Stitch tab under 'Stitch sets', MCP `stitch_images use_stage`, CLI `--no-stage`): placement only from image matching of all pairs (maximum spanning tree of the strongest matches, then least squares) or the Arrange positions; sets are not split by stage position; the Arrange view starts from a grid | `modules/stitching.py` (`_register_by_matching`, `_consistent_with_tree`, `stitch_sets`, `layout_preview`), `gui/stitch_page.py`, `mcp_server.py`, `cli.py` |
-| Tests | `tests/unit/test_stitching.py` (no unknown axis, matching without stage, repeats, seam lines), `test_gui_stitch.py` (option + zoomable result, lazy pyramid reader, View defaults) |
+| Operation | What it does | Parameters (default) |
+| --- | --- | --- |
+| CI threshold | points with a confidence index below the threshold become not indexed | CI threshold (0.1) |
+| Wild-spike removal | single indexed points misoriented to all neighbours become not indexed | spike angle (5°) |
+| Noise-grain removal | tiny indexed "grains" are removed (EBSD_part2 rule) | grain angle (3°), max noise grain (2 px), fill removed points from neighbours (on) |
+| Void fill | small not-indexed regions take the orientation of the neighbour grain that wins a vote | max void size (4 px), grain angle of the neighbour vote (3°) |
+| Grain dilation | as OIM Analysis: points in no grain of at least the minimum size grow from the neighbouring grains | grain tolerance angle (5°), minimum grain size (2 px), grain must span multiple rows (off), single iteration (on) |
+| Grain CI standardization | as OIM Analysis: every point of a grain gets the grain's mean (or maximum) CI | grain tolerance angle (5°), minimum grain size (2 px) |
+| Smoothing (halfQuadraticFilter) | MTEX orientation filter; does not smooth across misorientations above the threshold | regularisation (0.5), threshold (15°) |
 
-Screenshots: `python scripts/gui_screenshots_fix3_stitch.py` → `projects/_screens_fix3/` (git-ignored).
+**highlight not-indexed points** draws the remaining not-indexed points magenta. The original map is never changed.
 
-### Phase 6.6 fix 3 – top bar, export log, EBSD tab (third user test, decisions D29, D31)
+Section **Scratch repair (experimental)**, pymtex only: draw a line along a polishing scratch, **Preview** shows the
+band that will be repaired (a width is suggested from the IQ / CI dip across the line), **Apply** fills the band from
+both sides using the reconstructed prior-β grains and the α lath directions. Repaired points are marked (legend and
+optional cyan) and can be left out of texture and elastic results. Needs a reconstruction first.
 
-| Change | Where |
-| --- | --- |
-| **Memory** in the top bar: app (Python + MATLAB engine) and PC used / total, every 3 s, tooltip, orange above 80 % | `sysinfo.py`, `gui/shell.py` (`right_tools`) |
-| **Feedback** button: Bug / Idea / Question, description, version, backend, OS, last 100 log lines (paths shortened to file names), optional window screenshot (off by default); "Open GitHub issue" (pre-filled) or "Send e-mail" (subject "[Ti64] Bug" / "Idea" / "Question", report .zip selected in Explorer); repo URL and address in Settings > Feedback | `feedback.py`, `gui/shell.py`, `settings.FeedbackSettings` |
-| **Exports are not recipe steps**: `export_log.json` (settings, file, date), files in `exports/<id>/`, "Earlier exports → Export again" in the Export dialog, MCP `export_log` / `export_again`; old projects migrated on open | `exportlog.py`, `service.export / export_again`, `gui/export_dialog.py` |
-| Export: default folder = Pictures, then the last folder per project; Include boxes = what the view shows; "Add the microscope info bar under the image (…)" with tooltip | `settings.pictures_dir`, `gui/export_dialog.py` |
-| **EBSD load**: progress bar with the stage names in the map area; JU02 click → first image 1.8–4.6 s (pymtex), see D29 | `progress.py`, `gui/ebsd_tab.py` |
-| **KAM / GROD / GOS / GND** in the map list, computed on first use; section 'KAM / GROD / GOS / GND' holds only the parameters | `gui/ebsd_tab.py` |
-| **Prior-β grains**: 'Grains and boundaries' on the prior β tab segments the reconstructed parent map (both backends); stays on the tab, HAGB overlay on there | `ops_ebsd.resolve_grains`, `layers.newest_grains`, `matlab/+ti64/calcGrains.m` |
-| **Legends**: IPF key only on IPF maps (colour bar instead on scalar maps, no placeholder text); snap to corners / edge centres with a margin, while dragging or in 'Legend layout'; auto size | `gui/map_viewer.js`, `legends.LegendItem`, `gui/ebsd_tab.py` |
-| **History** right-click → Delete (dependents: delete too / mark stale; undoable) | `gui/history_panel.py`, `service.delete_step` |
-| **Results** right-click → Delete / Save (MATLAB .fig, .svg / .pdf vector) / Export (png, jpg, tif, svg, pdf) | `service.save_figure / export_result`, `matlab/+ti64/+plot/saveFigure.m` |
-| Grain-size histogram: shown range min / max (µm) besides the bin width | `ops_grainsize`, `modules/grain_size.hist_edges` |
-| Tests | `tests/unit/test_fix3.py`, `test_fix3_gui.py`, `test_fix3_load.py`, `tests/conformance/test_fix3.py` (prior-β grains + Save formats in both backends) |
+#### Maps
 
-Screenshots: `python scripts/gui_screenshots_fix3.py` → `projects/_screens_fix3/main/` (full JU02 map; git-ignored).
+The map type selector offers IPF, phase, CI, IQ, Fit and PRIAS (when stored in the file or a PRIAS export is
+linked), KAM, GROD, GOS and GND (computed on first use with the parameters of section **KAM / GROD / GOS / GND**), and
+after a reconstruction the prior-β IPF, reconstruction fit, variant and packet maps.
 
-### Phase 6.6 fix 4 – APEX phases, PRIAS, hex .up2, reports for Claude (fourth user test, decision D32)
+- Section **Map colours**: IPF colour key and reference direction per phase (X, Y, Z, build direction or a custom
+  vector), not-indexed colour, colour ranges. **IPF key** shows the key; **Save as default** makes these the default
+  for new maps.
+- **Overlays** menu: HAGB, LAGB, α/β interface, Burgers boundary types, prior-β boundaries, crack paths, each with
+  colour and line width.
+- Legends (scale bar, colour bar or IPF key) are switched on in the map toolbar and dragged / resized on the map;
+  exports put them exactly where they are.
+- The viewer draws regular hexagons for hexagonal-grid maps when a measurement is at least 8 screen pixels wide,
+  otherwise a fast brick layout. The probe shows row / column, x / y, Euler angles as in OIM and in the app frame, IQ
+  and CI, as in the OIM status bar.
 
-| Change | Where |
-| --- | --- |
-| Phases identified by **crystal symmetry** (6/mmm → α, m-3m → β) and renamed 'Ti (alpha)' / 'Ti (beta)' at load in both backends; original names in the load meta; map sheet section 'Phases' (role per phase, needed only when ambiguous) | `phases.py`, `service._ebsd_load`, `backends/pymtex_backend.load_ebsd`, `matlab/+ti64/loadEbsd.m`, `gui/files_tab._phases_section` |
-| MATLAB: single-phase .ang no longer comes back as "not indexed" (phaseMap = CSList order) | `matlab/+ti64/loadEbsd.m` |
-| Cleanup fill: large not-indexed regions without a grain are no longer filled as 1-px voids (both backends) | `backends/hexgrid.component_sizes`, `pymtex_backend.cleanup`, `matlab/+ti64/cleanup.m` |
-| **PRIAS text exports** next to the .ang: detected (also on Add file), channel from the header, matched by x / y within half a step, clear mismatch messages; 'PRIAS top / centre / bottom strip' in the Maps list; registration reference PRIAS else IQ | `io/prias.py`, `ops_ebsd.figure_spec`, `layers.stored_data`, `gui/files_tab._prias_section`, `modules/registration.py` |
-| **Hex .up2** with the extra-patterns flag: padding pattern at the end of each short row skipped (no diagonal seam); point-order access for PyEBSDIndex / kikuchipy | `io/up2.py`, `modules/up2_overview.py` |
-| **.up2 ↔ .ang by scan ID**; View tab: paired map, its IQ / CI / PRIAS on the same cells, correlation + best shift | `io/up2.find_paired_ang`, `modules/up2_pair.py`, `gui/view_tab.show_up2`, MCP `read_up2_header` |
-| .up2 overview drawn as **hexagonal cells** (EBSD viewer renderer) | `modules/up2_overview.cells / layer`, `gui/tiles.register_layer` |
-| Feedback without e-mail; **Save report for Claude** (Help menu, Feedback dialog, Ctrl+Shift+R) → `reports/<date>_<category>.md` + `.json` (+ `.png`) | `report.py`, `breadcrumbs.py`, `gui/shell.py` |
-| Stitch tab: one Export button | `gui/stitch_page.py` |
-| Tests | `tests/unit/test_fix4.py`, `tests/integration/test_fix4_real.py` (JU04 / JU06, both backends) |
+#### Grains and boundaries
 
-Screenshots: `python scripts/gui_screenshots_fix4.py` → `projects/_screens_fix4/` (git-ignored).
+Section **Grains and boundaries**: grains are bounded by high-angle boundaries (HAGB, default 15°); boundaries between
+the LAGB angle (2°) and the HAGB angle inside a grain are low-angle boundaries. On the **prior β** tab the same
+section segments the reconstructed parent map. The α/α boundaries are also classified by the nearest Burgers type
+(10.53°, 60°, 60.83°, 63.26°, 90°; tolerance 3°).
 
-### Phase 6.6 fix 5 – orientation check vs OIM, cleanup as steps, tuning, badges (fifth user test, decision D33)
+#### Prior-β reconstruction
 
-| Change | Where |
-| --- | --- |
-| **Orientation check vs OIM** (JU04_area4): probe point, map (not mirrored / rotated), crystal frame X‖a, app x = −A2, y = −A1, z = −A3; verdict: match, nothing changed at load | `docs/orientation_check.md`, `scripts/orientation_check.py`, `frame.py` |
-| Load step records the .ang's CartesianAlignment + the backend's crystal frame (`frame` output, warning if they differ) | `service._ebsd_load / load_frame`, `EBSDData.alignment`, `matlab/+ti64/exportEbsd.m` |
-| **Probe** like the OIM status bar: row / column, file Euler angles (°), app-frame Euler angles (setting 2), IQ, CI | `probe.py`, `gui/ebsd_tab.on_probe` |
-| **Load** and **Cleanup** are separate sections; each cleanup operation (CI threshold, wild spikes, noise grains, void fill, grain dilation, smoothing) has its own Apply and recipe step on the previous step's output; 'Add default cleanup' | `ebsd.clean` (`ops_ebsd`), `base.CLEAN_OPS`, `PymtexBackend.clean_step`, `matlab/+ti64/cleanStep.m`, `service.add_default_cleanup`, `recipe.current_map_step` |
-| **Grain dilation** (OIM style: tolerance, minimum grain size, multiple rows, single iteration), points changed per iteration | `hexgrid.dilation_sweeps` (numba), `cleanStep.m` + `dilationFill.m` |
-| Void fill report: removed / filled / unfilled and the points left in voids larger than the maximum size; toggle 'highlight not-indexed points' (magenta) | `ops_ebsd.clean_summary`, `layers.LayerParams.highlight_ni` |
-| **Tuning replaces**: the same operation applied directly after itself replaces that step (undo restores it), also Load again and every analysis step | `service.apply / tuning_target / tune_key` (GUI, MCP tools) |
-| **Badges**: none when never used; 'changed, not applied' only against the last applied step; 'applied HH:MM'; 'stale' when upstream changed; tooltips | `badges.py`, `gui/ebsd_tab.Section` |
-| View tab .up2: Pattern panel full height, status line ends at it; Files tab groups indented under their sample; tooltips only on hover (delay, hidden on click / leave, not in report screenshots) | `gui/view_tab.py`, `gui/files_tab.py`, `gui/theme.py`, `gui/shell.py` |
-| **Indexing method label** (Hough / Spherical): asked once for 'Rescan' files or older phase names; tag in the Files tab, map info, reports, export sidecar, MCP | `sample.MapInfo.indexing`, `gui/indexing.py`, MCP `set_indexing_label`, `get_sample_sheet` |
-| Tests | `tests/unit/test_fix5.py`, `tests/integration/test_fix5_orientation.py` (probe point, frame, IPF axes; every .ang in data/ draws IPF, phase, grains, KAM in both backends), `tests/conformance/test_fix5.py` (cleanup operations incl. dilation on JU04_area1) |
+Section **Prior-β reconstruction**: reconstructs the parent β grains from the α laths with the Burgers orientation
+relationship (variant-graph method). **Apply** runs it and opens the **prior β** tab; **Run sweep** tries several
+merge settings and shows a table with thumbnails. Figures (parent grain IPF, fit, variants, packets, boundary
+misorientation, histograms) appear on **Results**. The main parameters are described in
+[3.3](#33-prior-β-reconstruction). A reconstruction computed with MATLAB is drawn by MATLAB; where MATLAB is not
+available the map area says so and offers **Reconstruct with pymtex**.
 
-Screenshots: `python scripts/gui_screenshots_fix5.py` → `projects/_screens_fix5/` (git-ignored).
+#### Grain size
 
-### Phase 6.7 – texture and Young's modulus from texture (decision D35)
+Section **Grain size** works on the map tab it is started from: on **Map** the α grains, laths and colonies, on
+**prior β** the prior-β grains. Results: tables (CSV and one XLSX workbook) and histograms with log-normal fits on
+**Results** (bin width and shown range adjustable). **Compare with an OIM grain file…** compares the α ECD with an
+OIM Analysis grain-file export using the same rules. Method: [3.4](#34-grain-size).
 
-| Change | Where |
-| --- | --- |
-| Orientation sets in the specimen frame (map sheet position, BD from the sample sheet): α or reconstructed prior β; whole map, ROI or all maps of a sample; per pixel (area) or one point per grain; grain counts and 'few grains' warnings | `texture.py` |
-| ODF (kernel density, halfwidth), max MRD, texture index, PF (α {0001} {10-10} {11-20} {10-11}; β {100} {110} {111}) and IPF (BD, beam axis, width, custom) as density and / or scatter, equal-area, upper hemisphere, antipodal, shared colour range; ODF export in MTEX text format | op `texture.run`, export op `texture.export_odf` (`ops_texture.py`); pymtex `backends/pymtex_texture.py`; MATLAB `+ti64/odfBuild.m`, `odfEval.m`, `odfExport.m`, `renderTexture.m` |
-| Single-crystal elastic-constant presets with source and DOI (Settings, 'Elastic constants'); Voigt / Reuss / Hill stiffness of the polycrystal (α + retained β by area fraction), E along BD / beam axis / width / custom ± bootstrap SD over grains, Emax / Emin, stereographic + 3D E plot; per-sample E along the beam axis | `elastic.py`, op `elastic.run`, `sample_E_table`; pymtex `stiffness_rotate`, MATLAB `+ti64/stiffnessRotate.m`, `renderElastic.m` |
-| EBSD tab: sections 'Texture' and 'Elastic properties', result tabs 'Pole figures', 'Inverse pole figures', 'Elastic' (figures, statistics, matrices, per-sample table, Export figure / Export ODF) | `gui/ebsd_tab.py`, `gui/shell.py` (Settings) |
-| MCP tools `texture`, `export_odf`, `elastic_properties`, `sample_youngs_modulus`, `elastic_presets` | `mcp_server.py` |
-| Tests | `tests/unit/test_phase67.py` (isotropic averages, single orientation, Reuss ≤ Hill ≤ Voigt, frame, ODF export, replay), `test_gui_phase67.py`, `tests/conformance/test_phase67.py` (both backends on the JU02 crop and the full map) |
+#### Texture and Young's modulus
 
-Screenshots: `python scripts/gui_screenshots_phase67.py` → `projects/_screens_phase67/` (git-ignored).
+- Section **Texture**: orientation distribution function (ODF), pole figures and inverse pole figures of the α or the
+  reconstructed prior-β orientations, for the whole map, an ROI or all maps of a sample, per pixel (area weighted) or
+  one point per grain; density and / or scatter. Results on **Pole figures** and **Inverse pole figures**;
+  **Export ODF…** writes the ODF in the MTEX text format.
+- Section **Elastic properties**: Voigt, Reuss and Hill averages of the single-crystal constants over the texture
+  (α plus retained β by area), Young's modulus along the build direction, the beam axis, the width or a custom
+  direction with a bootstrap uncertainty, optional porosity, stereographic and 3D plots on **Elastic**, and a table
+  per sample. The single-crystal constants are chosen in Settings > **Elastic constants (single crystal, GPa)**.
 
-### Phase 6.8 fix 5 – test runner, exports, Claude panel tools, display and dark theme (decision D43)
+#### Annotations, ROIs, crop and OIM comparison
 
-| Change | Where |
-| --- | --- |
-| Tests run only through `python scripts/run_tests.py [groups or paths] [--heavy] [--max-attempts N]`: groups unit, conformance, integration, gui, matlab one after another, each in a fresh process; free RAM checked first (leftover test processes closed); killed / out-of-memory / crashed / hanging tests (pytest-timeout, group timeout) retried up to 5 times, real failures not; summary in `logs/test_runs/<date-time>.md` | `scripts/run_tests.py`, `scripts/ti64_runner_plugin.py`, `[tool.ti64.run_tests]` in `pyproject.toml` |
-| Export dialog: Include offers only what is on the map (overlays when shown, annotations when the map has some) plus 'scale bar' (ticked when shown; ticked without one = the Settings scale bar); file size estimated from compressed samples of the actual image (range when they differ); the notification gives the real size | `gui/export_dialog.py`, `raster.size_estimate`, `raster.image_size_estimate` |
-| Native / 2x exports of hex maps have no background-only row at the bottom (pixels whose centre lies inside the map) | `raster.centre_count`, `raster.hexagon_grid` |
-| MCP `export_map`, `export_again`, `export_stitch`, `export_result`: without `file` (or with a folder) the Export dialog's default folder and name; never overwriting (`_2` ...); `get_view` reports `export_default` (folder, name, name parts) | `exportdefaults.py`, `mcp_server.py`, `viewstate.py` |
-| New tools (also in the Claude panel): `edit_annotations`, `scratch_band_preview`, `crack_overlay`, `link_files`, `refresh_stale`, `manage_export` (rename / move / delete exported files only), `read_docs`; the panel may now use `projects`, `create_project`, `link_map`, `compare_backends`, `set_figure_style`, `set_figure_settings` (default IPF keys, not-indexed colour, default scale bar ...), `set_backend`, `replay_project`, `set_annotations`, `scratch_repair`; it asks before deletes, setting changes and linking | `mcp_server.py`, `claude_chat.py`, `docs_index.py`, `ops_repair.preview_png`, `service.refresh_stale` |
-| A reconstruction is drawn (and exported) by the engine that computed it, which is started if needed; without it the map area says so and offers 'Reconstruct with <backend>' | `layers.layer_backend`, `layers.EngineUnavailable`, `gui/ebsd_tab.py`, `service.export` |
-| Prior-β GB overlay off by default; the map is refitted when the Claude / History panel changes its width | `gui/ebsd_tab.py`, `viewstate.py`, `gui/map_viewer.js` |
-| Dark theme: lighter accent for text (#7cb3ff), dark native controls (spin arrows, scrollbars, `color-scheme: dark`), readable red / green / amber labels; every text / background pair ≥ 4.5:1 (`theme.DARK_PAIRS`, tested) | `gui/theme.py` |
-| Tests | `tests/unit/test_fix685.py`, `test_fix685_matlab.py`, `test_run_tests.py` |
+- Section **Annotations and ROIs**: text, arrows, lines, polylines, points, crack paths and ROIs (rectangle or
+  polygon), drawn on the map, recorded and undoable. ROIs can limit texture, elastic results and exports; **Crop**
+  makes a new map from the points inside an ROI (coordinates kept).
+- Section **Compare with an OIM image**: **Choose image and compare…** finds the map area in an OIM Analysis image,
+  tries the 8 flips / rotations and shows the best match side by side (a check of the reference frame).
 
-Screenshots: `python scripts/gui_screenshots_fix685.py` → `projects/_gui_screenshots/fix685/` (git-ignored).
+#### History
 
-### Stubs (later phases)
-`modules/registration.py`, `crack.py`, `bending.py`, `indexing.py`.
+The History panel lists the steps of the selected map and tab. You can:
 
-## TODO / open points
+- **Undo / Redo** (also in the top bar), select a step to see its parameters, inputs and outputs, and
+  **Re-run with these parameters** after editing them;
+- drag a step onto another to change the order (refused with the reason when the order is not possible; the steps
+  are then re-run from the first changed one);
+- right-click a step to delete it (dependent steps: **Delete them too** or **Keep them, mark stale**), or use
+  **Delete all steps…** / **Delete stale steps…**;
+- **Replay** the project (all steps, up to a step, on another backend, with or without stale steps), **Run a recipe
+  file…**, and **Restore this version** of an earlier recipe (the last 20 are kept).
 
-- [ ] Elastic constants of the V-rich retained β of Ti64 (β preset is a Ti15Mo stand-in, D35).
-- [ ] Hashin–Shtrikman bounds: point to the intended reference (Kovarik2023_HSfit.pdf is about crack growth).
+**Compare backends** (EBSD tab) runs one step on both backends and shows every number side by side (differences above
+1 % flagged) and both figures. It needs MATLAB, so it is not available inside the Sandboxie test box.
 
-Data and inputs needed from the user:
-- [ ] **OIM images** (IPF and CI exports of the test maps) in `data/reference/`, then run `compare.oim`
-      (GUI Maps page or MCP `compare_with_oim`) for the IPF/CI comparison.
-- [x] **OIM frame check**: JU04_area4 probe point and IPF [001] map vs OIM (fix 5, docs/orientation_check.md); a
-      screen capture instead of a photo would allow a pixel-exact colour comparison.
-- [x] **JEOL BSE image + .txt pairs** (JSM-IT500HR): parser verified on 197 real pairs (D5 update, D17).
-- [ ] Images of both specimen edges for position fiducials (phase 7).
-- [ ] A real **2D grid** of overlapping SEM tiles (only 1D sets in data/) to test stitching with loops in the pair
-      graph; and tiles at another stage rotation to check that the stage → image mapping (D17) does not depend on R.
-- [ ] **Build direction of RI02 and RM02** (sample sheets); JU02 = 270° from the thesis.
-- [ ] Which OIM cleanup steps were applied to the `_cleaned` maps; raw (uncleaned) exports if available.
-- [x] Earlier results (`EBSD_data/JU`) copied to `data/reference/JU`.
+<details><summary>Implementation: EBSD tab</summary>
 
-Phase 3 open points:
-- [ ] Caliper method for grain shape vs BD (pixel-centre extent along / across the in-plane BD + one step) is
-      a first choice: confirm, or use e.g. the grain's principal axes / MTEX `caliper` (D13).
-- [ ] Variant-selection statistics against the build direction (e.g. α c-axis angle to BD per variant) if needed.
+`gui/ebsd_tab.py` (sections, `Section` drafts and badges), `gui/history_panel.py`, `gui/viewer.py` + `map_viewer.js`
+(Leaflet viewer in µm, y down), `layers.py` (coloured layers, `available`), `raster.py` (shared pixel geometry, D15,
+D20), `badges.py`, `reorder.py`, `history.py` (undo history in `.history/undo/`), `ops_ebsd.py` (load, clean,
+grains, maps, figures, overlays), `ops_repair.py` (scratch repair, D41, D42), `ops_recon.py`, `ops_grainsize.py`,
+`ops_texture.py`, `annotations.py`, `probe.py`, `frame.py` (Euler angles in the file and app frames), `ops_compare.py`
+(compare backends). Tuning replaces: `service.apply` / `tuning_target`. Decisions D22, D24, D25, D29, D31, D33, D36,
+D39–D43.
+</details>
 
-Phase 4 open points:
-- [ ] **OIM grain file export** of a test map (Analysis → Export → Grain File, with the grain tolerance and minimum
-      size used) to validate the alpha ECD (`grainsize.compare_oim`) and to verify the parser (D14).
-- [ ] Lath partition default: 15° makes colonies = alpha grains; 5° separates the 10.53° packet pairs (D14).
-- [ ] ISO 13067 / ASTM E2627 texts (not in the literature folder) to confirm min_px and the QA thresholds.
-- [ ] Prior-β boundaries are ragged at lath scale, so E112 intercepts (~22 µm on JU02) are far below the per-grain
-      calipers; consider boundary smoothing of the parent grains before intercepts (D14).
+### 2.4 Stitch tab
 
-Decisions to make:
-- [ ] Keep retained beta in the noise cleanup? The EBSD_part2 rule removes ~1/3 of indexed beta (D10).
-- [x] PRIAS: separate OIM text exports <map>_prias.txt (fix 4, D32).
-- [ ] Raw preset CI 0.1 on the fine-step raw APEX maps JU04_area1/2 (78 / 63 % of points removed, D32).
+Stitches overlapping SEM images (JEOL JSM-IT500HR, `.bmp` + `.txt`) into one mosaic per detector.
 
-Technical:
-- [ ] Remove the pymtex GND workaround once pymtex fixes `fitDislocationSystems` (D9).
-- [ ] Cache loaded + cleaned maps per backend (CLAUDE.md; objects are currently rebuilt from the recipe).
-- [ ] MATLAB halfQuadraticFilter (`l1TVFilter`) is slow (~40× pymtex).
-- [ ] Phases 7–10 (4PB, crack, .up2 re-indexing, packaging).
-- [ ] Renderer scale bars differ (pymtex 25 µm vs MATLAB 50 µm on the same full-map recon figure); harmonise the scale-bar length rule.
+- Choose the images: **All images of sample …**, a folder, or picked files. The app reads detector, pixel size,
+  magnification, stage position and rotation from each `.txt` and groups the images into **stitch sets** (same
+  magnification and pixel size, overlapping stage footprints). BSE ("BED-C") and SE ("SED") images are never mixed;
+  images of other magnifications are never stitched together.
+- The **Arrange** view shows the tiles at their stage positions; drag tiles, **Lock** them, or switch off **Stage
+  positions** (placement from image matching only). **Stitch** refines the positions within a search radius around
+  the arrangement and renders the mosaic.
+- The result opens zoomable with optional tile borders (coloured by match score) and seams; click a tile to nudge or
+  exclude it and **Re-stitch**. The **Overlaps** view shows the remaining misalignment per overlap.
+- **Info strip**: none, keep the original JEOL data bar (single column of images only), or generate a new one.
+  **Export** writes TIFF (BigTIFF with a pyramid when large) or PNG; **Open on the View tab** shows the mosaic there.
 
-Phase 6.6 fixes, open points:
-- [ ] Reordering re-runs the map's steps from the first changed one; on full maps that can take minutes (progress in
-      a notification). Steps of other maps are never moved.
-- [ ] The stage → image mapping of the Arrange view's starting positions is the measured JSM-IT500HR default (D17);
-      Stitch (not Refine) still chooses the mapping from the data.
-- [ ] Legends in SVG exports are embedded raster images (the map and boundaries stay vector).
+<details><summary>Implementation: stitching</summary>
 
-Phase 6.6 open points:
-- [ ] Specimen frame ↔ JEOL stage: the map position is entered by hand; converting stage X/Y to the specimen frame
-      needs a reference (edge fiducials, phase 7).
-- [ ] Role suggestion needs the tension side (+Y / -Y) on the sample sheet; confirm the convention for your rig.
-- [ ] Drag and drop in the file tree moves one file at a time (several: right-click per file or Auto-assign).
+`modules/stitching.py` (`scan`, `stitch_sets`, `register_pair`, `solve_positions`, `render`, seams),
+`modules/jeol_strip.py` (info strip), `ops_stitch.py` (`sem.stitch`, `sem.export`), `gui/stitch_page.py`,
+`gui/arrange_view.js`, `gui/mosaic_tiles.py`. Python-only (no analysis backend). Decisions D17, D21, D28, D30.
+</details>
 
-Phase 5 open points:
-- [ ] Pixel-exact exports: colours come from the backend, the pixel layout and line rasterisation from shared Python
-      code (D15). Confirm, or port the layout to +ti64 so MATLAB draws them end to end.
-- [ ] Native export of a hex map has non-square pixels (0.2 × 0.1732 µm, declared in the file) and the shifted
-      rows half a pixel to the left (D15). Confirm this definition of "1 px per measurement".
-- [x] Probe shows Euler angles as in OIM (file) and in the app frame (fix 5, docs/orientation_check.md).
-- [ ] Viewer: per-phase IPF keys of the view are passed to exports; the backend IPF key image shows one phase
-      at a time.
+### 2.5 Crack tab
+
+Placeholder: the crack analysis (tracing fatigue cracks on BSE / EBSD maps, relating them to the microstructure and the
+4-point-bending stress) comes in a later phase. Crack paths can already be drawn as annotations on the EBSD tab and
+shown with the crack overlay.
+
+### 2.6 Export and file naming
+
+**Export** (EBSD tab, View tab, Stitch tab, and right-click on a figure in **Results**) opens the Export dialog:
+
+- **Format**: PNG, TIFF, SVG or PDF (vector formats drawn by the backend that computed the map).
+- **Resolution**: native (one pixel per measurement step, square pixels, true aspect), 2× / 4× / 8× (from 4× on,
+  hexagonal maps are drawn as regular hexagons), raw grid (one pixel per point, hex rows squashed, for checks), or a
+  figure of a given width in mm at a DPI, or an exact width / height in pixels.
+- **Region**: whole map, the current view or an ROI; optionally the jagged edges of a hex map cut off.
+- **Include**: only what the map shows (overlays, annotations when the map has any, the scale bar); the dialog shows
+  the final size in pixels and µm and an estimated file size (measured from compressed samples of the image); after
+  the export the notification gives the real size and a **Show** button.
+- **Save as** with **Browse…**: the folder of the last export of this map, else the last export folder of the
+  project, else your Pictures folder. If that folder does not exist or cannot be written, the dialog says so under
+  **Save as** and offers **Use the project's exports folder**; nothing is written until the folder works.
+- An existing file is never overwritten without asking (rename to the next free number, or overwrite).
+- **Earlier exports** lists the last exports of this map with **Export again** (same settings).
+
+File names are built from what the export contains, with one checkbox per part (**Name parts**):
+`<name>[_repaired]_<KIND>[_GB][_ROI-<roi>|_crop][_<range>][_scale|_scale_directions][_legend][_annotations][_<resolution>]`,
+for example `JU02_microstructure_IPF_GB_scale_8x_resolution.png`. Every export also writes a JSON sidecar with all
+settings into the project and adds a line to the export log (settings, file, date) for re-export.
+
+<details><summary>Implementation: export</summary>
+
+`ops_export.py` (`export.map`), `gui/export_dialog.py`, `exportname.py` (names), `exportdefaults.py` (default folder
+and name shared with the MCP tools, `folder_problem`, `ExportFolderUnusable`), `exportlog.py`, `legends.py`,
+`raster.py` (`hexagon_grid`, `centre_count`: a pixel belongs to the export when its centre lies inside the map, so
+there is no background row or column at the edges; `size_estimate`), `service.export` (runs the op unrecorded into
+`exports/<id>/`, copies the file through a temporary file + rename, so a failed copy never leaves half a file).
+Pixel exports: colours from the backend, pixel layout and lines from shared Python code (D15). Decisions D15, D20,
+D31, D41–D43.
+</details>
+
+### 2.7 Settings
+
+The gear in the top bar opens **Settings**; every change is saved at once.
+
+![Settings: analysis backend and IPF colour key](docs/img/settings_backend.png)
+
+- **Analysis backend**: pymtex or MATLAB for this project. Unavailable backends are shown with the reason (for
+  example "MATLAB is not available inside the Sandboxie box"). Switching never hides or invalidates earlier steps:
+  they keep their backend label.
+- **IPF colour key per phase (shared by both renderers)**: key (ipfTSLKey = OIM-like colours, default for α;
+  ipfHKLKey, default for β; ipfHSVKey = MTEX default; ipfSpotKey), reference direction and whether the key is drawn
+  in figures (D43).
+- **Figure style**: colour maps, line widths and colours, scale bar, figure width and DPI, theme (**System
+  (Windows)**, **Light**, **Dark**).
+- **Scale bar (default for every new map, image and export)**.
+- **Parent β phase (prior-β reconstruction)**: the β lattice parameter added when a map has no β phase.
+- **Elastic constants (single crystal, GPa)**: presets with source and DOI; **Reset to the literature values**.
+- **Claude panel**, **Paths (this machine)** (MTEX folder, MATLAB, literature folder, data folder, cache),
+  **Feedback**, and the project's disk use with **Clear cache** (results are rebuilt from the recipe when needed).
+
+![Settings: figure style and theme](docs/img/settings_figure.png)
+
+<details><summary>Implementation: settings</summary>
+
+`settings.py` (`Settings`, `Paths`, `load_settings`, `save_preferences`; machine paths from the TOML file, user
+choices in `%APPDATA%\ti64app\preferences.json`), `gui/shell.py` (`settings_dialog`), `gui/theme.py` (light / dark
+colours, every text / background pair ≥ 4.5:1). The MATLAB backend is reported unavailable without starting MATLAB
+when `TI64_NO_MATLAB=1` is set or the app runs inside a Sandboxie box (`matlab_backend.matlab_blocked_reason`).
+</details>
+
+### 2.8 The Claude panel and reports
+
+- **Claude** (top bar, with a project open) opens your own Claude Code in a terminal on the right of the window. It
+  has only the app's tools: it can read the project, run analysis steps (recorded and tagged "by Claude" in the
+  History, undoable), change the view, draw annotations, export, and read this manual (`read_docs`, including the
+  folded implementation notes). It asks before deleting, changing settings or linking files. The panel shares usage
+  limits with your other Claude Code sessions; the rest of the app never needs it.
+- **Help > Save report for Claude…** (Ctrl+Shift+R) writes a report (description, what you were doing, the last log
+  lines, optionally a screenshot) to the `reports/` folder for Claude Code to read. **Feedback / GitHub issue…**
+  prepares a GitHub issue instead. Paths are shortened to file names; no measurement data are included.
+- **Help > Open the reports folder / Open the log folder**.
+
+![The Help menu](docs/img/help_menu.png)
+
+<details><summary>Implementation: Claude panel, MCP tools and reports</summary>
+
+`gui/claude_panel.py`, `claude_chat.py` (launches `claude` with only the ti64 tools), `mcp_server.py` (every service
+operation has an MCP tool, plus resources `ti64://projects/{project}/recipe` …), `docs_index.py` (`read_docs`:
+pages, sections, search; a `<summary>` line counts as a section), `report.py`, `breadcrumbs.py`, `feedback.py`.
+Decisions D16, D38–D40, D43.
+</details>
+
+## 3. Methodology
+
+### 3.1 Data, reference frame and cleanup
+
+- `.ang` files (EDAX TSL / OIM exports, often a hexagonal grid) are loaded with EDAX **setting 2** in both backends;
+  map frame x right, y down; the plotting convention is east = x, out of screen = −z. The frame was checked against
+  OIM Analysis on a probe point (Euler angles, IQ, CI, crystal direction) and on the IPF map
+  ([docs/orientation_check.md](docs/orientation_check.md), D1, D33).
+- Phases are identified by crystal symmetry and named "Ti (alpha)" / "Ti (beta)" (D32). In the exports used here the
+  Fit column is constant and only CI and IQ are usable; PRIAS comes from separate OIM text exports.
+- The input state (raw or OIM-cleaned) selects the cleanup preset. Raw APEX maps: CI < 0.1 first, then the noise
+  cleanup of EBSD_part2.m; OIM-cleaned maps: no CI filter (OIM already changed the CI), same noise cleanup (D7, D10,
+  D33). Each operation is a separate step so its effect can be checked with **Compare to original**.
+- Grains for noise detection use MTEX's `alpha = 0`, so not-indexed regions stay separate grains (as in MTEX 6.1, D7).
+  Retained β is kept by the noise rule but small β grains can be removed with the noise (D10).
+
+<details><summary>Implementation: loading and cleanup</summary>
+
+pymtex: `PymtexBackend.load_ebsd` (`mtex.loadEBSD(f, setting=2)`), `clean_step`, `backends/hexgrid.py` (neighbour
+tables, dilation sweeps in numba). MATLAB: `+ti64/loadEbsd.m` (`EBSD.load(f,'setting',2)`, plotting convention set
+through MTEX 7's API), `cleanStep.m`, `dilationFill.m`, `neighbourTable.m`. Loaded maps are cached per backend under
+the project (`cache/maps/`), keyed by file, input state and parameters. Conformance:
+`tests/conformance/test_fix5.py` (every cleanup operation on JU04 Area 1, both backends).
+</details>
+
+### 3.2 Grains, boundaries and orientation maps
+
+- α grains: MTEX `calcGrains` with HAGB 15° and LAGB 2° (`alpha` = 3.1, the MTEX default for gridded maps); minimum
+  grain size 1 px for segmentation, larger minimums are applied in the grain-size statistics.
+- Burgers α/α boundary types between variants of one β grain: 10.53°, 60°, 60.83°, 63.26°, 90° (computed in each
+  backend from `orientation.Burgers(csBeta, csAlpha)`), tolerance 3°.
+- KAM: kernel order 1–3, pairs above 5° ignored. GROD / GOS from the grain mean orientation. GND: α basal /
+  prismatic / pyramidal ⟨a⟩ and pyramidal ⟨c+a⟩ systems, Poisson ratio 0.34, gradient stencil "1hop" (D8, D9).
+
+<details><summary>Implementation: grains and maps</summary>
+
+`GrainParams`, `MapParams`, `BURGERS_TYPES` in `backends/base.py`; pymtex `backends/pymtex_analysis.py`
+(`calc_grains`, `compute_map`, `gnd_map` with a workaround for a pymtex 1.0.0 bug, D9); MATLAB `+ti64/calcGrains.m`,
+`computeMap.m`, `exportGrains.m`. Boundary classification: `ops_ebsd.classify_boundaries`. Conformance:
+`tests/conformance/test_phase2.py`.
+</details>
+
+### 3.3 Prior-β reconstruction
+
+The method follows the Research Assignment ([docs/beta_reconstruction_method.md](docs/beta_reconstruction_method.md),
+port of EBSD_part2.m): noise cleanup, α grains at 1.5° with smoothing, the Burgers orientation relationship (parent
+to child), optional refinement of the OR, the **variant-graph** method (or the older graph method) to cluster α grains
+into parent grains, voting, merging of similar parent grains (single threshold or progressive), merging of
+inclusions, and the fit of every α grain to its parent.
+
+| Parameter | Meaning | Default |
+| --- | --- | --- |
+| segAngle | α grain segmentation angle | 1.5° |
+| method | variantGraph or graph | variantGraph |
+| vgThreshold / vgTolerance | variant-graph threshold and tolerance | 5° / 1.5° |
+| orMode, orMaxDev | OR: `limit` = refined OR only if ≤ orMaxDev from Burgers, else Burgers; `burgers`; `refined` | limit, 1° |
+| mergeMode / mergeThreshold | merging similar parent grains | single, 3° |
+| inclusionMaxSize | parent grains of at most this many α grains merged into their surrounding | 5 |
+| reconsider | second voting round for α grains left untransformed | off |
+| betaLattice | β lattice parameter added when the map has no β phase | 3.32 Å |
+
+Background and threshold ranges: MTEX `parentGrainReconstructor`, variant-graph method (Niessen et al. 2022,
+doi:10.1107/S1600576721011560; Hielscher et al. 2022, doi:10.1016/j.mtla.2022.101399); reconstruction 5–8°, merging
+about 3° (Yang et al. 2025, doi:10.1016/j.ijlmm.2025.07.009). The deviation of the refined OR from Burgers is always
+reported. Ti variants (12 Burgers variants) and packets ({110}β ∥ (0001)α) and the variant-selection statistics are
+computed in Python from the backend's result, the same for both backends (D12, D13). Maps with α only get the parent
+phase added (D36).
+
+<details><summary>Implementation: prior-β reconstruction</summary>
+
+`ReconParams` (`backends/base.py`, names as in EBSD_part2.m `par`); pymtex `backends/pymtex_recon.py`; MATLAB
+`+ti64/reconstruct.m`, `exportRecon.m`; Python-only `modules/recon_analysis.py` (variants, packets, grain shape along
+/ across the build direction). Known difference (full JU02 map): the refined OR deviates 0.82° from Burgers in MATLAB
+and 1.02° in pymtex, so with orMode `limit` MATLAB uses the refined OR and pymtex Burgers; grain counts and fit differ
+accordingly (D12). Conformance: `tests/conformance/test_phase3.py` (three 1000 × 1000 crops, same OR),
+`test_phase3_full.py` (full JU02 against the reference), `test_fix682.py` (second voting round).
+</details>
+
+### 3.4 Grain size
+
+Rules after ISO 13067 / ASTM E2627: grains with fewer than 5 pixels and grains touching the map edge are excluded from
+the per-grain statistics; the method is written next to every number; warnings when the mean used grain has fewer
+than 100 pixels or fewer than 100 grains are used (D14).
+
+- **α grains**: equivalent circle diameter (ECD = √(4A/π)), number-weighted and area-weighted (each grain counted in
+  proportion to its area). The lath partition is the grains step used (default HAGB 15°).
+- **Lath thickness**: minor axis of the second-moment ellipse, and the median linear intercept perpendicular to each
+  lath's long axis (laths = aspect ratio ≥ 2).
+- **Colonies / packets**: α grains merged across Burgers 10.53° boundaries (mean orientations within 3°).
+- **Prior-β grains**: ECD, and width / length relative to the build direction from ASTM E112 mean intercepts across /
+  along BD (edge chords counted half), with chord-length distributions and per-grain calipers.
+- **Statistics**: mean, SD, median, p10 / p90 and log-normal fits (maximum likelihood, KS test), number- and
+  area-weighted; the retained-β fraction of the loaded map, the analysed map and the reconstruction.
+
+<details><summary>Implementation: grain size</summary>
+
+`ops_grainsize.py` (`GrainSizeParams`), Python-only `modules/grain_size.py` (moment ellipse, intercepts, log-normal
+fits) on per-grain geometry from each backend (`grain_geometry`: pymtex `PymtexAnalysis.grain_geometry`, MATLAB
+`+ti64/grainGeometry.m`; colonies via `merge_colonies`). Conformance: `tests/conformance/test_phase4.py`.
+</details>
+
+### 3.5 Texture and ODF
+
+Orientations are taken in the specimen frame (map position from the map sheet, build direction from the sample
+sheet; without them the map axes are used and the result says so). The ODF is a kernel density estimate (de la Vallée
+Poussin kernel, halfwidth 5° by default); reported: maximum MRD and texture index. Pole figures: α {0001}, {10-10},
+{11-20}, {10-11}; β {100}, {110}, {111}; inverse pole figures along the build direction, the beam axis, the width or a
+custom direction; equal-area, upper hemisphere, shared colour range. Few grains give a warning: a texture from one map
+of large prior-β grains is not representative (D35, D36).
+
+<details><summary>Implementation: texture</summary>
+
+`texture.py` (orientation sets, frames), `ops_texture.py` (`texture.run`, `texture.export_odf`); pymtex
+`backends/pymtex_texture.py`; MATLAB `+ti64/odfBuild.m`, `odfEval.m`, `odfExport.m`, `renderTexture.m`. Conformance:
+`tests/conformance/test_phase67.py`.
+</details>
+
+### 3.6 Elastic constants and Young's modulus
+
+The single-crystal stiffness of α (and of retained β, by area fraction) is rotated into every orientation and averaged:
+Voigt (mean stiffness), Reuss (inverse of the mean compliance) and Hill (their mean). Young's modulus is reported along
+the build direction, the beam axis, the width or a custom direction, with a bootstrap standard deviation over grains
+(200 runs), and as stereographic and 3D plots. Presets (Settings): α default Fisher & Renken 1964
+(doi:10.1103/PhysRev.135.A482); alternatives Rossin et al. 2023 (EBM Ti64 by RUS, doi:10.1016/j.ndteint.2023.102803)
+and Wielewski et al. 2017 (doi:10.1016/j.actamat.2016.12.026); β default Ti15Mo (Olejnak et al. 2023,
+doi:10.1016/j.matdes.2023.112474) as a stand-in, because no constants of the V-rich β of Ti64 were found.
+Optional porosity: homogeneous, randomly placed, near-spherical pores (Mori–Tanaka = Hashin–Shtrikman upper bound;
+Mori & Tanaka 1973, doi:10.1016/0001-6160(73)90064-3; Hashin & Shtrikman 1963, doi:10.1016/0022-5096(63)90060-7);
+elongated lack-of-fusion pores are not modelled (D35, D41).
+
+<details><summary>Implementation: elastic properties</summary>
+
+`elastic.py` (presets, averages, porosity), `ops_texture.py` (`elastic.run`, per-sample table); pymtex
+`stiffness_rotate`, MATLAB `+ti64/stiffnessRotate.m`, `renderElastic.m`.
+</details>
+
+### 3.7 Stitching and registration
+
+Tiles are placed from the stage positions (stage → image axes chosen from the data; measured default +Y → down,
++X → left on the JSM-IT500HR) and refined by image matching: phase correlation and normalised cross-correlation (NCC)
+of the overlaps, sub-pixel refinement at full resolution, weak pairs (NCC < 0.3) rejected, then a global least-squares
+solution anchored to the stage, dropping the worst pair while the residual is above 3 px. Rendering places tiles with
+sub-pixel accuracy and blends only in a 32-px band around each seam (midline or minimum-difference path), so there is
+no ghosting. SE images can use the BSE layout (same image numbers), giving aligned mosaics. The data bar height comes
+from the `.txt` (64 / 128 / 256 px at 1280 / 2560 / 5120 px width) (D17, D21, D28, D30).
+
+Registration of BSE images to EBSD maps uses PRIAS (else IQ) as the reference image; this module is not finished
+(see [Known limitations](#6-known-limitations--open-points)).
+
+<details><summary>Implementation: stitching and registration</summary>
+
+`modules/stitching.py`, `modules/jeol_strip.py`, `ops_stitch.py`; `modules/registration.py` (stub). Tests:
+`tests/unit/test_stitching.py` (synthetic tiles with known sub-pixel offsets), `tests/integration/test_stitching_real.py`
+(data/test/stitch and the JU04–JU06 SEM images).
+</details>
+
+## 4. Projects, recipe and replay
+
+- A project folder holds `recipe.json` (the steps), `files.json` (linked files and sheets), `gui_state.json` (what is
+  shown), `export_log.json`, `outputs/<sample>_<step>/` (results), `exports/<id>/` (exported files and their JSON
+  settings), `cache/` (rebuildable) and `.history/` (undo history and the last 20 recipe versions).
+- Every write is atomic (temporary file + rename). If the app was closed during a step, it offers to re-run it.
+- **Replay** re-runs the recipe into a scratch copy and compares the outputs (hashes for files, values for tables).
+
+## 5. Implementation by backend
+
+<details><summary>Implementation: the two backends and the conformance tests</summary>
+
+- One interface, `backends/base.py` (`AnalysisBackend`, typed parameters, backend-neutral results). pymtex
+  (`backends/pymtex_backend.py`, in-process) and MATLAB (`backends/matlab_backend.py`: its own headless MATLAB
+  process `-nodesktop -nosplash`, never your open MATLAB; large objects stay in MATLAB, per-pixel arrays move through
+  temporary HDF5 files; a dead engine is restarted once with a plain message; code in `matlab/+ti64/`).
+- Each backend computes and draws; figures may look slightly different. Shared figure settings (IPF key, colour maps,
+  line widths, scale bar, size, DPI) are passed to both renderers.
+- MATLAB is unavailable (shown, not an error) when the MATLAB Engine or MTEX is not installed, when
+  `TI64_NO_MATLAB=1`, or inside a Sandboxie box (licence error 5201); the engine is then never started.
+- Known differences: OR refinement on full JU02 0.82° (MATLAB) vs 1.02° (pymtex) from Burgers (D12); MATLAB's
+  halfQuadraticFilter is about 40× slower; MATLAB draws the corrected β IPF key from EBSD_part2.m; scale-bar length
+  rules differ (see below); `parula` exists only in MATLAB (pymtex draws viridis); scratch repair is pymtex only.
+- Conformance tests (`tests/conformance/`) run each core operation on both backends on the JU02 crops and the full map
+  and compare numbers (grain counts, ECD, fit statistics, KAM maps) within stated tolerances; they never compare
+  images. They and all other MATLAB tests are marked `matlab` and run only outside the Sandboxie box
+  (`scripts\run_tests.py matlab`).
+</details>
+
+## 6. Known limitations / open points
+
+- Crack analysis, 4-point-bending stress mapping, BSE ↔ EBSD registration and `.up2` re-indexing are not finished.
+- Scratch repair is experimental and pymtex only.
+- Elastic constants of the V-rich retained β of Ti64 are not available; the β preset is a Ti15Mo stand-in (D35).
+- Prior-β boundaries are ragged at lath scale, so E112 intercepts are much smaller than the per-grain calipers (D14).
+- The OIM grain-file format for **Compare with an OIM grain file…** has not been verified on a real export (D14).
+- The scale-bar length rule differs between the renderers (pymtex 25 µm vs MATLAB 50 µm on the same figure).
+- Legends in SVG exports are embedded raster images (maps and boundaries stay vector).
+- The original Hough-indexed JU04 maps, their PRIAS exports and the OIM screenshots of JU04 were lost on 2026-12-04;
+  tests that needed them use the reindexed maps or are skipped (the skip names the missing file).
+- The build directions of RI02 and RM02 are not yet entered.

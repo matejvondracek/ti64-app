@@ -3,5 +3,7 @@
 [paths]
 mtex_path = 'C:\tools\mtex\mtex-7.2.0'          # MTEX 7.2 folder (contains startup_mtex.m)
 matlab_root = 'C:\Program Files\MATLAB\R2025b'   # optional, informational
-literature_dir = 'C:\Claude\literature'
+literature_dir = 'C:\Users\matej\Documents\Literature'
+data_dir = 'G:\SEM_data'                         # measurement data, read-only: <sample>\EBSD, <sample>\SE_BSE
+                                                 # (the environment variable TI64_DATA_DIR overrides it)
 cache_dir = ''                                   # empty = projects/<name>/cache

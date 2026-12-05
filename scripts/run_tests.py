@@ -130,6 +130,21 @@ def _matlab_available() -> bool:
         return False
 
 
+def _matlab_blocked() -> str:
+    """'' or why the matlab group cannot run on this machine (Sandboxie box, TI64_NO_MATLAB=1)."""
+    # same rule as ti64app.backends.matlab_backend.matlab_blocked_reason (not imported: it loads the backends)
+    if os.name == "nt":
+        import ctypes
+        try:
+            if ctypes.windll.kernel32.GetModuleHandleW("SbieDll.dll"):
+                return "MATLAB not available in the box - run outside"
+        except (OSError, AttributeError):
+            pass
+    if os.environ.get("TI64_NO_MATLAB", "").strip() not in ("", "0"):
+        return "MATLAB not available here (TI64_NO_MATLAB=1)"
+    return ""
+
+
 class TreeMonitor(threading.Thread):
     """Polls the RAM of a process tree, remembers every descendant, kills the tree if free RAM gets too low."""
 
@@ -409,6 +424,7 @@ def summary_md(results: list[GroupResult], opts, started: dt.datetime) -> str:
           f"after all attempts, {tot['flaky']} flaky (resources).**",
           "", "Status: " + ("DONE - every test finished." if tot["unfinished"] == 0 else
                            "NOT DONE - some tests did not finish; run again.")]
+    L += [f"- {n}" for n in getattr(opts, "group_notes", [])]
     for g in results:
         if g.notes:
             L += ["", f"## {g.name}: retries", ""] + [f"- {n}" for n in g.notes]
@@ -463,8 +479,16 @@ def main(argv: list[str] | None = None) -> int:
         print(msg, flush=True)
 
     groups = build_groups(opts.targets, opts.heavy)
-    if "matlab" in groups and not _matlab_available():
+    opts.group_notes = []
+    blocked = _matlab_blocked()
+    if "matlab" in groups and blocked:
+        n = f"matlab group skipped: {blocked}"
+        log(f"[matlab] {n}")
+        opts.group_notes.append(n)
+        groups.pop("matlab")
+    elif "matlab" in groups and not _matlab_available():
         log("[matlab] MATLAB Engine not installed: group skipped")
+        opts.group_notes.append("matlab group skipped: MATLAB Engine not installed")
         groups.pop("matlab")
     log(f"run_tests: groups {', '.join(groups)}; heavy={opts.heavy}; logs in {work.relative_to(REPO)}")
     results = []

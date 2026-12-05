@@ -32,7 +32,6 @@ def _write_up2(path, n_cols=3, n_rows=2, w=4, h=5, hexgrid=False):
     return pats
 
 
-@pytest.mark.up2
 def test_up2_synthetic(tmp_path):
     f = tmp_path / "t.up2"
     pats = _write_up2(f)

@@ -43,6 +43,41 @@ WATCH_S = 2.0                # how often the MATLAB process / crash dumps are ch
 log = logging.getLogger("ti64app.matlab")
 
 
+def in_sandboxie() -> bool:
+    """True when this process runs inside a Sandboxie box (Sandboxie injects SbieDll.dll into every boxed process).
+    MATLAB's licence check fails there (error 5201), so the engine is never started."""
+    if os.name != "nt":
+        return False
+    try:
+        import ctypes  # noqa: PLC0415
+
+        return bool(ctypes.windll.kernel32.GetModuleHandleW("SbieDll.dll"))
+    except (OSError, AttributeError):
+        return False
+
+
+def matlab_blocked_reason() -> str:
+    """Why MATLAB cannot be used on this machine before anything is tried ('' = it may be tried): TI64_NO_MATLAB=1
+    or a Sandboxie box. Checked without starting the engine, so no licence dialog ever appears."""
+    if os.environ.get("TI64_NO_MATLAB", "").strip() not in ("", "0"):
+        return "MATLAB is not available here (TI64_NO_MATLAB=1). Use the pymtex backend."
+    if in_sandboxie():
+        return ("MATLAB is not available inside the Sandboxie box (MATLAB licence error 5201). Use the pymtex "
+                "backend here, or run the app outside the box to use MATLAB.")
+    return ""
+
+
+def engine_package_problem() -> str:
+    """'' when the MATLAB Engine package is installed, else why not. Note: find_spec('matlab.engine') imports the
+    'matlab' package, which puts MATLAB's DLL folders on the search path (checked only after matlab_blocked_reason)."""
+    try:
+        if importlib.util.find_spec("matlab") is None or importlib.util.find_spec("matlab.engine") is None:
+            return "MATLAB Engine for Python (matlabengine==25.2.*) is not installed"
+    except (ImportError, ValueError):
+        return "MATLAB Engine for Python could not be imported"
+    return ""
+
+
 class _EngineDied(Exception):
     """Internal: the MATLAB process of the engine is gone or crashed."""
 
@@ -85,11 +120,12 @@ class MatlabBackend:
     def unavailable_reason(self) -> str:
         if os.environ.get("TI64_MATLAB_OFF"):               # tests / screenshots: behave as on a PC without MATLAB
             return "MATLAB is turned off for this run (TI64_MATLAB_OFF)"
-        try:
-            if importlib.util.find_spec("matlab") is None or importlib.util.find_spec("matlab.engine") is None:
-                return "MATLAB Engine for Python (matlabengine==25.2.*) is not installed"
-        except (ImportError, ValueError):
-            return "MATLAB Engine for Python could not be imported"
+        blocked = matlab_blocked_reason()
+        if blocked:
+            return blocked
+        missing = engine_package_problem()
+        if missing:
+            return missing
         mtex = load_settings().paths.mtex_path
         if not mtex:
             return "paths.mtex_path is not set (settings.local.toml or %APPDATA%/ti64app/settings.toml)"

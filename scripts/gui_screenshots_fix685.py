@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import argparse
 import os
-import shutil
 import subprocess
 import sys
 import time
@@ -22,7 +21,7 @@ import urllib.request
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from gui_screenshots import REPO, Run, inp, mark, wait_idle  # noqa: E402
+from gui_screenshots import REPO, Run, empty_folder, inp, mark, safe_work_folder, wait_idle  # noqa: E402
 
 CROPS = REPO / "data" / "test" / "crops"
 C1000 = next(CROPS.glob("*JU02*_crop1000.ang"))
@@ -82,18 +81,6 @@ def prepare(work: Path) -> None:
 
 
 def flow(r: Run, page, base: str, work: Path) -> None:
-    step0 = r.step
-
-    def step(name, fn):                                  # a failed step must not leave its dialog open
-        def run():
-            for _ in range(3):
-                if page.locator(".q-dialog").count():
-                    page.keyboard.press("Escape")
-                    page.wait_for_timeout(400)
-            fn()
-        step0(name, run)
-    r.step = step
-
     def open_project(name: str):
         page.goto(base + "/")
         wait_idle(page, 800)
@@ -167,6 +154,33 @@ def flow(r: Run, page, base: str, work: Path) -> None:
         page.wait_for_timeout(500)
     r.step("export annotated map", export_annotated)
 
+    # ---- fix 6.8.5+6 item 8: a folder that does not exist / cannot be written ---------------------------------------
+    def folder_problem_shots(prefix: str):
+        """Save as in a folder under a FILE (cannot be created): the warning under Save as, then 'Use the project's
+        exports folder' clears it."""
+        dest = inp(page, "exp_dest")
+        dest.fill(str(work / "not_a_folder" / "sub" / "map.png"))
+        dest.blur()
+        page.wait_for_timeout(800)
+        mark(page, "exp_folder_problem").wait_for()
+        mark(page, "exp_folder_problem").scroll_into_view_if_needed()
+        page.wait_for_timeout(400)
+        r.shot(f"{prefix}export_folder_cannot_be_used_warning")
+        mark(page, "exp_use_project_folder").click()
+        page.wait_for_timeout(800)
+        if mark(page, "exp_folder_problem").is_visible():
+            raise AssertionError("the folder warning stays after 'Use the project's exports folder'")
+        mark(page, "exp_dest").scroll_into_view_if_needed()
+        r.shot(f"{prefix}export_folder_project_exports_used")
+
+    def export_folder():
+        open_ebsd(MID2, 3000)
+        export_open()
+        folder_problem_shots("")
+        page.keyboard.press("Escape")
+        page.wait_for_timeout(500)
+    r.step("export folder unusable", export_folder)
+
     # ---- item 14: prior-beta GB overlay off by default -----------------------------------------------------------
     def beta_tab():
         open_ebsd(MID, 3000)
@@ -226,6 +240,7 @@ def flow(r: Run, page, base: str, work: Path) -> None:
         r.shot("dark_reconstruction_section_number_spin_arrows")
         export_open()
         r.shot("dark_export_dialog_top")
+        folder_problem_shots("dark_")
         mark(page, "exp_mode").click()
         page.locator(".q-menu .q-item", has_text="size in pixels").first.click()
         page.wait_for_timeout(800)
@@ -256,7 +271,7 @@ def flow(r: Run, page, base: str, work: Path) -> None:
         mark(page, "rtab_results").click()
         wait_idle(page, 2000)
         r.shot("dark_results_tab")
-        mark(page, "mtab_alpha").click()
+        mark(page, "mtab_beta").click()            # the alpha tab has no grains here: Overlays is disabled there
         wait_idle(page, 2000)
         mark(page, "viewer_overlays").click()
         page.wait_for_timeout(700)
@@ -312,17 +327,13 @@ def main() -> int:
     ap.add_argument("--headed", action="store_true")
     ap.add_argument("--reuse", action="store_true")
     a = ap.parse_args()
-    out, work = Path(a.out), Path(a.work)
-    out.mkdir(parents=True, exist_ok=True)
-    for f in out.glob("*.png"):
-        f.unlink()
+    out, work = empty_folder(a.out), safe_work_folder(a.work)
     if not (a.reuse and (work / "projects" / "fix685").is_dir()):
-        if work.exists():
-            shutil.rmtree(work)
-        work.mkdir(parents=True)
+        empty_folder(work)
         prepare(work)
     for f in (work / "exports").glob("*"):
         f.unlink()
+    (work / "not_a_folder").write_text("a file where the export folder would be", encoding="utf-8")
     mock = work / "dialogs.json"
     mock.write_text('{"queue": []}', encoding="utf-8")
     env = {k: v for k, v in os.environ.items() if not k.startswith("PYTEST")}

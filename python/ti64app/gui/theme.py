@@ -67,6 +67,7 @@ input[type=number]::-webkit-inner-spin-button, input[type=number]::-webkit-outer
 .q-btn.q-focusable:focus-visible .q-focus-helper {{ opacity: .25 !important; }}
 .ti-home h1 {{ font-size: 30px; font-weight: 700; color: {NAVY}; }}
 .ti-stale-bar {{ background: #fff1e6; color: #9a3412; border-top: 1px solid #f0b48a; }}
+.ti-warn-box {{ background: #fff1e6; color: #9a3412; border: 1px solid #f0b48a; border-radius: 6px; padding: 4px 8px; }}
 """
 
 D_PAGE, D_CARD, D_RAISED, D_TEXT, D_MUTED, D_BORDER = "#111827", "#1f2937", "#273244", "#e5e7eb", "#9ca3af", "#374151"
@@ -88,6 +89,7 @@ body.body--dark {{ background: {D_PAGE}; color: {D_TEXT}; --ti-border: {D_BORDER
 .body--dark .ti-applied {{ color: #86efac; border-color: #166534; }}
 .body--dark .ti-draft {{ color: #fbbf24; border-color: #b45309; }}
 .body--dark .ti-stale-bar {{ background: #3b2414; color: #fdba74; border-top-color: #9a3412; }}
+.body--dark .ti-warn-box {{ background: #3b2414; color: #fdba74; border-color: #9a3412; }}
 .body--dark .ti-home h1 {{ color: #bfdbfe; }}
 .body--dark .bg-white, .body--dark .ti-surface {{ background: {D_CARD} !important; }}
 .body--dark .q-tabs {{ color: {D_TEXT}; }}
@@ -149,12 +151,25 @@ DARK_PAIRS = [(D_TEXT, D_PAGE), (D_TEXT, D_CARD), (D_TEXT, D_RAISED), (D_MUTED, 
 THEMES = {"system": None, "light": False, "dark": True}         # ui.dark_mode values (None = auto)
 
 
+def add_style(css: str) -> None:
+    """ui.add_css without its file check. ui.add_css first tests Path(css).is_file(); inside a Sandboxie box the stat
+    of a long CSS text as a file name crashes the whole process (access violation in Sandboxie's file hook, seen in
+    the GUI tests and as a blank page in the browser). The CSS is added the way ui.add_css adds a string."""
+    try:
+        from nicegui import json as ng_json  # noqa: PLC0415
+        from nicegui.functions.style import _add_javascript  # noqa: PLC0415  (private; checked against nicegui 3.18)
+    except ImportError:                                       # another NiceGUI version: the public route
+        ui.add_css(css)
+        return
+    _add_javascript(f"addStyle({ng_json.dumps(css).replace('<', chr(92) + 'u003c')});")
+
+
 def apply_theme() -> None:
     """Call once at the top of every page: colours, CSS and the theme of Settings (light / dark / system)."""
     ui.colors(primary=PRIMARY, secondary=NAVY, accent="#0f766e", positive=OK, negative=ERR, warning=WARN,
               info="#1d4ed8", dark=TEXT)
-    ui.add_css(CSS)
-    ui.add_css(DARK_CSS)
+    add_style(CSS)
+    add_style(DARK_CSS)
     ui.query("body").classes("ti-body")
     try:
         from ..settings import load_settings  # noqa: PLC0415

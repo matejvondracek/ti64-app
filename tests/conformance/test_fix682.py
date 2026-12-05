@@ -17,6 +17,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from tests.conftest import find_data
 from ti64app.backends import get_backend
 from ti64app.backends.base import RECON_FILLED, RECON_UNTRANSFORMED, LoadParams, ReconParams
 
@@ -82,12 +83,13 @@ def test_ju02_full_pymtex_option_off_unchanged():
 
 
 @pytest.mark.slow
-@pytest.mark.hough
 def test_ju04_area1_second_round():
-    f = next((REPO / "data" / "JU04").rglob("JU04_area1.ang"), None)
-    if f is None:
-        pytest.skip("data/JU04/EBSD/JU04_area1.ang missing (git-ignored)")
-    names = {1: "Ti (beta)", 2: "Ti (alpha)"}
+    from ti64app.phases import for_file, load_names
+
+    # written for the Hough export JU04_area1.ang (lost on 2026-12-04): its reindexed raw map (same scan) instead;
+    # the measured numbers below are of the Hough map, the asserted tolerances compare the two backends
+    f = find_data("JU04", "EBSD/JU04_area1.ang", "EBSD/*Area 1_OIM Map 1_Rescan.ang")
+    names = load_names(for_file(f))
     out = {}
     for rc in (False, True):
         rp = ReconParams(sweep=[], orMode="burgers", reconsider=rc)

@@ -20,6 +20,8 @@ from pathlib import Path
 import numpy as np
 from nicegui import run as ng_run
 from nicegui import ui
+
+from .theme import add_style
 from nicegui.element import Element
 
 from .. import service
@@ -586,7 +588,7 @@ def stitch_page() -> None:
             error(e, "Could not open the mosaic")
             return
         ms = side["params"]["min_score"]
-        ui.add_css(".ti64-label span { font: 600 12px sans-serif; white-space: nowrap; "
+        add_style(".ti64-label span { font: 600 12px sans-serif; white-space: nowrap; "
                    "text-shadow: 0 0 3px #fff, 0 0 2px #fff; }")
         opts = gs.get("stitch_result_view", default=None) or {"borders": True, "seams": False}
         seams_npz = (p.root / step.outputs[f"seams_{d}"].path) if f"seams_{d}" in step.outputs else None

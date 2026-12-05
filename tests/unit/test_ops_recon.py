@@ -77,6 +77,13 @@ def test_recon_figures(rchain):
     assert (rchain.root / "reconstruction_log.txt").read_text().count("\n") == 1
 
 
+def test_recon_figure_matlab_unavailable(rchain, monkeypatch):
+    monkeypatch.setenv("TI64_NO_MATLAB", "1")
+    with pytest.raises(Exception, match="unavailable.*pymtex"):
+        service.run(rchain, "recon.figure", {"map_id": MAP, "kind": "fit"}, backend="matlab")
+
+
+@pytest.mark.matlab
 def test_recon_figure_wrong_backend_is_refused(rchain):
     with pytest.raises(Exception, match="engine that computed it|unavailable"):
         service.run(rchain, "recon.figure", {"map_id": MAP, "kind": "fit"}, backend="matlab")

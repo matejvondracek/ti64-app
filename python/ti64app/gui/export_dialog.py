@@ -79,6 +79,7 @@ class NameBox:
         self.manual = False
         self._setting = False
         self.short = False
+        self.on_target = None            # called with the target whenever it changes (folder check of the dialog)
         with ui.row().classes("w-full items-end gap-2 no-wrap"):
             self.dest = ui.input("Save as", value="").classes("grow").mark("exp_dest") \
                 .tooltip((tooltip + " " if tooltip else "") + "Enter exports.")
@@ -176,6 +177,8 @@ class NameBox:
                            + (" · typed by hand (name parts not applied)" if self.manual else "")
                            + (" · name shortened so the path stays within 250 characters" if self.short else ""))
         self.rebuild_btn.set_visibility(self.manual)
+        if self.on_target is not None:
+            self.on_target(t)
 
     async def confirm(self) -> Path | None:
         """The target; if the file exists ask: rename (next free number) or overwrite. None = back to the dialog."""
@@ -433,6 +436,39 @@ async def export_dialog(p: Project, gs: GuiState, kind: str, run_step, map_id: s
                      tooltip=(f"Folder of the last export of this {'map' if is_map else kind}; the name is built "
                               "from what the export contains (ticked parts below)."))
         dest = nb.dest
+        # fix 6.8.5+6 item 8: a folder that does not exist / cannot be written (e.g. Pictures not available) is named
+        # here with a one-click alternative, before anything is exported
+        with ui.row().classes("w-full items-center gap-2 no-wrap ti-warn-box").mark("exp_folder_problem") as fp_row:
+            ui.icon("folder_off").classes("text-lg")
+            fp_text = ui.label("").classes("text-sm grow break-all")
+            from ..exportdefaults import folder_problem, project_exports_folder  # noqa: PLC0415
+
+            def use_project_folder():
+                pf = project_exports_folder(p)
+                folder_problem(pf, create=True)          # the project's own folder may be made (a new project has none)
+                nb.folder = str(pf)
+                nb._set(str(pf / nb.target().name))
+                nb._show()
+                check_folder()
+            ui.button("Use the project's exports folder", icon="folder_special", on_click=use_project_folder) \
+                .props("outline dense no-caps no-wrap").classes("shrink-0").mark("exp_use_project_folder") \
+                .tooltip(f"Save in {project_exports_folder(p)} instead")
+
+        checked: dict = {}
+
+        def check_folder(_=None, force: bool = True) -> bool:
+            folder = nb.target().parent
+            if not force and checked.get("folder") == folder:     # same folder: no new probe while typing a name
+                return not checked.get("why")
+            why = folder_problem(folder)
+            checked.update(folder=folder, why=why)
+            fp_text.text = (f"Cannot save here: {why}. Choose another folder with Browse…, or save in the "
+                            "project's exports folder." if why else "")
+            fp_row.set_visibility(bool(why))
+            return not why
+        check_folder()
+        dest.on("blur", check_folder)
+        nb.on_target = lambda _t: check_folder(force=False)      # Browse…, name parts, typing (fix 6.8.5+6)
         sb_cb.on_value_change(nb.refresh)
         if ov is not None:
             ov.on_value_change(nb.refresh)
@@ -707,8 +743,7 @@ async def export_dialog(p: Project, gs: GuiState, kind: str, run_step, map_id: s
         async def go():
             c = choices()
             target = nb.target()
-            if not target.parent.is_dir():
-                ui.notify(f"Folder {target.parent} does not exist.", type="warning")
+            if not check_folder():                       # named in the dialog, with 'Use the project's exports folder'
                 return
             if is_map and c["format"] == "svg":           # estimate first; offer PDF / PNG above ~100 MB (item 6)
                 from ..svg_vector import SVG_WARN_BYTES  # noqa: PLC0415

@@ -68,6 +68,17 @@ def test_grainsize_figures(gchain):
             continue
         st = service.run(gchain, "grainsize.figure", {"map_id": MAP, "kind": k})
         assert Image.open(gchain.root / st.outputs["figure"].path).size[0] > 200, k
+
+
+def test_grainsize_figure_matlab_unavailable(gchain, monkeypatch):
+    """Without MATLAB (Sandboxie box, TI64_NO_MATLAB=1) a MATLAB figure is refused with a plain message, no engine."""
+    monkeypatch.setenv("TI64_NO_MATLAB", "1")
+    with pytest.raises(Exception, match="unavailable.*pymtex"):
+        service.run(gchain, "grainsize.figure", {"map_id": MAP, "kind": "alpha_ecd"}, backend="matlab")
+
+
+@pytest.mark.matlab
+def test_grainsize_figure_wrong_backend_is_refused(gchain):
     with pytest.raises(Exception, match="engine that computed it|unavailable"):
         service.run(gchain, "grainsize.figure", {"map_id": MAP, "kind": "alpha_ecd"}, backend="matlab")
 
