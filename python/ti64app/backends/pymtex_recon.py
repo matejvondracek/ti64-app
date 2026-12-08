@@ -127,11 +127,15 @@ def p2c_from_quat(q, p2cB):
 
 
 def _or_vectors(p2c, csParent, csChild) -> dict:
-    """Parent-frame vectors (cartesian, cubic: = hkl / uvw) that the OR maps onto (0001)alpha and [2-1-10]alpha."""
+    """Parent-frame UNIT vectors (cartesian, cubic: = hkl / uvw) that the OR maps onto (0001)alpha and [2-1-10]alpha
+    (Miller.xyz is in lattice units, e.g. 1/c for the plane: normalised, as in the MATLAB backend)."""
     from mtex import Miller  # noqa: PLC0415
 
-    return {"plane_parent_xyz": _a((p2c.inv() * Miller(0, 0, 0, 1, csChild)).xyz).reshape(-1)[:3].tolist(),
-            "dir_parent_xyz": _a((p2c.inv() * Miller(2, -1, -1, 0, csChild, "uvw")).xyz).reshape(-1)[:3].tolist()}
+    def unit(m):
+        v = _a(m.xyz).reshape(-1)[:3].astype(float)
+        return (v / np.linalg.norm(v)).tolist()
+    return {"plane_parent_xyz": unit(p2c.inv() * Miller(0, 0, 0, 1, csChild)),
+            "dir_parent_xyz": unit(p2c.inv() * Miller(2, -1, -1, 0, csChild, "uvw"))}
 
 
 def check_or(ebsdRaw, par) -> dict:

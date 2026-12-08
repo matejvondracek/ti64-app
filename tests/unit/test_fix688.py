@@ -185,3 +185,19 @@ def test_matlab_results_have_the_pymtex_shape(monkeypatch):
     c = be.check_or(h, ReconParams(sweep=[]))
     assert c["n_noise_px"] == 3 and c["refined_quat"] == q[0]
     assert c["refined"]["plane_parent_xyz"] == [1.0, 0.0, 0.0]          # lattice units (1/c) -> unit vector
+
+
+def test_or_check_vectors_are_unit_vectors(crop300_ju02):
+    """MATLAB run 2026-12-08: Miller.xyz is in lattice units (plane 1/c = 0.213); both backends return unit vectors."""
+    from ti64app.backends import get_backend
+    from ti64app.backends.base import LoadParams, ReconParams
+
+    be = get_backend("pymtex")
+    h = be.load_ebsd(LoadParams(file=crop300_ju02, input_state="oim_cleaned"))
+    try:
+        r = be.check_or(h, ReconParams(sweep=[]))
+    finally:
+        be.release(h)
+    for k in ("refined", "burgers"):
+        for v in ("plane_parent_xyz", "dir_parent_xyz"):
+            assert np.linalg.norm(r[k][v]) == pytest.approx(1, abs=1e-6), (k, v)

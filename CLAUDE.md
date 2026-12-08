@@ -218,4 +218,8 @@ Claude Code runs inside a Sandboxie box ("Blackwall"), started in auto mode. Ins
     conformance tests are this reminder, with the tests that changed:
     "Run outside the box (normal PowerShell, any folder):
     cd C:\Claude\ti64-app; C:\Users\matej\miniforge3\envs\ti64\python.exe scripts\run_tests.py matlab".
+    Directly above it, give a second command that runs ONLY the MATLAB tests of what changed since the user's
+    last MATLAB run (files or node ids, e.g. `scripts\run_tests.py tests/conformance/test_x.py
+    tests/conformance/test_y.py::test_z`), for a quick check; the full `run_tests.py matlab` stays the last line
+    and is run before a larger change is called done. A targeted run counts as a MATLAB run for the tests it ran.
     Never call the round done without it.
