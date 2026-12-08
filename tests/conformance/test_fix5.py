@@ -1,5 +1,5 @@
 """Phase 6.6 fix 5: the single cleanup operations (incl. OIM-style grain dilation) in both backends on JU04 Area 1
-(raw export, hex grid, 247,484 points). The original Hough export JU04_area1.ang was lost on 2026-12-04; the
+(raw export, hex grid, 247,484 points). The original Hough export JU04_area1.ang is missing; the
 reindexed raw map 'MVH1_JU04_Area 1_OIM Map 1_Rescan.ang' (same scan) is used instead, phases named from its header. Counts compared within tolerances: the grains of the noise / void /
 dilation steps come from each engine's calcGrains (alpha = 0), which differ slightly between MTEX 7.2 and pymtex."""
 from __future__ import annotations

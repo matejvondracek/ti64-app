@@ -109,16 +109,25 @@ Claude Code runs inside a Sandboxie box ("Blackwall"), started in auto mode. Ins
     step, ~2.6 M points each); crops/ (300x300 and 1000x1000 test crops, made by scripts/make_crops.py);
     stitch/ (JEOL SEM tiles: 8 positions x (BSE "BED-C" + SE "SED") .bmp + .txt in one folder; filter by
     $SM_DETECTOR / file name, never mix detectors).
-  - data_dir = G:\SEM_data (settings paths.data_dir; TI64_DATA_DIR overrides): <sample>\EBSD and
-    <sample>\SE_BSE for JU02, JU04, JU05, JU06; reference\JU (earlier results to reproduce, copy of
-    EBSD_data/JU from my Research Assignment); Ti64_DED_Area 2_OIM Map 2.up2 (43 GB, 6 M patterns of
-    60x60 px, square grid, 0.5 um step).
-  - JU04\EBSD: reindexed maps MVH1_JU04_Area 1-4 ..._Rescan.ang (raw) and _Rescan_cleaned_cleaned.ang
-    (OIM-cleaned), and two hex .up2 files paired with the Area 1/2 _Rescan.ang by scan ID.
-    JU06\EBSD: JU06_compression / _tensile / _tensile_mid / _tensile_crack.ang (raw APEX, alpha only,
-    the 4PB maps) and MVH1_JU06_* rescans. SE_BSE: SEM images (.bmp + .txt, mixed magnifications).
-  - Lost on 2026-12-04 (do not look for them): the Hough-indexed JU04_area1-4.ang and their PRIAS
-    exports, the OIM screenshots of data/reference/JU04, JU07, some JU06 rescans.
+  - data_dir = G:\SEM_data (read-only; settings paths.data_dir; TI64_DATA_DIR overrides), restored
+    2026-12-07. One folder per sample: JU02, JU04, JU05, JU06, JU07, JU09, each with EBSD\ and/or SE_BSE\
+    (JU02 and JU05 have only one of them). Tests take EVERY sample folder found there, never a fixed list.
+    Also: reference\JU (earlier results to reproduce, copy of EBSD_data/JU from my Research Assignment:
+    the JU02 map, JU_IPF_map.png, figures_prior_beta\); IPFKey\ (old IPF key figures and scripts);
+    MVH1-3.edaxh5 (APEX project files, not read by the app); old\ (an older JU02 export); test\ (a copy of
+    data/test - the tests keep using data/test in the repo); Ti64_DED_Area 2_OIM Map 2.up2 (43 GB, 6 M
+    patterns of 60x60 px, square grid, 0.5 um step).
+  - <sample>\EBSD: reindexed maps MVH<n>_<sample>_..._Rescan.ang (raw) and _Rescan_cleaned_cleaned.ang
+    (OIM-cleaned). JU04: Areas 1-4, two hex .up2 files paired with the Area 1/2 _Rescan.ang by scan ID,
+    and the PRIAS exports JU04_area1-4_prias.txt (area1 is named JU04_area1_prias.txt.txt). JU06:
+    JU06_compression / _tensile / _tensile_mid / _tensile_crack.ang (raw APEX, alpha only, the 4PB maps)
+    with their _prias.txt, MVH1_JU06_* rescans and 'EBSD positioning'. JU07 (MVH2, Area 3) and JU09
+    (MVH3, Area 1): one rescan each, raw + cleaned.
+  - <sample>\SE_BSE: JEOL SEM images (.bmp + .txt, mixed magnifications) at the top and in subfolders
+    (e.g. 'typical microstructure', 'stitch 1', 'stich along crack path', 'large EBSD pos'); tests that
+    loop over images include the subfolders.
+  - Still missing (do not look for them): the Hough-indexed JU04_area1-4.ang (their PRIAS exports are
+    there) and the OIM screenshots of data/reference/JU04.
 - Tests find data under data_dir through tests/conftest.py (find_data / data_files: sample folder +
   file pattern, never fixed paths). A missing file -> an equivalent file that exists, or a skip that
   names the exact missing file. G: is an HDD: load each big file once per session (fixture scope).

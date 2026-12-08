@@ -3,7 +3,7 @@ voting round for untransformed alpha (item 2, 'reconsider').
 
   JU02 1000x1000 crop (ideal Burgers in both, as test_phase3): states incl. filled noise equal on >= 99.9 % of
       pixels, with the second round on and off; second-round counts within max(3, 15 %).
-  JU02 full map (slow): MATLAB with its default 1 deg rule and the option OFF stays at the Research Assignment
+  JU02 full map (slow): MATLAB with the Research Assignment 1 deg OR rule and the option OFF stays at the Research Assignment
       reference (47 grains >= 5 um, ECD area-weighted 93.9 um; docs/beta_reconstruction_method.md); the fill does
       not change these numbers (they come from the parent grains). pymtex as test_phase3_full.
   JU04_area1 (raw APEX export, slow): option off and on in both backends: reconstructed fraction within 0.015 (the
@@ -57,17 +57,15 @@ def test_crop_states_and_second_round(crop1000, reconsider):
 
 
 def _full():
-    from tests.conftest import DATA
+    from tests.conftest import reference_file
 
-    f = sorted(DATA.glob("*JU02*.ang"))
-    if not f:
-        pytest.skip("full JU02 map missing")
-    return f[0]
+    return reference_file("*JU02*.ang")           # <data_dir>/reference/JU (Research Assignment reference)
 
 
 @pytest.mark.slow
 def test_ju02_full_matlab_reference_option_off():
-    r, st = _run("matlab", _full(), ReconParams(sweep=[]))
+    # the Research Assignment rule: refined OR used when <= 1 deg from Burgers (recorded as a legacy OR choice)
+    r, st = _run("matlab", _full(), ReconParams(sweep=[], orMode="limit", orMaxDev=1.0))
     assert r["reconsider"] is False
     assert r["or_used"] == "refined"
     assert r["n_grains_min_ecd"] == pytest.approx(47, abs=3)
@@ -86,7 +84,7 @@ def test_ju02_full_pymtex_option_off_unchanged():
 def test_ju04_area1_second_round():
     from ti64app.phases import for_file, load_names
 
-    # written for the Hough export JU04_area1.ang (lost on 2026-12-04): its reindexed raw map (same scan) instead;
+    # written for the Hough export JU04_area1.ang (missing): its reindexed raw map (same scan) instead;
     # the measured numbers below are of the Hough map, the asserted tolerances compare the two backends
     f = find_data("JU04", "EBSD/JU04_area1.ang", "EBSD/*Area 1_OIM Map 1_Rescan.ang")
     names = load_names(for_file(f))

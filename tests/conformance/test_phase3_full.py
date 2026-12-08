@@ -1,7 +1,8 @@
 """Phase 3 on the FULL JU02 map (slow; MATLAB part needs MATLAB): JU02 reference numbers of the Research
 Assignment (docs/beta_reconstruction_method.md, MTEX 6.1: 47 grains >= 5 um, 701 fragments, ECDaw 93.9 um,
 mean fit 3.38 deg, 50.7 % fit > 3 deg) and the measured results of docs/decisions.md D12.
-Each backend reconstructs with its default 1 deg OR rule AND with ideal Burgers (conformance: same OR)."""
+Each backend reconstructs with the Research Assignment 1 deg OR rule (orMode limit) AND with ideal Burgers
+(conformance: same OR)."""
 import pytest
 
 from ti64app.backends import get_backend
@@ -11,12 +12,9 @@ pytestmark = pytest.mark.slow
 
 
 def _full():
-    from tests.conftest import DATA
+    from tests.conftest import reference_file
 
-    f = sorted(DATA.glob("*JU02*.ang"))
-    if not f:
-        pytest.skip("full JU02 map missing")
-    return f[0]
+    return reference_file("*JU02*.ang")           # <data_dir>/reference/JU (Research Assignment reference)
 
 
 def _recon(name, mode):

@@ -321,6 +321,7 @@ class FigureParams(BaseModel):
     custom_vector: tuple[float, float, float] | None = None
     ipf_keys: dict[str, IpfKeySetting] | None = None   # per-phase key / direction (viewer); before key/direction
     clim: tuple[float, float] | None = None
+    cmap: str | None = None                   # colour map of this map (None = Settings: KAM / CI, IQ, fit; fix 6.8.8)
     prias_column: int = 0                     # PRIAS columns in the .ang rows (0 bottom, 1 centre, 2 top), if any
     ni_color: str | None = None               # not-indexed colour (black/white/grey/transparent/#rrggbb; None = Settings)
 
@@ -514,7 +515,7 @@ def figure_spec(ctx: OpContext, p: FigureParams):
         v = v.astype(float)
         if p.kind == "fit" and np.nanmin(v) == np.nanmax(v):
             raise DataUnavailable(f"Fit is constant ({np.nanmin(v):g}) in this .ang: not stored by the export")
-        spec.values, spec.cmap = v, "gray" if p.kind == "iq" else style.colormap_scalar
+        spec.values, spec.cmap = v, p.cmap or ("gray" if p.kind == "iq" else style.colormap_scalar)
         if p.kind == "ci":
             spec.values = np.where(phase > 0, v, np.nan)
             if sheet.input_state == "oim_cleaned":
@@ -559,7 +560,7 @@ def figure_spec(ctx: OpContext, p: FigureParams):
             raise ValueError(f"{p.kind} values were computed by {vstep.backend}; recompute with {ctx.backend.name}")
         ctx.step.inputs.append(f"{vsrc}:values")
         v = step_npz(ctx, vsrc, "values")["values"]
-        spec.values, spec.cmap = v, style.colormap_kam if p.kind == "kam" else style.colormap_scalar
+        spec.values, spec.cmap = v, p.cmap or (style.colormap_kam if p.kind == "kam" else style.colormap_scalar)
         unit = "1/m²" if p.kind == "gnd" else "°"
         spec.colorbar_label = f"{p.kind.upper()} ({unit})"
         if p.kind == "gnd":

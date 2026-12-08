@@ -38,6 +38,7 @@ REF_KEYS = ("source", "grains", "recon", "values", "grainsize")
 NAMES = {"ebsd.load": "Load map", "ebsd.cleanup": "Cleanup", "ebsd.clean": "Cleanup operation", "ebsd.scratch_repair": "Scratch repair (experimental)", "grains.calc": "Grains and boundaries",
          "map.compute": "KAM / GROD / GOS / GND map", "figure": "Figure", "compare.oim": "Compare with OIM",
          "recon.run": "Prior-β reconstruction", "recon.sweep": "Parameter sweep", "recon.figure": "Reconstruction figure",
+         "recon.or_check": "OR refinement check",
          "grainsize.run": "Grain size", "grainsize.figure": "Grain-size figure",
          "grainsize.compare_oim": "Grain size vs OIM", "annotations.set": "Annotations", "texture.run": "Texture",
          "elastic.run": "Elastic properties"}

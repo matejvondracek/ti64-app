@@ -336,7 +336,10 @@ class Project:
     def data_folders(self) -> list[Path]:
         """Where 'Find missing' searches without asking (phase 6.7 fix 2): the folder of every linked file (or its
         nearest existing parent, if the folder itself was moved) and the folder one level above it, except a drive
-        root or the user's home folder (too large to walk). Folders inside another listed folder are dropped."""
+        root or the user's home folder (too large to walk). Folders inside another listed folder are dropped. The
+        measurement-data folder of the Settings (paths.data_dir / TI64_DATA_DIR) comes first (fix 6.8.8 item 12)."""
+        from .settings import data_dir  # noqa: PLC0415
+
         home = Path.home().resolve()
         cands: set[Path] = set()
         for m in self.files():
@@ -353,6 +356,12 @@ class Project:
         cands = {c for c in cands if c.parent != c and c not in (home, home.parent)}
         roots = sorted(cands, key=lambda p: len(p.parts))
         out: list[Path] = []
+        try:
+            dd = data_dir()
+        except Exception:  # noqa: BLE001  (unreadable settings: the linked folders alone)
+            dd = None
+        if dd is not None and dd.is_dir():
+            out.append(dd.resolve())
         for c in roots:
             if not any(c == r or r in c.parents for r in out):
                 out.append(c)

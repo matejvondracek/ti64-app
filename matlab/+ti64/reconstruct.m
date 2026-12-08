@@ -5,7 +5,9 @@ function [rid, res] = reconstruct(id, par)
 %   par fields (degrees, same names as python ReconParams): cleanAngle, noiseMaxIndexed, noiseMaxVoid,
 %   segAngle, smoothIter, method ('variantGraph'|'graph'), vgThreshold, vgTolerance, vgNumIter,
 %   vgInflation, graphThreshold, graphTolerance, graphInflation, minProb, orRefine (true/false),
-%   orMaxDev (refined OR kept if <= this from Burgers), orMode ('limit'|'burgers'|'refined'),
+%   orChoice ('burgers' (default) | 'refined' with orQuat = the OR of 'Check OR refinement' (ti64.checkOR),
+%   a b c d parent -> child | 'legacy' = steps recorded before fix 6.8.8: orRefine, orMaxDev (refined OR kept if
+%   <= this from Burgers), orMode ('limit'|'burgers'|'refined')),
 %   mergeMode ('single'|'progressive'), mergeThreshold, mergeStart, mergeStep, inclusionMaxSize,
 %   badFit, histMinECD, stepAngle, noiseAngle, sweep (n x 2 cell {mode, deg}), logFile ('' = none).
 %   Stores struct(ebsd = PARENT MAP, job, parentGrains, parentEBSD, ebsdKept, childGrains, ebsdRaw, gBpre,
@@ -18,43 +20,10 @@ function [rid, res] = reconstruct(id, par)
 tAll = tic;
 ebsdRaw = ti64.store('get', id);
 deg = degree;
-% Raw APEX exports of alpha-only scans have no cubic phase (JU04_area3/4, JU06_*.ang): add the parent phase
-% (m-3m, a from Settings = par.betaLattice, EBSD_part2.m: 3.32 A) to the phase list BEFORE the reconstructor
-% is built (fix 6.7.1 item 1). Phases are named by symmetry at load time, so 'Ti (beta)' <=> cubic phase.
-if isfield(par, 'betaLattice'), aBeta = double(par.betaLattice); else, aBeta = 3.32; end
-res.beta_added = ~any(strcmpi(ebsdRaw.mineralList, 'Ti (beta)'));
-if res.beta_added            % MTEX 7.2 phaseList: CSList is a phaseItem array, phaseMap the file's phase numbers
-  ebsdRaw.CSList(end + 1) = crystalSymmetry('m-3m', [aBeta aBeta aBeta], 'mineral', 'Ti (beta)');
-  ebsdRaw.phaseMap(end + 1) = max(ebsdRaw.phaseMap) + 1;
-end
-
-% --- noise cleanup (on ALL pixels so grains don't grow into voids) ---
-[grains1, e1] = calcGrains(ebsdRaw, 'angle', par.cleanAngle * deg, 'alpha', 0);
-gid1 = e1.grainId;
-isNoise = (grains1.isIndexed & grains1.numPixel <= par.noiseMaxIndexed) | ...
-          (~grains1.isIndexed & grains1.numPixel <= par.noiseMaxVoid);
-keep = ~ismember(gid1, grains1.id(isNoise));
-clear grains1 e1 gid1
-ebsd = ebsdRaw(keep);
-[grains, ebsd] = calcGrains(ebsd, 'angle', par.segAngle * deg);
-if par.smoothIter > 0, grains = smooth(grains, par.smoothIter); end
-res.n_noise_px = nnz(~keep);
-res.n_child_grains = numel(grains);
-
-% --- job and OR ---
-alpha = ebsd('Ti (alpha)');
-job = parentGrainReconstructor(ebsd, grains);
-job.csParent = ebsdRaw.CSList(ebsdRaw.name2id('Ti (beta)'));   % of the file, or added above
-job.csChild = alpha.CS;
-p2cB = orientation.Burgers(job.csParent, job.csChild);
-job.p2c = p2cB;
-res.or_dev_deg = NaN; res.or_used = 'burgers';
-if par.orRefine
-  job.calcParent2Child;
-  res.or_dev_deg = angle(job.p2c, p2cB) / deg;
-  useRefined = strcmp(par.orMode, 'refined') || (strcmp(par.orMode, 'limit') && res.or_dev_deg <= par.orMaxDev);
-  if useRefined, res.or_used = 'refined'; else, job.p2c = p2cB; end
-end
+% noise cleanup, alpha grains, job with ideal Burgers (shared with ti64.checkOR, fix 6.8.8)
+[ebsdRaw, ebsd, grains, job, p2cB, keep, r0] = ti64.childJob(ebsdRaw, par);
+res.beta_added = r0.beta_added; res.n_noise_px = r0.n_noise_px; res.n_child_grains = r0.n_child_grains;
+res = chooseOR(job, p2cB, par, res);
 
 % --- reconstruction ---
 switch par.method
@@ -228,3 +197,28 @@ P.prop.ti64_recon_fit = reshape(fit, size(P));
 P.prop.ti64_recon_state = reshape(st, size(P));
 end
 
+function res = chooseOR(job, p2cB, par, res)
+% The OR the reconstruction uses (fix 6.8.8 item 2, same as pymtex_recon._choose_or): 'burgers' = ideal Burgers,
+% 'refined' = the checked OR par.orQuat (recorded in the step, so replay uses the same OR), 'legacy' = refined in
+% the run and used by orMode / orMaxDev (steps recorded before the explicit choice existed).
+choice = 'legacy';
+if isfield(par, 'orChoice'), choice = char(par.orChoice); end
+res.or_dev_deg = NaN; res.or_used = 'burgers';
+switch choice
+  case 'refined'
+    q = double(par.orQuat(:));
+    job.p2c = orientation(quaternion(q(1), q(2), q(3), q(4)), job.csParent, job.csChild);
+    res.or_dev_deg = angle(job.p2c, p2cB) / degree;
+    res.or_used = 'refined';
+  case 'legacy'
+    if par.orRefine
+      job.calcParent2Child;
+      res.or_dev_deg = angle(job.p2c, p2cB) / degree;
+      useRefined = strcmp(par.orMode, 'refined') || (strcmp(par.orMode, 'limit') && res.or_dev_deg <= par.orMaxDev);
+      if useRefined, res.or_used = 'refined'; else, job.p2c = p2cB; end
+    end
+  otherwise
+    job.p2c = p2cB;
+end
+res.or_quat = [job.p2c.a job.p2c.b job.p2c.c job.p2c.d];
+end

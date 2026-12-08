@@ -244,11 +244,18 @@ def font_path(family: str, bold: bool = False, italic: bool = False) -> str:
 
 
 def available_fonts() -> list[str]:
-    """FONT_CHOICES that exist on this machine (others fall back to DejaVu)."""
+    """Every font family installed on this machine (fix 6.8.8 item 10, report 1812): the usual ones of
+    FONT_CHOICES first, then all others alphabetically."""
     from matplotlib import font_manager  # noqa: PLC0415
 
-    names = {f.name for f in font_manager.fontManager.ttflist}
-    return [f for f in FONT_CHOICES if f in names] or ["DejaVu Sans"]
+    names = {f.name for f in font_manager.fontManager.ttflist if f.name and not f.name.startswith(".")}
+    first = [f for f in FONT_CHOICES if f in names]
+    return (first + sorted(names - set(first), key=str.casefold)) or ["DejaVu Sans"]
+
+
+# MTEX-like colour bar (fix 6.8.8 item 10, report 1812): semi-transparent black box, white text (the text turns white
+# by itself on a dark box, _Look)
+MTEX_COLORBAR = {"box": True, "box_color": "#000000", "box_opacity": 0.55, "bold": None}
 
 
 @lru_cache(maxsize=256)

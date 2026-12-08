@@ -11,7 +11,7 @@ else
   lim = double(clim(:)');
 end
 if lim(2) <= lim(1), lim(2) = lim(1) + 1; end
-cm = feval(char(cmapName), 256);
+cm = ti64.cmapTable(cmapName, 256);     % name or n x 3 table (fix 6.8.8)
 lut = uint8(round(255 * [cm ones(256, 1)]));
 ok = isfinite(v);
 k = 1 + round(255 * min(max((v(ok) - lim(1)) / (lim(2) - lim(1)), 0), 1));

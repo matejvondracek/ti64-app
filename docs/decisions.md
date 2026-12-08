@@ -1508,3 +1508,40 @@ Manual: written for someone who never saw the development: no phase / fix / repo
 history, no links to internal notes; implementation blocks list the MTEX (MATLAB) and pymtex functions with their
 options per analysis, not the app's modules. App texts and tool descriptions say "not available yet" instead of a
 phase. Screenshots are taken with the window fitted to the content (or as whole elements), never cut.
+
+## D46 (2026-12-08) Phase 6.8 fix 8: OR refinement chosen by the user, scratch repair, dark accent, legends, data folder
+
+OR refinement: the automatic "refined OR if <= 1 deg from Burgers" rule is replaced by an explicit check and choice.
+recon.or_check (both backends: pymtex calcParent2Child on the alpha/alpha boundaries of the reconstruction's cleanup
+and grains; MATLAB ti64.checkOR, same inputs) records the deviation from Burgers, the refined quaternion, the number
+of grain pairs and the refined planes/directions (nearest cubic {110}/<111> of the parent, Burgers OR
+doi:10.1107/S1600576721011560). The user then picks Burgers or refined (orChoice, default Burgers); above 5 deg the
+app warns and marks refined "not recommended" (the user's threshold: a refinement that large means the boundaries
+used do not follow Burgers, not a real OR change). A check is outdated when the map step changed
+(cleanup, repair, new load) or one of the grain settings it used (cleanAngle, noiseMaxIndexed, noiseMaxVoid,
+segAngle, smoothIter); then the run uses Burgers and says why. Steps recorded with orMode/orMaxDev replay with the old
+rule. The reported angle is the one of the backend that ran the check (JU02 1000x1000 crop, pymtex: 0.96 deg from
+23,428 pairs). MCP: check_or_refinement; reconstruct_beta(or_choice, refined_above_5deg_confirmed).
+
+Scratch repair: needs a current reconstruction (refused otherwise) and uses its OR. Replacing every band point threw
+measured laths away (JU04_A: the scratch lowered IQ by 30 % but left CI and the parent fit unchanged), and accepting a
+lath from one side only produced stripes; now only damaged points (not indexed, CI < ci_min, no parent grain, fit >
+variant_tol_deg) are refilled. Older steps keep replacing all band points.
+
+Recipe: a repeated identical cleanup step and a second load of the same map replace the earlier step (also when
+Update reruns a stale cleanup).
+
+Dark theme: NiceGUI 3 puts Quasar's `.text-primary{color:... !important}` in the cascade layer quasar_importants; an
+unlayered !important rule loses to a layered one, so the dark accent never reached text and icons. theme.add_style
+moves every !important rule into @layer overrides; for !important declarations an earlier layer wins, and overrides
+comes before quasar_importants in NiceGUI's layer order. Measured contrast on the dark
+cards: 2.5-2.8 before, 6.0-6.8 after for text and active icons, 3.2 for grey inactive icons.
+
+Legends: the Style button opens "Legend style and layout"; each legend has a size (% of map width), the colour bar
+an editable title (default quantity + unit) and an MTEX look (no box, black text); fonts are every installed family;
+colour maps viridis, turbo, jet, plasma, inferno, cividis, gray, parula per map (parula only in MATLAB; MATLAB gets a
+256-row table for maps it has no function for). Export names: _colourbar after _scale/_scale_directions; each placed
+legend can be left out of an export.
+
+Data folder: G:\SEM_data restored on 2026-12-07 with JU02, JU04-JU07, JU09; tests loop over every sample folder
+found (conftest.data_samples) and take the reference results from <data_dir>/reference/JU (conftest.reference_file).

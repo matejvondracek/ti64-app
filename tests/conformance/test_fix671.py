@@ -62,7 +62,7 @@ def test_grain_ci_conformance_crop(crop300_ju02):
 def test_grain_ci_conformance_raw_apex():
     from ti64app.phases import for_file, load_names
 
-    # the Hough export JU04_area1.ang was lost on 2026-12-04: its reindexed raw map (same scan) instead
+    # the Hough export JU04_area1.ang is missing: its reindexed raw map (same scan) instead
     f = find_data("JU04", "EBSD/JU04_area1.ang", "EBSD/*Area 1_OIM Map 1_Rescan.ang")
     _check(_grain_ci_runs(f, "raw", load_names(for_file(f))))
 
@@ -70,7 +70,7 @@ def test_grain_ci_conformance_raw_apex():
 @pytest.mark.slow
 def test_alpha_only_reconstruction_conformance(tmp_path):
     """A raw APEX export with alpha only: both backends add the parent phase and agree on the result. Written for
-    JU04_area3.ang (lost on 2026-12-04; its reindexed map has two phases); JU06_compression.ang is alpha-only too."""
+    JU04_area3.ang (missing; its reindexed map has two phases); JU06_compression.ang is alpha-only too."""
     from tests.integration.test_fix5_orientation import _head_crop
     from ti64app.backends.base import ReconParams
 

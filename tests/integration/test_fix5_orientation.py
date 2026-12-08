@@ -1,7 +1,7 @@
 """Phase 6.6 fix 5, items 1, 3, 4 and 14 on the real maps (slow; both backends, MATLAB when available).
 
 Probe point of JU04_area4 (row 86, column 305, 0-based, hex grid), checked against the OIM Analysis status bar
-(JU04_area4_OIM_IPF.jpg, lost with the Hough export on 2026-12-04): Euler (147.4, 34.1, 98.4) deg, x,y 61.00,14.90 um, IQ 78013.4,
+(JU04_area4_OIM_IPF.jpg, missing like the Hough export JU04_area4.ang): Euler (147.4, 34.1, 98.4) deg, x,y 61.00,14.90 um, IQ 78013.4,
 CI 0.436, crystal direction [5 -2 -3 7] || A3. docs/orientation_check.md.
 """
 from __future__ import annotations
@@ -11,7 +11,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from tests.conftest import data_files, find_data
+from tests.conftest import data_files, data_samples, find_data
 from ti64app import frame
 from ti64app.backends import get_backend
 from ti64app.backends.base import LoadParams
@@ -104,7 +104,7 @@ def test_ipf_colour_of_probe_equals_oim_axis(area4, app_axis, oim_axis):
 
 
 # ---- item 14: every .ang (data folder + data/test) draws IPF, phase, KAM and grains in both backends ------------------
-ANGS = sorted(f for s in ("JU02", "JU04", "JU05", "JU06", "JU07") for f in data_files(s, "EBSD/*.ang")) + \
+ANGS = sorted(f for s in data_samples() for f in data_files(s, "EBSD/*.ang")) + \
     sorted((REPO / "data" / "test").glob("*.ang"))
 
 

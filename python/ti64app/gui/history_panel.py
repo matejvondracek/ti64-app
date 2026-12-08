@@ -74,6 +74,7 @@ def _report_text(rep) -> str:
 OP_LABEL = {"ebsd.load": "Load map", "ebsd.cleanup": "Cleanup", "grains.calc": "Grains and boundaries",
             "map.compute": "KAM / GROD / GOS / GND map", "figure": "Figure", "annotations.set": "Annotations",
             "recon.run": "Prior-β reconstruction", "recon.figure": "Reconstruction figure", "recon.sweep": "Parameter sweep",
+            "recon.or_check": "OR refinement check",
             "grainsize.run": "Grain size", "grainsize.figure": "Grain-size figure",
             "grainsize.compare_oim": "Grain size vs OIM", "compare.oim": "Compare with OIM", "sample.set": "Map sheet",
             "ebsd.crop": "Crop", "compare.backends": "Compare backends", "texture.run": "Texture",

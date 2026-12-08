@@ -68,6 +68,7 @@ input[type=number]::-webkit-inner-spin-button, input[type=number]::-webkit-outer
 .ti-home h1 {{ font-size: 30px; font-weight: 700; color: {NAVY}; }}
 .ti-stale-bar {{ background: #fff1e6; color: #9a3412; border-top: 1px solid #f0b48a; }}
 .ti-warn-box {{ background: #fff1e6; color: #9a3412; border: 1px solid #f0b48a; border-radius: 6px; padding: 4px 8px; }}
+.ti-solid-menu {{ background: #ffffff !important; opacity: 1 !important; box-shadow: 0 6px 24px rgba(0,0,0,.25); }}
 """
 
 D_PAGE, D_CARD, D_RAISED, D_TEXT, D_MUTED, D_BORDER = "#111827", "#1f2937", "#273244", "#e5e7eb", "#9ca3af", "#374151"
@@ -131,6 +132,7 @@ body.body--dark {{ color-scheme: dark; --ti-primary: {D_ACCENT}; }}
 .body--dark .ti-row.selected {{ outline-color: {D_ACCENT}; }}
 .body--dark .ti-row.missing {{ color: {D_MISSING}; }}
 .body--dark .q-menu, .body--dark .q-dialog .q-card {{ background: {D_CARD}; color: {D_TEXT}; }}
+.body--dark .ti-solid-menu {{ background: {D_CARD} !important; }}
 .body--dark .q-field__label, .body--dark .q-field__native, .body--dark .q-field__input {{ color: {D_TEXT}; }}
 .body--dark .q-field--focused .q-field__label {{ color: {D_ACCENT}; }}
 .body--dark .q-field--disabled .q-field__native, .body--dark .q-field--disabled .q-field__label {{ color: {D_MUTED}; }}
@@ -151,6 +153,22 @@ DARK_PAIRS = [(D_TEXT, D_PAGE), (D_TEXT, D_CARD), (D_TEXT, D_RAISED), (D_MUTED, 
 THEMES = {"system": None, "light": False, "dark": True}         # ui.dark_mode values (None = auto)
 
 
+def layer_importants(css: str) -> str:
+    """Move the rules that use !important into NiceGUI's 'overrides' cascade layer (fix 6.8.8 item 9, report 1816).
+    NiceGUI 3 loads Quasar's own !important rules (e.g. .text-primary { color: var(--q-primary) !important }) in the
+    layer 'quasar_importants'; for !important declarations a LAYERED rule beats an unlayered one whatever its
+    specificity, so the dark theme's lighter accent never applied to text and icons. In 'overrides' (declared before
+    'quasar_importants') our important rules win. Rules without !important stay unlayered (unlayered normal rules beat
+    every layer). Plain rules only (no nested @media), as in this module."""
+    import re  # noqa: PLC0415
+
+    plain = re.sub(r"/\*.*?\*/", "", css, flags=re.S)
+    keep, imp = [], []
+    for sel, body in re.findall(r"([^{}]+)\{([^{}]*)\}", plain):
+        (imp if "!important" in body else keep).append(f"{sel.strip()} {{{body}}}")
+    return "\n".join(keep) + ("\n@layer overrides {\n" + "\n".join(imp) + "\n}" if imp else "")
+
+
 def add_style(css: str) -> None:
     """ui.add_css without its file check. ui.add_css first tests Path(css).is_file(); inside a Sandboxie box the stat
     of a long CSS text as a file name crashes the whole process (access violation in Sandboxie's file hook, seen in
@@ -159,8 +177,9 @@ def add_style(css: str) -> None:
         from nicegui import json as ng_json  # noqa: PLC0415
         from nicegui.functions.style import _add_javascript  # noqa: PLC0415  (private; checked against nicegui 3.18)
     except ImportError:                                       # another NiceGUI version: the public route
-        ui.add_css(css)
+        ui.add_css(layer_importants(css))
         return
+    css = layer_importants(css)
     _add_javascript(f"addStyle({ng_json.dumps(css).replace('<', chr(92) + 'u003c')});")
 
 

@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Literal, Protocol, runtime_checkable
 
 import numpy as np
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from ..sample import InputState
 
@@ -424,19 +424,28 @@ class AnalysisBackend(Protocol):
     # prior-beta reconstruction (phase 3)
     def reconstruct(self, handle: EBSDHandle, params: "ReconParams", log_file: str = "") -> tuple[EBSDHandle, dict]: ...
 
+    def check_or(self, handle: EBSDHandle, params: "ReconParams") -> dict:
+        """'Check OR refinement' (fix 6.8.8 item 1): the parent-to-child OR refined on the loaded map with the
+        reconstruction's noise cleanup and alpha grains (params: cleanAngle, noiseMaxIndexed, noiseMaxVoid,
+        segAngle, smoothIter, betaLattice). Returns {dev_deg (from Burgers), refined_quat, burgers_quat (a b c d,
+        parent -> child), n_pairs_c2c (alpha/alpha grain pairs >= 5 deg), n_pairs_p2c (beta/alpha pairs, 0 unless
+        beta > 1 % of the map), refined / burgers: {plane_parent_xyz, dir_parent_xyz} (parent-frame vectors the OR
+        maps onto (0001) / [2-1-10] alpha), seconds}."""
+        ...
+
     def get_recon(self, handle: EBSDHandle) -> "ReconData": ...
 
     def ipf_colors_quat(self, handle: EBSDHandle, phase: str, quat: np.ndarray, key: str, vec) -> np.ndarray: ...
 
     # EXPERIMENTAL scratch repair (fix 6.8.3 item 13): pymtex only until the user approves it, then MATLAB
     def burgers_pick(self, handle: EBSDHandle, parent_quat: np.ndarray, neigh_quat: np.ndarray,
-                     neigh_w: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+                     neigh_w: np.ndarray, p2c_quat=None) -> tuple[np.ndarray, np.ndarray]:
         """For m parent (beta) orientations and k alpha neighbours each ((m, k, 4), NaN rows = no neighbour, weights
         (m, k)): the Burgers variant (orientation.Burgers(beta, alpha), 12 per parent) with the smallest weighted
         mean misorientation to the neighbours. Returns (quat (m, 4), that mean misorientation in deg (m))."""
         ...
 
-    def burgers_variant_ids(self, handle: EBSDHandle, parent_quat: np.ndarray, quat: np.ndarray
+    def burgers_variant_ids(self, handle: EBSDHandle, parent_quat: np.ndarray, quat: np.ndarray, p2c_quat=None
                             ) -> tuple[np.ndarray, np.ndarray]:
         """For m parent (beta) orientations and m alpha orientations: which of the 12 Burgers variants of its parent
         each alpha orientation is closest to (index into the backend's variant list) and the angle to it (deg)."""
@@ -605,6 +614,15 @@ class ChartSpec:
 class ReconParams(BaseModel):
     """Prior-beta reconstruction (docs/beta_reconstruction_method.md, EBSD_part2.m); angles in degrees.
     Names follow EBSD_part2.m `par`; defaults = the final JU02 run."""
+
+    @model_validator(mode="before")
+    @classmethod
+    def _legacy_or(cls, d):
+        """A recorded step without orChoice but with the old OR rule keeps that rule (replays unchanged)."""
+        if isinstance(d, dict) and "orChoice" not in d and any(k in d for k in ("orMode", "orMaxDev", "orRefine")):
+            d = {**d, "orChoice": "legacy"}
+        return d
+
     cleanAngle: float = 3.0
     noiseMaxIndexed: int = 2
     noiseMaxVoid: int = 4
@@ -642,5 +660,13 @@ class ReconParams(BaseModel):
     reconsider: bool = False
     reconsiderThreshold: float = 2.5
     reconsiderTolerance: float = 1.0
+    # fix 6.8.8 item 2: the OR is the user's explicit choice after 'Check OR refinement': 'burgers' (default) or
+    # 'refined' (orQuat = the checked OR, parent -> child quaternion a b c d; orCheck = that check step, orCheckDev =
+    # its deviation from Burgers in deg). 'legacy' = steps recorded before this choice existed: they replay with
+    # orRefine / orMode / orMaxDev as recorded (refined in the run, used if within orMaxDev).
+    orChoice: Literal["burgers", "refined", "legacy"] = "burgers"
+    orQuat: list[float] | None = None
+    orCheck: str | None = None
+    orCheckDev: float | None = None
     sweep: list[tuple[str, float]] = [("single", 0.5), ("single", 3.0), ("single", 6.0), ("single", 8.0),
                                       ("progressive", 3.0)]

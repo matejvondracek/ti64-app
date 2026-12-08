@@ -9,7 +9,7 @@ from typing import Callable
 
 from nicegui import ui
 
-from ..legends import NUMBER_FORMATS, available_fonts, default_look
+from ..legends import AUTO_W, MTEX_COLORBAR, NUMBER_FORMATS, available_fonts, default_look
 from ..settings import LegendStyle, load_settings, save_preferences
 
 KIND_NAMES = {"scale_bar": "scale bar", "colorbar": "colour bar / legend", "ipf_key": "IPF key"}
@@ -27,25 +27,33 @@ def save_default(kind: str, look: LegendStyle, axes: list[str] | None = None) ->
 
 def legend_style_dialog(kind: str, look: dict | None, on_change: Callable[[dict, list[str] | None], None],
                         axes: list[str] | None = None, axis_labels: list[str] | None = None,
-                        scale_bar_style: str | None = None) -> ui.dialog:
+                        scale_bar_style: str | None = None, auto_title: str = "",
+                        size: dict | None = None, on_size: Callable[[float | None, bool], None] | None = None,
+                        extra: Callable[[], None] | None = None) -> ui.dialog:
     """Open the editor for one legend. on_change(look dict, axes_shown or None) is called on every change (the map
-    redraws at once, the view state is saved)."""
+    redraws at once, the view state is saved). auto_title: the automatic title (colour bar: quantity and unit),
+    shown in the title field and editable; size {w: fraction of the map width, auto} with on_size(w or None, auto):
+    the legend's size (fix 6.8.8 item 10); extra(): builds kind-specific fields (scale bar style and length)."""
     lk = LegendStyle.model_validate(look) if look else default_look(kind)
     ax = list(axes) if axes is not None else list(load_settings().figure.scale_bar_axes)
     labels = (list(axis_labels or []) + ["x", "y", "z"])[:3]
     fonts = {"": "default (" + ("Times New Roman" if kind == "scale_bar" and scale_bar_style != "app" else "Arial")
              + ")", **{f: f for f in available_fonts()}}
-    dlg = ui.dialog().mark("legend_style_dialog")
+    # on the page itself, not inside the Style menu that opened it: refreshing the menu must not delete the dialog
+    with ui.context.client.layout:
+        dlg = ui.dialog().mark("legend_style_dialog")
+    dlg.on("hide", lambda _e: dlg.delete())
     w: dict = {}
 
     def cur() -> LegendStyle:
         def f(name, default=None):
             v = w[name].value if name in w else default
             return default if v in (None, "") and default is not None else v
+        tt = (w["title_text"].value or "").strip()
         return LegendStyle(
             font=w["font"].value or "", font_pt=float(f("font_pt", 8.0)), bold=None if w["bold"].value == "" else
             w["bold"].value == "bold", orientation=w["orientation"].value, title=bool(w["title"].value),
-            title_text=w["title_text"].value or "", title_pos=w["title_pos"].value, ticks=int(f("ticks", 2)),
+            title_text="" if tt == auto_title.strip() else tt, title_pos=w["title_pos"].value, ticks=int(f("ticks", 2)),
             number_format=w["number_format"].value or "", box=bool(w["box"].value),
             box_color=(w["box_color"].value or "") if w["box_custom"].value else "",
             box_opacity=None if w["op_default"].value else float(w["box_opacity"].value),
@@ -71,9 +79,40 @@ def legend_style_dialog(kind: str, look: dict | None, on_change: Callable[[dict,
         ui.label("Sizes in points of the printed figure (the whole map at Settings > Figure style > figure width; "
                  "exports in 'width' mode: the export width). Text, arrows, bar thickness and padding follow the font "
                  "size; the box fits its content.").classes("text-xs ti-muted")
+        if size is not None and on_size is not None:
+            # size of the legend on the map (all legends, fix 6.8.8 item 10, report 1818)
+            with ui.row().classes("w-full no-wrap gap-2 items-end").mark("ls_size_row"):
+                sz = ui.number("size [% of the map width]", value=round(100 * float(size.get("w") or
+                                                                                  AUTO_W.get(kind, 0.2)), 1),
+                               min=3, max=100, step=1).classes("grow").props("dense debounce=400").mark("ls_size")
+                sz_auto = ui.checkbox("auto size", value=bool(size.get("auto"))).props("dense").mark("ls_size_auto")
+                sz.set_enabled(not sz_auto.value)
+
+                def size_changed(_=None) -> None:
+                    sz.set_enabled(not sz_auto.value)
+                    if sz_auto.value:
+                        on_size(None, True)
+                    elif sz.value:
+                        on_size(max(0.03, min(1.0, float(sz.value) / 100)), False)
+                sz.on_value_change(size_changed)
+                sz_auto.on_value_change(size_changed)
+        if extra is not None:
+            extra()
+        if kind == "colorbar":
+            def mtex_preset() -> None:
+                w["box"].value = True
+                w["box_custom"].value = True
+                w["box_color"].value = MTEX_COLORBAR["box_color"]
+                w["op_default"].value = False
+                w["box_opacity"].value = MTEX_COLORBAR["box_opacity"]
+                changed()
+            ui.button("MTEX look (semi-transparent black box, white text)", icon="contrast", on_click=mtex_preset) \
+                .props("outline dense no-caps").mark("ls_mtex_preset")
         with ui.row().classes("w-full no-wrap gap-2 items-end"):
-            w["font"] = ui.select(fonts, value=lk.font if lk.font in fonts else "", label="font").classes("grow") \
-                .props("dense").mark("ls_font")
+            w["font"] = ui.select(fonts, value=lk.font if lk.font in fonts else "", label="font", with_input=True) \
+                .classes("grow").props('dense options-dense virtual-scroll-slice-size=40 '
+                                       'popup-content-style="max-height: 320px"').mark("ls_font") \
+                .tooltip("All fonts installed on this PC; type to search")
             w["font_pt"] = ui.number("font size [pt]", value=lk.font_pt, min=3, max=72, step=0.5) \
                 .classes("w-28").props("dense").mark("ls_font_pt")
             w["bold"] = ui.select({"": "default", "bold": "bold", "regular": "regular"},
@@ -89,8 +128,11 @@ def legend_style_dialog(kind: str, look: dict | None, on_change: Callable[[dict,
                 "Scale bar: the length label ('50 µm'); colour bar: its quantity; swatches and IPF key: the text below")
             w["title_pos"] = ui.select({"top": "top", "bottom": "bottom"}, value=lk.title_pos,
                                        label="title position").classes("w-32").props("dense").mark("ls_title_pos")
-        w["title_text"] = ui.input("title text (empty = automatic)", value=lk.title_text).classes("w-full") \
-            .props("dense").mark("ls_title_text")
+        w["title_text"] = ui.input("title" + (f" (default: {auto_title})" if auto_title else " text"),
+                                   value=lk.title_text or auto_title).classes("w-full") \
+            .props("dense clearable").mark("ls_title_text") \
+            .tooltip("Edit the title; the default is the quantity and its unit. Empty or the default = follows the "
+                     "map kind")
         with ui.row().classes("w-full no-wrap gap-2 items-end"):
             w["ticks"] = ui.number("tick labels", value=lk.ticks, min=2, max=11, step=1).classes("w-28") \
                 .props("dense").mark("ls_ticks").tooltip("Colour bars: number of values written (2 = both ends)")

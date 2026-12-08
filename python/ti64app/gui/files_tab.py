@@ -37,8 +37,9 @@ def open_in_tool(p: Project, gs: GuiState, m: MapInfo) -> None:
     ui.navigate.to(tab)
 
 
-def files_page(sel: str | None = None) -> None:
-    """sel = map ID to select (link 'Open map sheet' from a step that needs a sheet value)."""
+def files_page(sel: str | None = None, find: str | None = None) -> None:
+    """sel = map ID to select (link 'Open map sheet' from a step that needs a sheet value); find = '1': start 'Find
+    missing' right away (link from a map whose file is missing, fix 6.8.8 item 12)."""
     p = header("Files")
     if p is None:
         ui.navigate.to("/")
@@ -369,8 +370,10 @@ def files_page(sel: str | None = None) -> None:
                 .classes("w-full").mark("auto_assign").tooltip("Suggest each file's sample from its name or folder")
             reloc_all = ui.button("Find missing…", icon="travel_explore", on_click=lambda: relocate()) \
                 .props("outline color=negative").classes("w-full").mark("relocate_all") \
-                .tooltip("Searches the project's data folders (with subfolders) for every missing file, by name "
-                         "and size, and proposes the new paths")
+                .tooltip("Searches the data folder of the Settings and the project's folders (with subfolders) for "
+                         "every missing file, by name and size, and proposes the new paths")
+            if find and any(Project.file_status(m) == "missing" for m in p.files()):
+                ui.timer(0.3, lambda: relocate(), once=True)      # link from a missing map (fix 6.8.8 item 12)
             ui.label("Drag files onto a sample, or right-click a file to move it. Click a sample's name to fold its "
                      "files.").classes("text-xs ti-muted mt-2")
         with ui.column().classes("ti-card grow p-2 gap-0 overflow-auto").style("flex: 1 1 40%; min-width: 300px") \

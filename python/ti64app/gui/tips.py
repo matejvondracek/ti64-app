@@ -78,10 +78,8 @@ TIPS: dict[str, str] = {
     "vgTolerance": "Tolerance (°) of the variant graph: how far a boundary may deviate from an ideal Burgers "
                    "relation (default 1.5°).",
     "segAngle": "Angle that splits the α map into grains before reconstruction (default 1.5°).",
-    "orMode": "Orientation relationship: refined OR (fitted to this map) if it is within the limit of Burgers, "
-              "otherwise ideal Burgers.",
-    "orMaxDev": "Use the refined OR only if it is at most this far from ideal Burgers (default 1°). The "
-                "deviation is reported.",
+    "orChoice": "Orientation relationship of the reconstruction: ideal Burgers (default) or the refined OR of "
+                "'Check OR refinement', chosen with the OR button below the check.",
     "mergeMode": "How similar neighbouring parent grains are merged after reconstruction: once at one angle "
                  "(single) or in steps (progressive).",
     "mergeThreshold": "Neighbouring prior-β grains closer than this are merged (Yang 2025: ~3°).",
@@ -203,7 +201,14 @@ TIPS.update({
     "fig_cbar": "Height of the colour bar as a share of the plot height.",
     "fig_values": "Write E (GPa) next to the axis labels and the named directions.",
     "scratch_width": "Full width of the band around the scratch line (µm); every point in it is repaired.",
+    "map_cmap": "Colour map of KAM, GROD, GOS, GND, CI and fit maps of this map, on screen and in exports. parula is "
+                "MATLAB only (pymtex draws viridis instead).",
     "scratch_reach": "How far beyond the band edge (µm) parent grains and α neighbours are taken from.",
+    "scratch_only_damaged": "On (default): only band points that are not indexed, have a CI below the limit, "
+                            "belong to no (large enough) parent grain or fit their parent worse than 5° are "
+                            "replaced; the measured points that fit their parent stay. Off: every point of the band "
+                            "is replaced.",
+    "scratch_ci_min": "Band points with a confidence index below this count as damaged (default 0.1).",
     "scratch_min_parent": "Only prior-β grains at least this large (µm²) fill the band: the reconstruction breaks the "
                           "damaged fringe next to a scratch into many small wrong parent grains, which would otherwise "
                           "be extended across it.",

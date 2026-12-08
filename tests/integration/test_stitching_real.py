@@ -1,7 +1,7 @@
 """SEM stitching on the real JEOL JSM-IT500HR images (git-ignored; skipped when missing):
 data/test/stitch (8 stage positions x BSE "BED-C" + SE "SED", 2560 x 2048 .bmp, 5000x, 10 nm/px) and the data-bar
-crop at all three resolutions on the JU04-JU06 SEM images of the read-only data folder (<sample>/SE_BSE, G:/SEM_data in
-the box). Stitching runs are marked slow."""
+crop at all three resolutions on the SEM images of every sample folder of the read-only data folder (<sample>/SE_BSE
+and its subfolders, <sample>/EBSD/EBSD positioning; G:/SEM_data in the box). Stitching runs are marked slow."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -11,7 +11,7 @@ import pytest
 import tifffile
 from PIL import Image
 
-from tests.conftest import data_files, sample_folder
+from tests.conftest import data_files, data_samples, sample_folder
 from ti64app.io import bse as bse_io
 from ti64app.modules import jeol_strip, stitching
 
@@ -60,9 +60,9 @@ def test_strip_detection_confirms_txt(tiles):
 
 
 def test_crop_at_three_resolutions():
-    # images whose .txt was lost on 2026-12-04 (e.g. JU06 9556 SED) have no data-bar height to compare with
+    # images without their .txt (e.g. JU06 9556 SED) have no data-bar height to compare with
     # every JEOL image of the samples: the 1280 px ones are the EBSD positioning images (JU06/EBSD/EBSD positioning)
-    files = [f for s in ("JU04", "JU05", "JU06") for f in data_files(s, "*.bmp") if f.with_suffix(".txt").is_file()]
+    files = [f for s in data_samples() for f in data_files(s, "*.bmp") if f.with_suffix(".txt").is_file()]
     if not files:
         sample_folder("JU04", "SE_BSE")
     seen: dict[int, set] = {}

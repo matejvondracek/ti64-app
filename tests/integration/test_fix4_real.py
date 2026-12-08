@@ -1,7 +1,7 @@
-"""Phase 6.6 fix 4 on the real data (slow; JU04 / JU06 in the read-only data folder, G:/SEM_data in the box; tests
-skip naming the missing file): APEX phase names in both backends, PRIAS exports, hex .up2 with padding patterns +
-scan-ID pairing. Since 2026-12-04 the original Hough exports JU04_area1-4.ang and their PRIAS exports are lost; the
-.up2 files pair with the reindexed 'MVH1_JU04_Area n_OIM Map n_Rescan.ang' maps (same scan ID)."""
+"""Phase 6.6 fix 4 on the real data (slow; every sample folder of the read-only data folder, G:/SEM_data in the box;
+tests skip naming the missing file): APEX phase names in both backends, PRIAS exports, hex .up2 with padding patterns
++ scan-ID pairing. The original Hough exports JU04_area1-4.ang are missing (their PRIAS exports JU04_areaN_prias.txt
+are there); the .up2 files pair with the reindexed 'MVH1_JU04_Area n_OIM Map n_Rescan.ang' maps (same scan ID)."""
 from __future__ import annotations
 
 import json
@@ -9,12 +9,12 @@ import json
 import numpy as np
 import pytest
 
-from tests.conftest import data_files, find_data
+from tests.conftest import data_files, data_samples, find_data
 from ti64app.io import prias, up2
 
 pytestmark = pytest.mark.slow
-NEW = data_files("JU04", "EBSD/*.ang") + data_files("JU06", "EBSD/*.ang")
-SMALL = [f for f in NEW if f.stat().st_size < 40e6]          # JU04 Area 1/2, JU06_* (Area 3/4 only in the script run)
+NEW = [f for s in data_samples() for f in data_files(s, "EBSD/*.ang")]      # every sample (JU02 ... JU09)
+SMALL = [f for f in NEW if f.stat().st_size < 40e6]          # the large maps only in the script run
 UP2 = {"Area 1": "MVH1_JU04_Area 1_OIM Map 1_Rescan.ang", "Area 2": "MVH1_JU04_Area 2_OIM Map 2_Rescan.ang"}
 
 
@@ -73,10 +73,18 @@ def test_phase_numbers_same_in_both_backends(project):
 
 @pytest.mark.parametrize("ang", NEW, ids=[f.stem for f in NEW])
 def test_prias_exports_match_their_maps(ang):
+    import re
+
     files = prias.find_files(ang)
     if not files:
-        pytest.skip(f"missing data: no PRIAS export <map>_prias.txt next to {ang.name} (no PRIAS export "
-                    "exists in the data folder since 2026-12-04)")
+        m = re.search(r"JU04_Area (\d)", ang.name)
+        if m:                                  # JU04: the PRIAS exports belong to the missing Hough exports
+            n = m.group(1)
+            there = [f.name for f in ang.parent.glob(f"JU04_area{n}_prias.txt*")]
+            if there:
+                pytest.skip(f"JU04_area{n}.ang (Hough export) missing - its PRIAS export JU04_area{n}_prias.txt is "
+                            "there")
+        pytest.skip(f"missing data: no PRIAS export {ang.stem}_prias.txt next to {ang.name}")
     for f in files:
         c = prias.check(f, ang)
         assert c["ok"], c["message"]

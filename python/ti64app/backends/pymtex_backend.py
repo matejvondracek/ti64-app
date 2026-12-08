@@ -107,6 +107,11 @@ class PymtexBackend(PymtexTexture, PymtexAnalysis):
                         round(float(np.median(np.diff(np.unique(np.round(x[y == y.min()], 4))))), 6),
                         self._store[handle.id]["setting"], {k: v for k, v in alignment.items() if v})
 
+    def check_or(self, handle: EBSDHandle, rp) -> dict:
+        from .pymtex_recon import check_or  # noqa: PLC0415
+
+        return check_or(self._get(handle), rp)
+
     def reconstruct(self, handle: EBSDHandle, rp, log_file: str = "") -> tuple[EBSDHandle, dict]:
         from .pymtex_recon import reconstruct, write_log  # noqa: PLC0415
 
@@ -322,7 +327,7 @@ class PymtexBackend(PymtexTexture, PymtexAnalysis):
         dy = float(np.median(np.diff(np.unique(np.round(y, 4))))) if y.size > 1 else 1.0
         return np.flatnonzero(keep)[file_order(x, y, dy)]
 
-    def burgers_pick(self, handle, parent_quat, neigh_quat, neigh_w):
+    def burgers_pick(self, handle, parent_quat, neigh_quat, neigh_w, p2c_quat=None):
         """Burgers variant per parent orientation that best matches its alpha neighbours (base.AnalysisBackend).
         Variants: orientation.variants(orientation.Burgers(beta, alpha), parent) -> (m, 12), checked on JU04_A: the
         best variant's angle to the reconstructed alpha equals the reconstruction's recon_fit."""
@@ -334,7 +339,7 @@ class PymtexBackend(PymtexTexture, PymtexAnalysis):
 
         e = with_parent_phase(self._map_or_grains_ebsd(handle))
         csA, csB = _phase_cs(e, ALPHA), _phase_cs(e, BETA)
-        p2c = orientation.Burgers(csB, csA)
+        p2c = _chosen_or(csB, csA, p2c_quat)
         P = np.asarray(parent_quat, float).reshape(-1, 4)
         N = np.asarray(neigh_quat, float)
         W = np.where(np.isnan(N).any(-1), 0.0, np.asarray(neigh_w, float))
@@ -357,7 +362,7 @@ class PymtexBackend(PymtexTexture, PymtexAnalysis):
             fit[a:b][ok] = score[np.arange(n), best][ok]
         return out_q, fit
 
-    def burgers_variant_ids(self, handle, parent_quat, quat):
+    def burgers_variant_ids(self, handle, parent_quat, quat, p2c_quat=None):
         """Which Burgers variant of its parent each alpha orientation is (base.AnalysisBackend): index 0-11 into
         orientation.variants(orientation.Burgers(beta, alpha), parent) and the angle to it (deg)."""
         from mtex import orientation  # noqa: PLC0415
@@ -368,7 +373,7 @@ class PymtexBackend(PymtexTexture, PymtexAnalysis):
 
         e = with_parent_phase(self._map_or_grains_ebsd(handle))
         csA, csB = _phase_cs(e, ALPHA), _phase_cs(e, BETA)
-        p2c = orientation.Burgers(csB, csA)
+        p2c = _chosen_or(csB, csA, p2c_quat)
         P = np.asarray(parent_quat, float).reshape(-1, 4)
         Q = np.asarray(quat, float).reshape(-1, 4)
         m = P.shape[0]
@@ -489,3 +494,13 @@ class PymtexBackend(PymtexTexture, PymtexAnalysis):
         w.rotations.data.reshape(-1, 4)[ok] = after[ok]
         dot = np.abs(np.sum(before[ok] * after[ok], axis=1)).clip(0, 1)
         return int(np.sum(np.degrees(2 * np.arccos(dot)) > 0.1))
+
+
+def _chosen_or(csB, csA, p2c_quat=None):
+    """The OR of the reconstruction (fix 6.8.8 item 3): ideal Burgers, or the refined OR (quaternion) it used."""
+    from mtex import orientation  # noqa: PLC0415
+
+    from .pymtex_recon import p2c_from_quat  # noqa: PLC0415
+
+    p2cB = orientation.Burgers(csB, csA)
+    return p2cB if p2c_quat is None else p2c_from_quat(p2c_quat, p2cB)

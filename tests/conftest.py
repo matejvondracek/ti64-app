@@ -36,6 +36,17 @@ def data_root() -> Path | None:
 
 
 @functools.lru_cache(maxsize=None)
+def data_samples() -> tuple[str, ...]:
+    """Every sample folder of the data folder: <data_dir>/<name> with an EBSD or SE_BSE subfolder (JU02, JU04, ...,
+    whatever is there); tests that loop over real maps or images take all of them, never a fixed list."""
+    root = data_root()
+    if root is None:
+        return ()
+    return tuple(sorted(d.name for d in root.iterdir()
+                        if d.is_dir() and ((d / "EBSD").is_dir() or (d / "SE_BSE").is_dir())))
+
+
+@functools.lru_cache(maxsize=None)
 def _listing(sample: str) -> tuple[Path, ...]:
     """Every file under <data_dir>/<sample>, listed once per session (the data drive is an HDD)."""
     root = data_root()
@@ -56,8 +67,8 @@ def data_files(sample: str, pattern: str) -> list[Path]:
 
 def find_data(sample: str, *patterns: str) -> Path:
     """The first existing file for `patterns`, tried in order: the first pattern is the file the test was written for,
-    the others are equivalent files that exist (several originals were lost on 2026-12-04, CLAUDE.md). Skips the test
-    naming the exact missing file when none exists."""
+    the others are equivalent files that exist (some originals are missing, CLAUDE.md). Skips the test naming the
+    exact missing file when none exists."""
     for pat in patterns:
         hits = data_files(sample, pat)
         if hits:
@@ -66,6 +77,21 @@ def find_data(sample: str, *patterns: str) -> Path:
     where = (root / sample) if root else "paths.data_dir / TI64_DATA_DIR (not set or not reachable)"
     alt = f" (no equivalent either: {', '.join(patterns[1:])})" if len(patterns) > 1 else ""
     pytest.skip(f"missing data: {sample}/{patterns[0]} not found in {where}{alt}")
+
+
+def reference_file(pattern: str) -> Path:
+    """A file of the earlier results to reproduce: <data_dir>/reference/JU/<pattern> (copy of EBSD_data/JU of the
+    Research Assignment). The JU02 map there is the same file as data/test's, which is used when the data folder is
+    not reachable; anything else skips naming the missing file."""
+    hits = data_files("reference", f"JU/{pattern}")
+    if hits:
+        return hits[0]
+    local = sorted(DATA.glob(pattern))
+    if local and "JU02" in pattern:
+        return local[0]
+    root = data_root()
+    pytest.skip(f"missing data: reference/JU/{pattern} not found in "
+                f"{root or 'paths.data_dir / TI64_DATA_DIR (not set or not reachable)'}")
 
 
 def sample_folder(sample: str, sub: str = "") -> Path:

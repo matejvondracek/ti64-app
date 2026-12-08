@@ -147,6 +147,7 @@ TOOL_FOR_OP = {
     "bse.load": "load_bse", "ebsd.cleanup": "cleanup_map", "ebsd.clean": "clean_map_step", "grains.calc": "calc_grains",
     "map.compute": "compute_map", "figure": "make_figure", "compare.oim": "compare_with_oim",
     "recon.run": "reconstruct_beta", "recon.figure": "recon_figure", "recon.sweep": "recon_sweep",
+    "recon.or_check": "check_or_refinement",
     "grainsize.run": "grain_size", "grainsize.figure": "grain_size_figure",
     "grainsize.compare_oim": "compare_oim_grain_size", "annotations.set": "set_annotations",
     "ebsd.crop": "crop_map", "export.map": "export_map", "compare.backends": "compare_backends",
@@ -694,21 +695,58 @@ def compare_with_oim(project: str, map_id: str, image: str, kind: Literal["ipf",
 
 # ---- prior-beta reconstruction ----------------------------------------------------------------
 @server.tool()
+def check_or_refinement(project: str, map_id: str, source: str | None = None, seg_angle: float | None = None,
+                        backend: Backend | None = None) -> dict[str, Any]:
+    """'Check OR refinement' (section Prior-beta reconstruction): refines the parent-to-child orientation relationship
+    on the current map with the reconstruction's noise cleanup and alpha grains (seg_angle = segAngle, default 1.5
+    deg) and reports dev_deg (deviation of the refined OR from Burgers, of THIS backend), the refined OR as parallel
+    planes / directions (refined_or.text) and quaternion, and n_pairs_c2c / n_pairs_p2c (grain pairs it was fitted
+    on). Recorded as a recipe step. ALWAYS report dev_deg to the user. The reconstruction keeps using Burgers until
+    the user chooses the refined OR (reconstruct_beta or_choice='refined'); above 5 deg the refined OR is not
+    recommended: ask the user before using it."""
+    p = _project(project)
+    step = service.apply(p, "recon.or_check", _clean({"map_id": map_id, "source": source,
+                                                     "params": _clean({"segAngle": seg_angle})}), backend=backend)
+    return {**_step_summary(step), "report": _json_out(p, step, "or_check")}
+
+
+@server.tool()
 def reconstruct_beta(project: str, map_id: str, params: ReconParams | None = None, source: str | None = None,
-                     min_px: int = 1, backend: Backend | None = None) -> dict[str, Any]:
+                     min_px: int = 1, backend: Backend | None = None,
+                     or_choice: Literal["burgers", "refined"] = "burgers",
+                     refined_above_5deg_confirmed: bool = False) -> dict[str, Any]:
     """Prior-beta reconstruction (EBSD_part2.m method; Niessen 2022 doi:10.1107/S1600576721011560, Hielscher 2022
     doi:10.1016/j.mtla.2022.101399) of the LOADED map (or `source` = a cleanup step). params (deg): method
-    variantGraph, vgThreshold 5, vgTolerance 1.5, vgNumIter 3, vgInflation 1.05, segAngle 1.5, cleanAngle 3, orMode
-    'limit' (refined OR used only if <= orMaxDev 1 deg from Burgers) | 'burgers' | 'refined', mergeMode 'single' |
-    'progressive', mergeThreshold 3, inclusionMaxSize 5, histMinECD 5 um, reconsider false (second voting round for
-    untransformed alpha, reconsiderThreshold 2.5). Returns OR deviation / OR used, grains, reconstructed fraction,
-    untransformed_pct (untransformed alpha, % of indexed px), state_counts (incl. filled_noise = removed noise filled
-    from its grain), reconsider_grains / _px, fit, ECD, merge sweep, variant / packet statistics, size vs BD."""
+    variantGraph, vgThreshold 5, vgTolerance 1.5, vgNumIter 3, vgInflation 1.05, segAngle 1.5, cleanAngle 3,
+    mergeMode 'single' | 'progressive', mergeThreshold 3, inclusionMaxSize 5, histMinECD 5 um, reconsider false
+    (second voting round for untransformed alpha, reconsiderThreshold 2.5). or_choice: the orientation relationship,
+    'burgers' (default, ideal Burgers) or 'refined' = the refined OR of the map's CURRENT check_or_refinement (run it
+    first; an outdated check falls back to Burgers). A refined OR more than 5 deg from Burgers is refused unless
+    refined_above_5deg_confirmed=true: report the angle and ask the user first. Returns OR used / deviation, grains,
+    reconstructed fraction, untransformed_pct (untransformed alpha, % of indexed px), state_counts (incl.
+    filled_noise = removed noise filled from its grain), reconsider_grains / _px, fit, ECD, merge sweep, variant /
+    packet statistics, size vs BD."""
+    from .ops_recon import OR_WARN_DEG, or_check_status  # noqa: PLC0415
+
     p = _project(project)
+    prm = {k: v for k, v in _set(ReconParams, params).items()
+           if k not in ("orMode", "orMaxDev", "orRefine", "orQuat", "orCheck", "orCheckDev")}
+    prm["orChoice"] = or_choice                     # new steps: the explicit choice only (fix 6.8.8 item 5)
+    if or_choice == "refined":
+        st = or_check_status(p, map_id, prm)
+        if st["state"] != "current":
+            return {"error": "no current OR check of this map (" + (st.get("why") or "none") + "): run "
+                             "check_or_refinement first and report its dev_deg to the user"}
+        dev = float(st["report"]["dev_deg"])
+        if dev > OR_WARN_DEG and not refined_above_5deg_confirmed:
+            return {"error": f"the refined OR is {dev:.2f} deg from Burgers (> {OR_WARN_DEG:g} deg, not "
+                             "recommended). Tell the user this angle and ask whether to use it anyway; only then "
+                             "call again with refined_above_5deg_confirmed=true.", "dev_deg": dev}
     step = service.apply(p, "recon.run", _clean({"map_id": map_id, "source": source, "min_px": min_px,
-                                               "params": _set(ReconParams, params)}),
-                       backend=backend)
-    return {**_step_summary(step), "summary": _json_out(p, step, "summary")}
+                                               "params": prm}), backend=backend)
+    out = {**_step_summary(step), "summary": _json_out(p, step, "summary")}
+    notes = service.pop_notices()
+    return {**out, "notices": notes} if notes else out
 
 
 def _backend_of(p: Project, op: str, map_id: str, step_id: str | None) -> str | None:

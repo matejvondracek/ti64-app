@@ -149,7 +149,11 @@ class Section:
         with self.exp.add_slot("header"):
             with ui.row().classes("w-full items-center no-wrap gap-3"):
                 ui.icon(icon, size="18px" if sub else "22px").classes("text-primary")
-                self.title_label = ui.label(title).classes(("text-sm " if sub else "") + "font-semibold grow")
+                with ui.column().classes("grow gap-0 min-w-0"):
+                    self.title_label = ui.label(title).classes(("text-sm " if sub else "") + "font-semibold")
+                    # a short state line under the title, visible when the section is collapsed (fix 6.8.8: the OR)
+                    self.note = ui.label("").classes("text-xs ti-muted leading-tight").mark(f"note_{key}")
+                    self.note.set_visibility(False)
                 if tooltip:
                     self.title_label.tooltip(tooltip)
                 self.chip = ui.label("").classes("ti-draft").mark(f"badge_{key}")
@@ -385,11 +389,13 @@ def ebsd_page() -> None:
                         .props("dense flat round").mark(f"legend_btn_{k}") \
                         .tooltip(f"Show / hide the {lab} on the map (drag it, resize it at its corner); exports show "
                                  "it exactly there")
-                lay_btn = ui.button(icon="dashboard_customize").props("dense flat round").mark("legend_layout") \
-                    .tooltip("Legend layout: snap the scale bar / colour bar / IPF key to a corner of the map, the "
-                             "margin, auto size")
-                with lay_btn:
-                    lay_menu = ui.menu().props("anchor='bottom left' self='top left'").mark("legend_layout_menu")
+            # fix 6.8.8 item 10 (report 1812): a labelled button like 'Overlays'; its menu is opaque
+            lay_btn = ui.button("Style", icon="style").props("outline dense no-caps no-wrap").mark("legend_layout") \
+                .tooltip("Legends on the map: position, size and style (font, title, box) of the scale bar, colour "
+                         "bar and IPF key")
+            with lay_btn:
+                lay_menu = ui.menu().props("anchor='bottom left' self='top left' transition-show=none "
+                                           "transition-hide=none").classes("ti-solid-menu").mark("legend_layout_menu")
             tool = ui.select(TOOLS, value="pan", label="tool").classes("w-32").props("dense").mark("viewer_tool") \
                 .tooltip(tip("viewer_tool"))
             ui.space()
@@ -847,6 +853,8 @@ def ebsd_page() -> None:
                              for ph, (kk, dd) in ipf_w.items()}
         if vs.get("cmin") is not None and vs["cmin"].value is not None and vs["cmax"].value is not None:
             d["clim"] = (float(vs["cmin"].value), float(vs["cmax"].value))
+        if vs.get("cmap") is not None and vs["cmap"].value:
+            d["cmap"] = vs["cmap"].value
         if source:
             d["source"] = source
         if gs.get("highlight_ni") and not source:
@@ -866,6 +874,18 @@ def ebsd_page() -> None:
             if fn is not None:
                 d["filled_noise"] = bool(fn)
         return lay.LayerParams(**d)
+
+    def map_cmaps() -> dict:
+        from .shell import CMAPS  # noqa: PLC0415
+
+        f = load_settings().figure
+        return {"": f"default (Settings: KAM {f.colormap_kam}, others {f.colormap_scalar})",
+                **{c: ("parula (MATLAB only)" if c == "parula" else c) for c in CMAPS}}
+
+    def cmap_note(v) -> None:
+        if v == "parula" and load_settings().backend != "matlab":
+            ui.notify("parula is not available in pymtex: it draws viridis instead. Choose the matlab backend "
+                      "(Settings > Analysis backend) for parula.", type="warning", multi_line=True)
 
     def untr_options() -> dict:
         dflt = lay.untransformed_choice(None)
@@ -958,6 +978,9 @@ def ebsd_page() -> None:
                     w.value = vals.get(f"cv_{c}", si_defaults[f"cv_{c}"])
                 vs["opacity"].value = vals.get("opacity", 1.0)
                 vs["lw"].value = vals.get("lw", 1.0)
+                if "cmap" in vs:
+                    cm_ = vals.get("cmap") or ""
+                    vs["cmap"].value = cm_ if cm_ in (vs["cmap"].options or {}) else ""
             cl = vst.clim_of(d, st["map"], kind.value)
             vs["cmin"].value, vs["cmax"].value = (cl if cl else (None, None))
         finally:
@@ -1060,7 +1083,7 @@ def ebsd_page() -> None:
         lay_menu.clear()
         shown = legend_items()
         with lay_menu, ui.column().classes("p-3 gap-2 w-80").mark("legend_layout_body"):
-            ui.label("Legend layout").classes("font-semibold")
+            ui.label("Legend style and layout").classes("font-semibold")
             if not shown:
                 ui.label("No legend on this map: switch one on with the buttons left of this one.") \
                     .classes("text-xs ti-muted")
@@ -1079,10 +1102,10 @@ def ebsd_page() -> None:
                         .on_value_change(lambda e, k=it["kind"]: set_legend(k, auto=bool(e.value)))
                     ui.button("Style…", on_click=lambda k=it["kind"]: open_style(k)).props("dense flat no-caps") \
                         .mark(f"legend_style_{it['kind']}") \
-                        .tooltip("Font, font size in points, orientation, title, ticks, number format, box and "
-                                 "padding of this legend; 'Save as default' for new legends")
-                if it["kind"] == "scale_bar":
-                    scale_bar_fields(it)
+                        .tooltip("Size, font, font size in points, orientation, title, ticks, number format, box and "
+                                 "padding of this legend" + (" (scale bar: also its style and length)"
+                                                             if it["kind"] == "scale_bar" else "")
+                                 + "; 'Save as default' for new legends")
             m0 = next((i.get("margin") for i in st["legends"] if i.get("margin") is not None), None)
             ui.number("margin to the map edge [% of the map width]", value=round(100 * (m0 if m0 is not None else 0.02),
                                                                                     2),
@@ -1092,8 +1115,8 @@ def ebsd_page() -> None:
                 .classes("text-xs ti-muted")
 
     def scale_bar_fields(it: dict) -> None:
-        """Scale-bar settings of this map (phase 6.7 fix 2): style, bar length, size, box opacity; the corner is the
-        'position' above. New scale bars start from Settings > Scale bar."""
+        """Scale-bar settings of this map in its Style dialog (fix 6.8.8 item 10): style and bar length; the corner is
+        the 'position' of the Style menu. New scale bars start from Settings > Scale bar."""
         from ..legends import SCALE_BAR_STYLES  # noqa: PLC0415
 
         with ui.column().classes("w-full gap-1 pl-2 border-l-2 border-gray-200").mark("legend_scale_bar_style"):
@@ -1101,26 +1124,11 @@ def ebsd_page() -> None:
                 .classes("w-full").mark("sb_style") \
                 .on_value_change(lambda e: (set_legend("scale_bar", style=e.value, opacity=None),
                                             refresh_layout_menu()))
-            with ui.row().classes("w-full no-wrap gap-2"):
-                ui.number("bar length [µm]", value=it.get("length_um"), min=0, step=1, format="%.4g") \
-                    .props("dense clearable debounce=600").classes("grow").mark("sb_length") \
-                    .tooltip("Empty = automatic (the longest 1 / 2 / 5 × 10ⁿ µm that fits); the label follows it") \
-                    .on_value_change(lambda e: set_bar_length(float(e.value) if e.value else None, e.sender))
-                lk = it.get("look") or default_item("scale_bar").look.model_dump(mode="json")
-                ui.number("text size [pt]", value=lk.get("font_pt", 8.0), min=3, max=72, step=0.5) \
-                    .props("dense debounce=600").classes("w-32").mark("sb_font_pt") \
-                    .tooltip("Size of the label and the axis letters in points of the printed figure; arrows, bar "
-                             "thickness and padding follow it, the box fits its content (more: 'Style…')") \
-                    .on_value_change(lambda e: e.value and set_look("scale_bar", font_pt=float(e.value)))
-            if (it.get("style") or "app") == "mtex_axes":
-                shown = it.get("axes_shown") or list(load_settings().figure.scale_bar_axes)
-                labs = (lay_axis_labels() + ["x", "y", "z"])[:3]
-                with ui.row().classes("w-full items-center no-wrap gap-2").mark("sb_axes"):
-                    ui.label("arrows").classes("text-xs w-14")
-                    for a, lab in zip(("x", "y", "z"), labs):
-                        ui.checkbox(lab, value=a in shown).props("dense").mark(f"sb_axis_{a}") \
-                            .tooltip(f"map {a} axis ({lab}){': circled cross / dot' if a == 'z' else ' arrow'}") \
-                            .on_value_change(lambda e, a=a: set_axes(a, bool(e.value)))
+            # the text size is the dialog's font size and the arrows its 'arrows shown' (fix 6.8.8 item 10)
+            ui.number("bar length [µm]", value=it.get("length_um"), min=0, step=1, format="%.4g") \
+                .props("dense clearable debounce=600").classes("w-full").mark("sb_length") \
+                .tooltip("Empty = automatic (the longest 1 / 2 / 5 × 10ⁿ µm that fits); the label follows it") \
+                .on_value_change(lambda e: set_bar_length(float(e.value) if e.value else None, e.sender))
 
     def lay_axis_labels() -> list[str]:
         from ..ops_export import axis_labels  # noqa: PLC0415
@@ -1144,10 +1152,20 @@ def ebsd_page() -> None:
     def open_style(k: str) -> None:
         from .legend_style import legend_style_dialog  # noqa: PLC0415
 
+        lay_menu.close()                              # the dialog replaces the Style menu (not both at once)
         it = next((i for i in legend_items() if i["kind"] == k), None) or default_item(k).model_dump(mode="json")
+
+        def on_size(w_: float | None, auto_: bool) -> None:
+            if auto_:
+                set_legend(k, auto=True)
+            else:
+                set_legend(k, auto=False, w=w_)
+            refresh_layout_menu()
         legend_style_dialog(k, it.get("look"), lambda look, axes: set_legend(k, look=look, **(
             {"axes_shown": axes} if axes is not None else {})), it.get("axes_shown"), lay_axis_labels(),
-            it.get("style"))
+            it.get("style"), auto_title=(st.get("cb_label") or "") if k == "colorbar" else "",
+            size={"w": it.get("w"), "auto": it.get("auto")}, on_size=on_size,
+            extra=(lambda: scale_bar_fields(it)) if k == "scale_bar" else None)
 
     def map_width_um() -> float | None:
         return st.get("map_w_um")
@@ -1248,6 +1266,7 @@ def ebsd_page() -> None:
         # pt_um: um of the map per point when the whole map is printed at Settings > figure width (fix 6.8.2)
         d: dict = {"colorbar": None, "swatches": [], "key": "", "axes": axis_labels(p, st["map"]),
                    "pt_um": pt_um_for(x1_ - x0_)}
+        st["cb_label"] = info.get("colorbar_label") or ""      # default colour-bar title (Style dialog)
         if info.get("colorbar"):
             d["colorbar"] = {"stops": info["colorbar"][:: max(1, len(info["colorbar"]) // 32)],
                              "lo": (info.get("clim") or [None, None])[0], "hi": (info.get("clim") or [None, None])[1],
@@ -1550,6 +1569,16 @@ def ebsd_page() -> None:
             p.sample(m)
         except (KeyError, ValueError) as e:
             not_ready(str(e).strip("'\""), "Go to the Files tab", lambda: ui.navigate.to("/files"))
+            kind.options = {}
+            kind.update()
+            refresh_overlay_menu([])
+            return
+        mi = p.file(m)
+        if mi is not None and Project.file_status(mi) == "missing":    # moved data: never an error (fix 6.8.8)
+            not_ready(f"The map file of {m} is missing: {mi.file}. It was moved, renamed or is on a drive that is "
+                      "not connected. 'Find missing' searches the data folder of the Settings first, then the "
+                      "project's folders, and relinks it (its results are kept when it is the same file).",
+                      "Find missing", lambda: ui.navigate.to(f"/files?find=1&sel={m}"))
             kind.options = {}
             kind.update()
             refresh_overlay_menu([])
@@ -1925,6 +1954,9 @@ def ebsd_page() -> None:
                 with ui.row().classes("w-full no-wrap gap-2"):
                     vs["cmin"] = si.num("cmin", "colour min", None, "clim", step=0.1)
                     vs["cmax"] = si.num("cmax", "colour max", None, "clim", step=0.1)
+                # fix 6.8.8 item 10 (report 1812): colour map of the value maps (KAM, GROD, GOS, GND, CI, fit)
+                vs["cmap"] = si.select("cmap", map_cmaps(), "", "colour map", "map_cmap")
+                vs["cmap"].on_value_change(lambda e: cmap_note(e.value))
                 with ui.row().classes("w-full no-wrap gap-2"):
                     vs["opacity"] = si.num("opacity", "opacity (0-1)", 1.0, step=0.1, min=0, max=1)
                     vs["lw"] = si.num("lw", "overlay line width [px]", 1.0, "line_width", step=0.5, min=0.5, max=6)
@@ -2090,11 +2122,25 @@ def ebsd_page() -> None:
                     sr.num("tolerance", "tolerance [°]", g(lr, "vgTolerance" if vg else "graphTolerance", default=1.5),
                            "vgTolerance", step=0.1, min=0)
                 sr.num("segAngle", "α grain angle [°]", g(lr, "segAngle", default=1.5), step=0.1, min=0)
-                sr.select("orMode", {"limit": "refined OR if ≤ limit, else Burgers", "burgers": "ideal Burgers",
-                                     "refined": "refined OR always"}, g(lr, "orMode", default="limit"),
-                          "orientation relationship")
-                sr.num("orMaxDev", "refined-OR limit [°]", g(lr, "orMaxDev", default=1.0), step=0.1, min=0) \
-                    .bind_visibility_from(sr.fields["orMode"], "value", backward=lambda v: v == "limit")
+                # orientation relationship (fix 6.8.8 items 1-3): the user checks the refinement and decides
+                with ui.column().classes("w-full gap-1 ti-card p-2").mark("or_box"):
+                    ui.label("Orientation relationship").classes("text-sm font-semibold")
+                    or_info = ui.label("Burgers OR is used. 'Check OR refinement' fits the OR to this map (same "
+                                       "cleanup and α grains as the reconstruction) and shows how far it is from "
+                                       "Burgers; then you choose.").classes("text-xs ti-muted").mark("or_info")
+                    or_warn = ui.label("").classes("text-xs ti-warn-box").mark("or_warn")
+                    or_warn.set_visibility(False)
+                    with ui.column().classes("w-full gap-1"):
+                        or_check_btn = ui.button("Check OR refinement", icon="biotech") \
+                            .props("outline no-caps").classes("w-full") \
+                            .mark("run_or_check").tooltip("Refines the OR on this map with the reconstruction's "
+                                                          "cleanup and α grains and reports it; nothing changes "
+                                                          "until you choose the refined OR")
+                        or_toggle = ui.button("Burgers OR", icon="swap_horiz").props("no-caps unelevated") \
+                            .classes("w-full") \
+                            .mark("or_toggle").tooltip("The OR the reconstruction, the parameter sweep and the "
+                                                       "scratch repair use. Click to switch between Burgers and "
+                                                       "the refined OR of the check")
                 with ui.row().classes("w-full no-wrap gap-2"):
                     sr.select("mergeMode", ["single", "progressive"], g(lr, "mergeMode", default="single"), "merge")
                     sr.num("mergeThreshold", "merge threshold [°]", g(lr, "mergeThreshold", default=3.0), step=0.5,
@@ -2106,9 +2152,87 @@ def ebsd_page() -> None:
                     sr.num("reconsiderThreshold", "threshold [°]", g(lr, "reconsiderThreshold", default=2.5), step=0.5,
                            min=0.5).classes(remove="w-full", add="w-28 shrink-0").bind_visibility_from(sr.fields["reconsider"], "value")
 
+                def or_grain() -> dict:
+                    return {"segAngle": sr.v("segAngle")}
+
+                def or_state() -> dict:
+                    from ..ops_recon import or_check_status  # noqa: PLC0415
+
+                    try:
+                        return or_check_status(p, st["map"], or_grain()) if st["map"] else {"state": "none"}
+                    except Exception:  # noqa: BLE001  (never breaks the section)
+                        return {"state": "none"}
+
+                def or_choice() -> str:
+                    """The OR in use: refined only when chosen AND the check is current (else Burgers)."""
+                    want = gs.get("or_choice", st["map"], default="burgers") if st["map"] else "burgers"
+                    return "refined" if want == "refined" and or_state()["state"] == "current" else "burgers"
+
+                def or_refresh() -> None:
+                    s_ = or_state()
+                    rep = s_.get("report") or {}
+                    dev = rep.get("dev_deg")
+                    bad = dev is not None and dev > rep.get("warn_deg", 5.0)
+                    ch = or_choice()
+                    if s_["state"] == "none":
+                        or_info.text = ("Burgers OR is used. 'Check OR refinement' fits the OR to this map (same "
+                                        "cleanup and α grains as the reconstruction) and shows how far it is from "
+                                        "Burgers; then you choose.")
+                    else:
+                        ro = rep.get("refined_or") or {}
+                        or_info.text = (f"Check {s_['step'].id} ({rep.get('backend')}): refined OR {dev:.2f}° from "
+                                        f"Burgers, fitted on {rep.get('n_pairs_c2c', 0):,} α/α grain pairs"
+                                        + (f" and {rep['n_pairs_p2c']:,} β/α pairs" if rep.get("n_pairs_p2c") else "")
+                                        + f". {ro.get('text', '')}"
+                                        + (f" — OUTDATED: {s_['why']}; Burgers is used until you check again."
+                                           if s_["state"] == "outdated" else ""))
+                    or_warn.text = (f"⚠ {dev:.2f}° from Burgers is more than {rep.get('warn_deg', 5.0):g}°: the "
+                                    "refinement probably failed. Burgers is recommended." if bad else "")
+                    or_warn.set_visibility(bool(bad) and s_["state"] == "current")
+                    usable = s_["state"] == "current"
+                    or_toggle.set_enabled(usable)
+                    or_toggle.text = ("Refined OR" + (f" ({dev:.2f}°, not recommended)" if bad else
+                                                      f" ({dev:.2f}°)") if ch == "refined" else "Burgers OR")
+                    or_toggle.props(f"color={'warning' if ch == 'refined' and bad else 'primary'}")
+                    sr.note.text = ("OR: " + ("refined" if ch == "refined" else "Burgers")
+                                    + (f" · check {dev:.2f}°" if dev is not None else " · not checked")
+                                    + (" (outdated)" if s_["state"] == "outdated" else "")
+                                    + (" ⚠" if bad and s_["state"] == "current" else ""))
+                    sr.note.set_visibility(True)
+
+                def or_flip() -> None:
+                    if not st["map"]:
+                        return
+                    new = "burgers" if or_choice() == "refined" else "refined"
+                    gs.set("or_choice", st["map"], new)
+                    or_refresh()
+                    rep_ = or_state().get("report") or {}
+                    if new == "refined" and rep_.get("dev_deg", 0) > rep_.get("warn_deg", 5.0):
+                        ui.notify(f"Refined OR chosen although it is {rep_['dev_deg']:.2f}° from Burgers (not "
+                                  "recommended). Apply the reconstruction to use it.", type="warning",
+                                  multi_line=True)
+                    else:
+                        ui.notify(f"{'Refined' if new == 'refined' else 'Burgers'} OR chosen: Apply the "
+                                  "reconstruction (or run the sweep / scratch repair) to use it.", type="info")
+                or_toggle.on_click(or_flip)
+
+                async def run_or_check():
+                    step = await run_step("recon.or_check", {"params": or_grain()}, "OR refinement check",
+                                          channel=st["pch"])
+                    if step:
+                        or_refresh()
+                        rep_ = or_state().get("report") or {}
+                        if rep_.get("warning"):
+                            ui.notify(rep_["warning"], type="warning", multi_line=True, timeout=15000,
+                                      close_button="OK")
+                or_check_btn.on_click(run_or_check)
+                sr.fields["segAngle"].on_value_change(lambda _e: or_refresh())
+                hooks["or_refresh"] = or_refresh
+                or_refresh()
+
                 def rparams() -> dict:
-                    d = {"method": sr.v("method"), "segAngle": sr.v("segAngle"), "orMode": sr.v("orMode"),
-                         "orMaxDev": sr.v("orMaxDev"), "mergeMode": sr.v("mergeMode"),
+                    d = {"method": sr.v("method"), "segAngle": sr.v("segAngle"), "orChoice": or_choice(),
+                         "mergeMode": sr.v("mergeMode"),
                          "mergeThreshold": sr.v("mergeThreshold"), "inclusionMaxSize": int(sr.v("inclusionMaxSize") or 0),
                          "reconsider": bool(sr.v("reconsider")), "reconsiderThreshold": sr.v("reconsiderThreshold") or 2.5}
                     if sr.v("method") == "variantGraph":
@@ -2334,6 +2458,14 @@ def ebsd_page() -> None:
                             min=0.5, max=100).classes("min-w-0 flex-1")
                 ssr.num("min_parent_um2", "min. parent grain [µm²]", g(lr_, "min_parent_um2", default=50.0),
                         "scratch_min_parent", step=10, min=0)
+                # fix 6.8.8 item 7: measured points that fit their parent grain are kept (default)
+                with ui.row().classes("w-full no-wrap gap-2 items-end"):
+                    ssr.check("only_damaged", "repair only damaged points",
+                              bool(g(lr_, "only_damaged", default=True)), "scratch_only_damaged") \
+                        .classes("grow")
+                    ssr.num("ci_min", "CI below", g(lr_, "ci_min", default=0.1), "scratch_ci_min", step=0.05, min=0,
+                            max=1).classes(remove="w-full", add="w-24 shrink-0") \
+                        .bind_visibility_from(ssr.fields["only_damaged"], "value")
                 ssr.check("exclude_from_statistics", "leave repaired points out of texture / elastic results",
                           bool(g(lr_, "exclude_from_statistics", default=False)), "scratch_exclude")
                 mk = ui.checkbox("show repaired points (cyan)", value=bool(gs.get("mark_repaired", st["map"] or "_"))) \
@@ -2437,7 +2569,8 @@ def ebsd_page() -> None:
                     prm = {"polyline": [list(v) for v in a_.xy], "width_um": float(ssr.v("width_um") or 0),
                            "search_um": float(ssr.v("search_um") or 5), "min_parent_um2":
                            float(ssr.v("min_parent_um2") or 0),
-                           "exclude_from_statistics": bool(ssr.v("exclude_from_statistics"))}
+                           "exclude_from_statistics": bool(ssr.v("exclude_from_statistics")),
+                           "only_damaged": bool(ssr.v("only_damaged")), "ci_min": float(ssr.v("ci_min") or 0.1)}
                     st["band"] = None
                     step = await run_step("ebsd.scratch_repair", prm, "scratch repair (experimental)",
                                           backend="pymtex")
@@ -2864,7 +2997,7 @@ def ebsd_page() -> None:
         vg_ = r_.method == "variantGraph"
         return {"method": r_.method, "threshold": r_.vgThreshold if vg_ else r_.graphThreshold,
                 "tolerance": r_.vgTolerance if vg_ else r_.graphTolerance, "segAngle": r_.segAngle,
-                "orMode": r_.orMode, "orMaxDev": r_.orMaxDev, "mergeMode": r_.mergeMode,
+                "mergeMode": r_.mergeMode,
                 "mergeThreshold": r_.mergeThreshold, "inclusionMaxSize": r_.inclusionMaxSize,
                 "reconsider": r_.reconsider, "reconsiderThreshold": r_.reconsiderThreshold}
     sr.track(p, lambda: service.latest_step(p, ("recon.run",), map_id=st["map"]), recon_rec)
@@ -2895,7 +3028,7 @@ def ebsd_page() -> None:
         "porosity_pct": s_.params.get("porosity_pct") or 0.0})
     ssr.track(p, lambda: newest("ebsd.scratch_repair"),
               lambda s_: {k: s_.params.get(k) for k in ("width_um", "search_um", "min_parent_um2",
-                                                         "exclude_from_statistics")})
+                                                         "exclude_from_statistics", "only_damaged", "ci_min")})
     all_secs = [sl, sc, *clean_secs.values(), sg, sk, sr, ssr, sz, stx, sel_]
 
 
@@ -2969,6 +3102,11 @@ def ebsd_page() -> None:
     def refresh_badges() -> None:
         for sec_ in all_secs:
             sec_._caption()
+        if hooks.get("or_refresh"):                  # OR choice + check state follow the map (fix 6.8.8)
+            try:
+                hooks["or_refresh"]()
+            except Exception:  # noqa: BLE001
+                pass
         clean_summaries()
         sheet_info()
         deps_bar()

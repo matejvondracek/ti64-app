@@ -85,12 +85,12 @@ def _phase_cs(ebsd, mineral: str):
         raise ValueError(f"phase {mineral!r} is not in the map") from None
 
 
-def reconstruct(ebsdRaw, par) -> tuple[dict, dict]:
-    """par: ReconParams (attributes as in reconstruct.m). Returns (objects, results)."""
+def _child_job(ebsdRaw, par, res: dict):
+    """Noise cleanup, alpha grains and the reconstructor with the ideal Burgers OR (shared by reconstruct and
+    check_or, so the OR check refines on exactly the grains the reconstruction uses). Returns (ebsdRaw with the
+    parent phase, ebsd, grains, job, p2cBurgers)."""
     from mtex import calcGrains, degree, orientation, parentGrainReconstructor  # noqa: PLC0415
 
-    t_all = time.time()
-    res: dict = {}
     added = not any(m.lower() == "ti (beta)" for m in ebsdRaw.CSList.mineralList)
     ebsdRaw = with_parent_phase(ebsdRaw, getattr(par, "betaLattice", 3.32))
     res["beta_added"] = bool(added)          # the file had no beta phase; the parent phase was added (Settings)
@@ -116,8 +116,68 @@ def reconstruct(ebsdRaw, par) -> tuple[dict, dict]:
     job.csChild = _phase_cs(ebsd, "Ti (alpha)")
     p2cB = orientation.Burgers(job.csParent, job.csChild)
     job.p2c = p2cB
+    return ebsdRaw, ebsd, grains, job, p2cB, keep
+
+
+def p2c_from_quat(q, p2cB):
+    """The parent-to-child OR with quaternion q (a b c d) between the frames of the Burgers OR p2cB."""
+    from mtex import orientation  # noqa: PLC0415
+
+    return orientation._fromRotation(np.asarray(q, float).reshape(1, 4), (p2cB.frameA, p2cB.frameB)).reshape(())
+
+
+def _or_vectors(p2c, csParent, csChild) -> dict:
+    """Parent-frame vectors (cartesian, cubic: = hkl / uvw) that the OR maps onto (0001)alpha and [2-1-10]alpha."""
+    from mtex import Miller  # noqa: PLC0415
+
+    return {"plane_parent_xyz": _a((p2c.inv() * Miller(0, 0, 0, 1, csChild)).xyz).reshape(-1)[:3].tolist(),
+            "dir_parent_xyz": _a((p2c.inv() * Miller(2, -1, -1, 0, csChild, "uvw")).xyz).reshape(-1)[:3].tolist()}
+
+
+def check_or(ebsdRaw, par) -> dict:
+    """OR check (fix 6.8.8 item 1): the parent-to-child OR refined on the current map with the reconstruction's
+    noise cleanup and alpha grains (job.calcParent2Child, the same refinement the reconstruction used before), its
+    deviation from Burgers, the refined OR (quaternion + the parent plane / direction parallel to (0001) / [2-1-10]
+    alpha) and the grain pairs it was fitted on: neighbouring alpha/alpha grains with a misorientation >= 5 deg
+    (and beta/alpha pairs when beta covers > 1 % of the map), as pymtex's calcParent2Child selects them."""
+    from mtex import degree  # noqa: PLC0415
+
+    t0 = time.time()
+    res: dict = {}
+    ebsdRaw, ebsd, grains, job, p2cB, keep = _child_job(ebsdRaw, par, res)
+    n_c2c = n_p2c = 0
+    try:
+        pr, o1, o2 = job._pairs("c2c")
+        if len(pr):
+            n_c2c = int((np.asarray((o1.inv() * o2).angle()).reshape(-1) >= 5 * degree).sum())
+        ph = _a(job.ebsdPrior.phaseId).reshape(-1)
+        if np.count_nonzero(ph == job.parentPhaseId) > 0.01 * ph.size:
+            n_p2c = int(len(job._pairs("p2c", boundaryOrientations=False)[0]))
+    except Exception:  # noqa: BLE001  (counts only; the refinement below is what matters)
+        pass
+    job.calcParent2Child()
+    p2c = job.p2c
+    q = _a(p2c.data).reshape(-1, 4)[0]
+    res.update(dev_deg=float(np.degrees(_a(p2c.angle(p2cB))).ravel()[0]), refined_quat=q.tolist(),
+               burgers_quat=_a(p2cB.data).reshape(-1, 4)[0].tolist(), n_pairs_c2c=n_c2c, n_pairs_p2c=n_p2c,
+               refined=_or_vectors(p2c, job.csParent, job.csChild),
+               burgers=_or_vectors(p2cB, job.csParent, job.csChild), seconds=round(time.time() - t0, 2))
+    return res
+
+
+def _choose_or(job, p2cB, par, res: dict) -> None:
+    """The OR the reconstruction uses (fix 6.8.8 item 2): orChoice 'burgers' (default) = ideal Burgers, 'refined' =
+    the OR of the user's 'Check OR refinement' (orQuat, recorded in the step so replay uses the same one), 'legacy' =
+    steps recorded before: refined in the run, used by orMode / orMaxDev."""
+    choice = getattr(par, "orChoice", "legacy")
     res["or_dev_deg"], res["or_used"] = float("nan"), "burgers"
-    if par.orRefine:
+    if choice == "refined":
+        if not getattr(par, "orQuat", None):
+            raise ValueError("orChoice 'refined' needs orQuat (the refined OR of 'Check OR refinement')")
+        job.p2c = p2c_from_quat(par.orQuat, p2cB)
+        res["or_dev_deg"] = float(np.degrees(_a(job.p2c.angle(p2cB))).ravel()[0])
+        res["or_used"] = "refined"
+    elif choice == "legacy" and par.orRefine:
         job.calcParent2Child()
         dev = float(np.degrees(_a(job.p2c.angle(p2cB))).ravel()[0])
         res["or_dev_deg"] = dev
@@ -126,6 +186,19 @@ def reconstruct(ebsdRaw, par) -> tuple[dict, dict]:
             res["or_used"] = "refined"
         else:
             job.p2c = p2cB
+    else:
+        job.p2c = p2cB
+    res["or_quat"] = _a(job.p2c.data).reshape(-1, 4)[0].tolist()
+
+
+def reconstruct(ebsdRaw, par) -> tuple[dict, dict]:
+    """par: ReconParams (attributes as in reconstruct.m). Returns (objects, results)."""
+    from mtex import calcGrains, degree  # noqa: PLC0415
+
+    t_all = time.time()
+    res: dict = {}
+    ebsdRaw, ebsd, grains, job, p2cB, keep = _child_job(ebsdRaw, par, res)
+    _choose_or(job, p2cB, par, res)
 
     if par.method == "variantGraph":
         job.calcVariantGraph(threshold=par.vgThreshold * degree, tol=par.vgTolerance * degree)

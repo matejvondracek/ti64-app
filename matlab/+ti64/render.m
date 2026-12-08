@@ -19,7 +19,7 @@ R = ti64.hexRaster(ebsd);
 info = h5info(h5in);
 names = {info.Datasets.Name};
 img = 255 * ones(R.H * R.W, 3, 'uint8');
-cmapName = char(o.cmap);
+cmapName = o.cmap;            % name or n x 3 table (ti64.cmapTable, fix 6.8.8)
 if ismember('rgb', names)
   c = h5read(h5in, '/rgb')';                          % n x 3
 else
@@ -30,7 +30,7 @@ else
     lim = double(o.clim(:)');
   end
   if lim(2) <= lim(1), lim(2) = lim(1) + 1; end
-  cm = feval(cmapName, 256);
+  cm = ti64.cmapTable(cmapName, 256);
   k = 1 + round(255 * min(max((v - lim(1)) / (lim(2) - lim(1)), 0), 1));
   c = nan(numel(v), 3);
   ok = ~isnan(v);
@@ -105,7 +105,7 @@ if isfield(o, 'legend_labels') && ~isempty(o.legend_labels)
          'AutoUpdate', 'off');
 end
 if ~ismember('rgb', names) && strlength(string(o.colorbar_label)) > 0
-  colormap(ax, feval(cmapName, 256)); clim(ax, lim);
+  colormap(ax, ti64.cmapTable(cmapName, 256)); clim(ax, lim);
   cb = colorbar(ax); cb.Label.String = char(o.colorbar_label);
 end
 drawPrims(ax, h5in, names, o);

@@ -1,114 +1,142 @@
 # Ti64 EBSD/BSE analysis app – user manual
 
-The app analyses EBSD maps and SEM (BSE / SE) images of electron-beam-melted Ti-6Al-4V with α and retained β:
-orientation and quality maps, cleanup, grains and grain boundaries, reconstruction of the prior-β grains, grain-size
-statistics, texture and the Young's modulus that follows from it, and stitching of SEM images. Crack analysis and
-4-point-bending stress maps are not available yet.
-
-Notes on how an analysis is computed (the MTEX functions used, with their options) are folded away under each task:
-click a line "▶ Implementation: …" to open it.
-
 ## 1. What the app is for
 
-Three things hold for everything in the app:
+This app helps you analyse the microstructure of Ti-6Al-4V made by electron-beam melting (EBM). Its input is the
+measurements you already have from the scanning electron microscope: EBSD orientation maps (`.ang` files exported
+from EDAX OIM Analysis or APEX) and SEM images (backscattered-electron and secondary-electron images from a JEOL
+microscope). Its output is what you need for a report or a paper: cleaned orientation maps, grain boundaries, the
+prior-β grains reconstructed from the α laths, grain-size statistics, the crystallographic texture, the Young's
+modulus that follows from that texture, and seamless mosaics of overlapping SEM images, each as a figure and as
+numbers.
 
-- **Every analysis is a recorded step.** Each Apply adds a step to the project's recipe (`recipe.json`) with its
-  parameters, inputs, outputs, the analysis backend and the software versions. Steps can be undone, redone, re-run
-  with other parameters and replayed. Exports are not steps; they are kept in a separate export log.
-- **Two analysis backends give the same analysis.** *pymtex* (MTEX for Python, the default, needs nothing else) and
-  *MATLAB* (MATLAB R2025b with MTEX 7.2, optional). You choose one per project in Settings. A figure always comes
-  from the backend that computed its result. The two backends agree within stated tolerances, not bit for bit (see
-  [Implementation by backend](#5-implementation-by-backend)).
-- **Your files stay where they are.** A project links measurement files by their full path and never copies,
-  changes or deletes them. Every change in the app is saved at once; there is no Save button.
+The app is built around a few promises that make this work reproducible:
+
+- **Nothing happens to your measurement files.** A project only points to them. The app never copies, changes or
+  deletes a measurement file, so the same file can be used in several projects.
+- **Every analysis step is written down.** Each time you press **Apply**, the step, its settings, the files it
+  used and the software versions are recorded in the project. You can undo any step, change its settings and run it
+  again, or replay the whole project later and get the same results.
+- **You decide, the app does not guess.** Facts that only you know, such as the build direction of a sample or the
+  geometry of a bending specimen, are entered by you. Steps that need them tell you when they are missing.
+- **Two calculation engines, one result.** The calculations use MTEX, the standard toolbox for EBSD analysis. You
+  can use its Python version (*pymtex*, the default, which needs nothing else) or, if you have it, MATLAB with MTEX.
+  Both give the same analysis within small, stated tolerances, so you can choose the one you prefer for a project.
+
+Everything you do is saved immediately; there is no Save button.
+
+Two parts of the planned analysis are not available yet: tracing fatigue cracks and mapping the stress in
+4-point-bending specimens. The section [Known limitations](#6-known-limitations) lists what else is missing.
+
+Throughout this manual, lines starting with "▶ Implementation" fold out technical notes: which MTEX functions an
+analysis uses and with which settings. You do not need them to use the app.
 
 ### 1.1 Quick start
 
-1. **Start the app**: Start menu or Desktop shortcut **Ti64 EBSD-BSE**. The window opens on the home page.
-2. **Create a project**: **New Project**, type a name, choose where the project folder goes, **Create project**.
-3. **Add files**: on the **Files** tab press **Add file** and pick one or more `.ang` maps (and SEM images with their
-   `.txt` files if you like). Press **Auto-assign** to sort them into samples by their names, check the list and
-   confirm.
-4. **Fill in what the app cannot know**: select the map and open its **Map sheet**: the input state (raw or
-   OIM-cleaned; suggested from the file name) and, when you have it, the build direction. Steps that need the build
-   direction tell you when it is missing.
-5. **First map**: open the **EBSD** tab. The selected map loads by itself and shows as an IPF map. Use the sections
-   on the left (Cleanup, Grains and boundaries, Prior-β reconstruction …); each **Apply** is one step.
-6. **First export**: press **Export** under the map, check the file name and folder in **Save as**, press **Export**.
+The first analysis of a map takes six steps:
+
+1. **Start the app** from the Start menu or the Desktop shortcut **Ti64 EBSD-BSE**. The window opens on the home
+   page shown below.
+2. **Create a project.** Press **New Project**, type a name, choose the folder where the project should be kept and
+   press **Create project**. The project folder will hold the results; your measurement files stay where they are.
+3. **Add your files.** On the **Files** tab, press **Add file** and select one or more `.ang` maps (and SEM images,
+   if you have them). Then press **Auto-assign**: the app sorts the files into samples by their names and shows you
+   the list to confirm.
+4. **Tell the app what it cannot know.** Select a map and open its **Map sheet**. Check the input state (whether the
+   map is *raw* or was already *cleaned in OIM Analysis*; the app suggests it from the file name) and, if you know
+   it, enter the build direction. You can also do this later; steps that need it will remind you.
+5. **Look at the map.** Open the **EBSD** tab. The selected map loads by itself and is shown as an inverse pole
+   figure (IPF) map. The sections on the left (Cleanup, Grains and boundaries, Prior-β reconstruction and so on)
+   are the analysis steps; each **Apply** runs and records one step.
+6. **Export a figure.** Press **Export** under the map, check the file name and the folder under **Save as**, and
+   press **Export**.
 
 ![The home page](docs/img/home.png)
 
-### 1.2 Installing and running
+## 2. Working with the app
 
-All commands use the Python of the `ti64` conda environment (`…\miniforge3\envs\ti64\python.exe`).
+The bar at the top of the window is always there. On the left are the five tabs, in the order in which you usually
+work: **Files** (add and organise files), **View** (look at SEM images and pattern files), **EBSD** (analyse
+orientation maps), **Crack** (not available yet) and **Stitch** (join SEM images into a mosaic). The project name
+sits in the middle; clicking it opens the project menu (New project…, Open project…, Rename…, Save copy as…, Show
+project folder, Close project). On the right you find the memory use of the app and the computer, the **Help** menu
+(?), the **Claude** panel, **Feedback** and the **Settings** gear. The word "Saved" next to the project name confirms
+that every change has been written to disk.
 
-| What | How |
-| --- | --- |
-| Desktop app | Shortcut **Ti64 EBSD-BSE** or `Scripts\ti64-gui.exe` in the ti64 environment. One-time setup: `python -m pip install -e . --no-deps`, then `powershell -ExecutionPolicy Bypass -File scripts\make_shortcut.ps1`. Needs the Microsoft Edge WebView2 runtime. Log: `%APPDATA%\ti64app\logs\ti64-gui.log` |
-| Browser mode | `python -m ti64app.gui --browser [--port 8064] [--project <folder or name>] [--no-show]` |
-| Claude (MCP server) | `ti64 mcp` (stdio); register once with `claude mcp add ti64 --scope local -- <ti64 env>\Scripts\ti64.exe mcp` |
-| Command line | `ti64 backends`, `ti64 ops`, `ti64 run <recipe.json> [--project P] [--backend B]`, `ti64 replay <project>`, `ti64 stitch <folder or files> …` |
-| Paths of this computer | `settings.local.toml` next to the app (template `settings.example.toml`) or `%APPDATA%\ti64app\settings.toml`: `mtex_path` (MTEX for MATLAB), `matlab_root`, `literature_dir`, `data_dir` (measurement data; the environment variable `TI64_DATA_DIR` overrides it), `cache_dir` |
-| Tests | `python scripts/run_tests.py [groups or paths] [--heavy]` runs the groups unit, conformance, integration, gui and matlab one after another and saves a summary in `logs/test_runs/` |
-
-MATLAB is optional. Without MATLAB, the MATLAB Engine for Python or MTEX for MATLAB, the matlab backend is shown as
-unavailable with the reason; everything else works with pymtex. Setting `TI64_NO_MATLAB=1` makes the app treat MATLAB
-as unavailable without trying to start it.
-
-## 2. What the app can do
-
-The top bar has the tabs **Files | View | EBSD | Crack | Stitch**, the project name in the middle (click it for the
-project menu: New project…, Open project…, Rename…, Save copy as…, Show project folder, Close project), and on the
-right the memory use, the **Help** menu (?), **Claude**, **Feedback** and the **Settings** gear. "Saved" next to the
-name means that every change has been written.
-
-### 2.1 Files and samples (Files tab)
+### 2.1 Files tab: files and samples
 
 ![The Files tab of a new project](docs/img/files_empty.png)
 
-- **Add file** links files (maps `.ang`, pattern files `.up2`, SEM images `.bmp` / `.tif` / `.png` / `.jpg` with
-  their JEOL `.txt`, OIM text exports). The `.txt` files are hidden in the list; they belong to their image.
-- **Remove file** removes a file from the project only; the file on disk is never touched.
-- Files are grouped as **Project → Sample → files**. **New sample** adds a sample; **Auto-assign** suggests the sample
-  of each unassigned file from its name or folder (for example `JU04` in `9445_MVH1_JU04_SED_1.bmp`) and shows the
-  list for you to confirm (**Assign checked files**). Drag a file onto a sample, or right-click it for "Move to
-  sample" and "New sample for this file". Click a sample's name to fold its files.
-- **Sample sheet** (select a sample): specimen data entered once per sample: material and process, build direction in
-  the specimen frame, and the 4-point-bending geometry (outer / inner span, width, thickness in mm, load in N).
-- **Map sheet** (select a map): data per file, inherited from its sample unless you override it (inherited values are
-  shown grey, "from sample"): input state **raw** or **OIM-cleaned**, build direction in map coordinates (angle from
-  +x toward +y, or a vector), position on the specimen, role (tension / middle / compression), display name,
-  phases (only when the crystal symmetry is ambiguous) and the PRIAS export that belongs to the map.
-- **Indexing label**: when a map looks re-indexed (its name contains "Rescan", or it has the older OIM phase names) the
-  app asks once: "Was this map re-indexed with spherical indexing?" The answer (Spherical, Hough or Not sure) is a tag
-  on the file, in reports and in export sidecars; change it later in the file details or with a right-click.
-- Missing files are shown grey with **Relocate**; **Find missing…** searches a folder (with subfolders) by name and
-  size and relinks every missing file it finds. Files changed on disk (other size or date) are flagged.
-- **Rename…**, **Display name…** and **Rename file…** change the name shown in the app or the file name on disk
-  (the app updates its links).
-- Double-click a file (or Enter) to open it in its tab: maps in EBSD, images and `.up2` in View.
+A project is organised as **project → samples → files**. A sample is one physical specimen; its files are the maps
+and images measured on it.
 
-Nothing is guessed: the build direction, the specimen and the 4PB geometry always come from you. A map loads and most
-steps run without them; the steps that need them say so and offer **Open map sheet**. Changing the input state, the
-build direction, the 4PB geometry, the position or the file marks the results that used them as stale; other sheet
-fields (names, notes) do not.
+**Adding and removing files.** **Add file** links files to the project: EBSD maps (`.ang`), pattern files (`.up2`),
+SEM images (`.bmp`, `.tif`, `.png`, `.jpg`) together with the `.txt` file the JEOL microscope writes next to each
+image, and text exports from OIM Analysis. The `.txt` files do not appear in the list, because they belong to their
+image. **Remove file** only removes the link; the file on disk is never touched.
+
+**Sorting files into samples.** **New sample** adds a sample. **Auto-assign** looks at the name and folder of every
+file that has no sample yet (for example `JU04` in `9445_MVH1_JU04_SED_1.bmp`), suggests a sample and shows the list;
+nothing changes until you press **Assign checked files**. You can also drag a file onto a sample, or right-click it
+and choose "Move to sample" or "New sample for this file". Clicking a sample's name folds its files away.
+
+**Sample sheet and map sheet.** Information about the specimen is entered once per sample, and information about a
+single measurement once per file:
+
+- The **sample sheet** (select a sample) holds the material and process, the build direction in the specimen frame
+  and, for bending specimens, the 4-point-bending geometry: outer and inner span, width and thickness in mm, and the
+  load in N.
+- The **map sheet** (select a map) holds what belongs to one measurement: the input state (**raw** or
+  **OIM-cleaned**), the build direction in map coordinates (an angle measured from +x towards +y, or a vector), the
+  position on the specimen, the role (tension, middle or compression side), a display name, the phases (only needed
+  when the crystal symmetry does not decide them) and the PRIAS export that belongs to the map. A map inherits the
+  values of its sample; inherited values are shown in grey with "from sample" until you override them.
+
+The app never fills these in by guessing. A map loads, and most steps run, without them; the steps that need a value
+say which one and offer **Open map sheet**. If you later change a value that results depend on (the input state, the
+build direction, the bending geometry, the position or the file itself), the results that used it are marked as out
+of date. Changing a name or a note does not affect any result.
+
+**Indexing label.** When a map looks re-indexed (its name contains "Rescan", or it uses the older OIM phase names),
+the app asks once whether it was re-indexed with spherical indexing. Your answer (Spherical, Hough or Not sure) is
+kept with the file and written into reports and export descriptions; you can change it later in the file details or
+by right-clicking the file.
+
+**Missing and changed files.** If a linked file has been moved, it is shown in grey with **Relocate**. **Find
+missing…** first searches the data folder (Settings → Paths), then the folders of the other linked files, with
+their subfolders, by file name and size, and relinks every missing file it finds; **Search another folder…** picks
+one yourself. Opening a map whose file is missing never fails with an
+error: the **EBSD** tab names the missing file and offers **Find missing…** there too. A file that has changed on disk
+(different size or date) is flagged.
+
+**Names.** **Display name…** changes only the name shown in the app; **Rename file…** renames the file on disk and
+updates the link; **Rename…** renames a sample. Double-click a file (or press Enter) to open it: maps open on the
+EBSD tab, images and pattern files on the View tab.
 
 ### 2.2 View tab: images, mosaics and pattern files
 
-- **Images and mosaics**: zoom and pan, the image's metadata (JEOL `.txt`: detector, kV, WD, magnification, pixel
-  size, stage), the microscope info bar on (and the app's scale bar off) for JEOL images, a draggable scale bar for
-  images without an info bar, **Export**.
-- **Pattern files (`.up2`)**: the header (pattern size, grid, step, number of patterns), the paired `.ang` map (found by
-  the scan ID that both files carry), and **Compute overview**: a pattern-quality and a virtual-BSE map made in one
-  pass through the file (subsampled, cached, can be cancelled and resumed). Click a point to load only that pattern.
-  The app never loads a whole `.up2` file into memory; files of tens of GB work.
+The View tab shows everything that is not an EBSD map.
+
+**SEM images and mosaics** can be zoomed and panned. Next to the image you see its metadata from the JEOL `.txt`
+file: detector, accelerating voltage, working distance, magnification, pixel size and stage position. JEOL images
+already carry the microscope's info bar with its own scale bar, so by default the bar is shown and the app's scale
+bar is off. For images without an info bar the app's scale bar is on and can be dragged. **Export** saves the image
+with these choices.
+
+**Pattern files (`.up2`)** hold the raw diffraction patterns of an EBSD scan and can be tens of gigabytes large. The
+app shows the file's header (pattern size, grid, step size and number of patterns) and finds the `.ang` map that was
+measured in the same scan, using the scan ID stored in both files. **Compute overview** reads the file once and makes
+two maps from it: a pattern-quality map and a "virtual BSE" map (the total intensity of each pattern). By default
+every second row and point is used, which is four times faster than full resolution; the result is cached, and a
+cancelled run continues where it stopped. Clicking a point loads just that pattern. The app never loads a whole
+pattern file into memory.
 
 <details><summary>Implementation: pattern-file overview</summary>
 
 | Step | How | Notes |
 | --- | --- | --- |
-| Reading | `.up2` read in chunks of scan rows with `numpy.memmap` / `numpy.fromfile` (unsigned 16-bit patterns) | hexagonal files with the "extra patterns" flag hold one padding pattern per short row, which is skipped; header bytes 42–57 are the scan GUID = `# SCANID` of the matching `.ang` |
-| Pattern quality | frequency-inertia image quality of Krieger Lassen (1994), as `kikuchipy.pattern.get_image_quality`: pattern normalised to mean 0 / SD 1, \|FFT\| weighted by the squared frequency, IQ = 1 − inertia / inertia_max | computed after the background correction kikuchipy recommends: static background (mean of ~4000 patterns) subtracted, dynamic background removed with a Gaussian high-pass (σ = pattern width / 8) in the Fourier domain; kikuchipy doi:10.5281/zenodo.3597646 |
+| Reading | the file is read in chunks of scan rows with `numpy.memmap` / `numpy.fromfile` (unsigned 16-bit patterns) | hexagonal files with the "extra patterns" flag hold one padding pattern per short row, which is skipped; header bytes 42–57 are the scan GUID = `# SCANID` of the matching `.ang` |
+| Pattern quality | frequency-inertia image quality of Krieger Lassen (1994), as `kikuchipy.pattern.get_image_quality`: pattern normalised to mean 0 / SD 1, \|FFT\| weighted by the squared frequency, IQ = 1 − inertia / inertia_max | computed after the background correction kikuchipy recommends: static background (mean of ~4000 patterns) subtracted, dynamic background removed with a Gaussian high-pass (σ = pattern width / 8) in the Fourier domain; kikuchipy: [doi:10.5281/zenodo.3597646](https://doi.org/10.5281/zenodo.3597646) |
 | Virtual BSE | mean raw intensity of the whole pattern | the detector as one diode |
 | Subsampling | every n-th scan row and point (default 2: half the file read, a quarter of the patterns evaluated) | on a hex grid the kept points form a hex grid again |
 
@@ -118,193 +146,259 @@ Neither MTEX version reads `.up2` files. For indexing, the patterns are handed t
 
 ### 2.3 EBSD tab
 
-The EBSD tab has the edit sections on the left, the map in the middle and the **History** panel on the right
-(toggle it with the History button). Above the map: the sample / file selector, the map tabs **Map**, **prior β**
-(after a reconstruction), **Results**, **Pole figures**, **Inverse pole figures** and **Elastic**, the map type, the
-**Overlays** menu and the drawing tools. Under the map: **Export** and **Compare to original** (hold it with the
-mouse, or Space / Enter, to see the map before the last cleanup step).
-
-How sections work:
-
-- Every section has an **Apply** button; one Apply = one recorded step with a progress bar.
-- Fields start from the last applied step. Values you change but do not apply are kept as drafts and the section
-  shows **● changed, not applied**; other badges are "applied HH:MM" and "stale" (something before it changed).
-- Applying the same operation again directly after itself **replaces** that step (useful for tuning); Undo brings
-  the old one back.
-- Only what exists is offered: boundary overlays after grains, the prior-β tab after a reconstruction, KAM / GND
-  after they were computed, a crack overlay after a crack path was drawn.
-- A step that only pymtex can do (scratch repair) asked with MATLAB says so and offers **Run with pymtex** for that
-  step; the project's backend stays as it is.
-
 ![EBSD tab without a map](docs/img/ebsd_no_map.png)
 
-#### Loading and the indexing label
+The EBSD tab is where the analysis happens. The **sections** on the left are the analysis steps. The **map** is in the
+middle, and the **History** of the steps is on the right (the History button shows and hides it). Above the map you
+choose the sample and file and the kind of map, switch overlays on and off and pick a drawing tool. The row of map
+tabs (**Map**, **prior β**, **Results**, **Pole figures**, **Inverse pole figures**, **Elastic**) switches between the
+measured map, the reconstruction and the result figures; **prior β** appears once a reconstruction exists. Under the
+map are **Export** and **Compare to original**: hold the latter with the mouse (or Space / Enter) to see the map as it
+was before the last cleanup step.
 
-The selected map loads by itself when the tab opens (progress in the map area). **Load again** reloads it (for
-example after you changed the input state); **Map sheet** opens the map's sheet on the Files tab. The phases are
-identified by crystal symmetry (6/mmm = α, m-3m = β), never by name, so APEX names like "Ti (Titanium, alpha)" work.
+**How the sections work.** Every section ends with an **Apply** button, and one Apply is one recorded step. The fields
+of a section start with the values of the step you applied last. If you change a value but do not apply it, the
+change is kept as a draft and the section is marked **● changed, not applied**. Other marks are "applied HH:MM" and
+"stale", which means that something the step depended on has changed since. If you apply the same operation twice in a
+row, the second run **replaces** the first one instead of adding a new step, which makes it easy to try out values;
+Undo brings the previous version back. The app only offers what exists: the boundary overlays appear after grains
+were computed, the **prior β** tab after a reconstruction, and so on.
 
-#### Cleanup and scratch repair
+One step, scratch repair, only exists in pymtex. If your project uses MATLAB, the app says so and offers **Run with
+pymtex** for that one step; the project keeps its engine.
 
-Section **Cleanup**: each operation has its own Apply and works on the result of the previous step, so you decide the
-order. **Add default cleanup** adds the preset for the map's input state (raw: CI threshold 0.1, noise-grain removal,
-void fill; OIM-cleaned: noise-grain removal, void fill). The method is described in
-[3.1](#31-data-reference-frame-and-cleanup).
+#### Loading a map
 
-| Operation | What it does | Parameters (default) |
+The selected map loads by itself when you open the tab; the progress is shown in the map area. **Load again** reloads
+it, for example after you changed the input state on the map sheet, and **Map sheet** takes you to the sheet on the
+Files tab. The phases are recognised by their crystal symmetry (hexagonal = α, cubic = β), not by their names, so maps
+from APEX with names such as "Ti (Titanium, alpha)" work the same way as older exports.
+
+#### Cleanup
+
+Raw EBSD maps contain wrongly indexed points (noise) and points that could not be indexed (voids). The **Cleanup**
+section removes them in separate operations. Each operation has its own Apply and works on the result of the
+operation before it, so you choose the order and can check every step with **Compare to original**. The loaded map
+itself is never changed.
+
+The quickest start is **Add default cleanup**, which adds the usual sequence for the map's input state:
+
+- for a **raw** map: CI threshold, then noise-grain removal, then void fill;
+- for a map **already cleaned in OIM Analysis**: noise-grain removal and void fill only (OIM has already changed the
+  confidence index, so a CI threshold would remove good points).
+
+All operations and their default settings:
+
+| Operation | What it does | Settings: default (other choices) |
 | --- | --- | --- |
-| CI threshold | points with a confidence index below the threshold become not indexed | CI threshold (0.1) |
-| Wild-spike removal | single indexed points misoriented to all neighbours become not indexed | spike angle (5°) |
-| Noise-grain removal | tiny indexed "grains" (at most the given number of points) become not indexed and, optionally, take the orientation of the surrounding grain | grain angle (3°), max noise grain (2 points), fill removed points from neighbours (on) |
-| Void fill | small not-indexed regions take the orientation of the neighbouring grain that wins a vote | max void size (4 points), grain angle of the neighbour vote (3°) |
-| Grain dilation | as OIM Analysis: points in no grain of at least the minimum size grow from the neighbouring grains | grain tolerance angle (5°), minimum grain size (2 points), grain must span multiple rows (off), single iteration (on) |
-| Grain CI standardization | as OIM Analysis: every point of a grain gets the grain's mean (or maximum) CI | grain tolerance angle (5°), minimum grain size (2 points) |
-| Smoothing | MTEX orientation filter (half-quadratic / L1-TV); does not smooth across misorientations above the threshold | regularisation (0.5), threshold (15°) |
+| CI threshold | Points whose confidence index (CI) is below the threshold become "not indexed". | CI threshold: 0.1 |
+| Wild-spike removal | Single points whose orientation differs from all their neighbours become "not indexed". | spike angle: 5° |
+| Noise-grain removal | Tiny "grains" of a few points are treated as noise and removed; by default the removed points then take the orientation of the grain around them. | grain angle: 3°; largest noise grain: 2 points; fill removed points: on (off: leave them not indexed) |
+| Void fill | Small groups of not-indexed points take the orientation of the neighbouring grain most of their neighbours belong to. | largest void: 4 points; grain angle for the vote: 3° |
+| Grain dilation | As in OIM Analysis: points that belong to no grain of the minimum size are grown into from the neighbouring grains. | tolerance angle: 5°; minimum grain size: 2 points; grain must span several rows: off; single iteration: on (off: repeat until nothing changes) |
+| Grain CI standardization | As in OIM Analysis: every point of a grain gets the grain's mean CI. | tolerance angle: 5°; minimum grain size: 2 points; mean CI (or the grain's maximum CI) |
+| Smoothing | Reduces the scatter of orientations inside grains without blurring across grain boundaries. | strength: 0.5; no smoothing across misorientations above 15° |
 
-**highlight not-indexed points** draws the remaining not-indexed points magenta. The loaded map is never changed; every
-operation makes a new current map.
+**highlight not-indexed points** colours the points that are still not indexed magenta, so you can see what is left.
+The method behind these operations is explained in [3.1](#31-reading-the-data-and-cleaning-it-up).
 
-Section **Scratch repair (experimental)**, pymtex only: draw a line along a polishing scratch, **Preview** shows the
-band that will be repaired (a width is suggested from the IQ / CI dip across the line), **Apply** fills the band from
-both sides: the prior-β grains are continued along the band normal (a parent boundary that crosses the band is joined
-straight across), and α continues along the lath direction of a variant of the filled parent. Repaired points are
-marked (legend and optional cyan) and can be left out of texture and elastic results. Needs a reconstruction first.
+#### Scratch repair (experimental)
 
-#### Maps
+Polishing scratches leave a band of badly indexed points across a map. Scratch repair fills such a band from both
+sides. It needs a current prior-β reconstruction of the map, and it is only available with pymtex: without one, or
+when the map changed after it, the app refuses and says which step to run. The repair uses the orientation
+relationship that reconstruction used (Burgers or the refined one).
 
-The map type selector offers IPF, phase, CI, IQ, Fit and PRIAS (when stored in the file or a PRIAS export is
-linked), KAM, GROD, GOS and GND (computed on first use with the parameters of section **KAM / GROD / GOS / GND**), and
-after a reconstruction the prior-β IPF, reconstruction fit, variant and packet maps.
+Draw a line along the scratch. **Preview** shows the band that will be repaired; the app suggests a band width from
+the drop in pattern quality and confidence index across the line. **Apply** then fills the band: the prior-β grains on
+both sides are continued straight across the band (where a prior-β boundary crosses the scratch, it is joined straight
+from one side to the other), and inside each filled β grain the α laths are continued along their own direction, using
+only the α orientations that this β grain can produce. Repaired points are marked in the legend (optionally in cyan)
+and can be left out of the texture and elastic results. **Only damaged points** (on by default) keeps every point
+inside the band that is already well indexed (confidence index at or above **CI below** and consistent with its β
+grain) and refills only the others.
 
-- Section **Map colours**: IPF colour key and reference direction per phase (X, Y, Z, build direction or a custom
-  vector), not-indexed colour, colour ranges. **IPF key** shows the key; **Save as default** makes these the default
-  for new maps.
-- **Overlays** menu: HAGB, LAGB, α/β interface, Burgers boundary types, prior-β boundaries, crack paths, each with
-  colour and line width.
-- Legends (scale bar, colour bar or IPF key) are switched on in the map toolbar and dragged / resized on the map;
-  exports put them exactly where they are, at the same size in points.
-- The viewer draws regular hexagons for hexagonal-grid maps when a measurement is at least 8 screen pixels wide,
-  otherwise a fast brick layout. The probe shows row / column, x / y, Euler angles as in OIM and in the app frame, IQ
-  and CI, as in the OIM status bar.
+#### Map types, colours and overlays
+
+The map selector above the map offers:
+
+- the measured quantities: **IPF** (orientation colours), **phase**, **CI** (confidence index), **IQ** (image
+  quality), **Fit** and, if available, **PRIAS** (from the file or a linked PRIAS export);
+- local misorientation maps: **KAM**, **GROD**, **GOS** and **GND**, computed the first time you choose them with the
+  settings of the section **KAM / GROD / GOS / GND** (see [3.2](#32-grains-boundaries-and-local-misorientation));
+- after a reconstruction: the **prior-β IPF**, the **reconstruction fit**, the **variant** and the **packet** maps.
+
+The section **Map colours** sets how orientations are coloured, per phase. The defaults are the OIM-like TSL colour
+key for α and the HKL key for β, both with the reference direction Z (out of the map). You can choose another key
+(HKL, TSL, HSV = the MTEX default, or Spot), another reference direction (X, Y, Z, the build direction or any vector),
+the colour of not-indexed points and the colour ranges of value maps. **IPF key** shows the colour key; **Save as
+default** uses the current choices for all new maps.
+
+The **Overlays** menu draws boundaries on top of the map: high-angle and low-angle grain boundaries (HAGB, LAGB), α/β
+interfaces, the Burgers boundary types, prior-β boundaries and drawn crack paths, each with its own colour and line
+width.
+
+**Legends** (scale bar, colour bar or IPF key) are switched on in the toolbar above the map and can be dragged and
+resized on the map; an export places them exactly where you put them and at the same size. The **Style** button in
+the same toolbar opens **Legend style and layout**; its **Style…** entry of each legend sets:
+
+- **Size** in % of the map width (**auto** keeps the default size);
+- the box, its colour and opacity, or **MTEX look** for a colour bar (no box, black text, as MTEX draws it);
+- the **Title** of a colour bar, filled in with the quantity and its unit (for example "KAM (°)"); clear your own
+  text to get that default back;
+- the font, from a scrollable list of every font installed on the computer, and its size;
+- for the scale bar also its style and length (the defaults for new maps are under **Settings → Scale bar**).
+
+The colour map of a value map (KAM, CI, IQ, fit) is chosen per map under **Map colours → colour map**: viridis,
+turbo, jet, plasma, inferno, cividis, gray or parula. Parula exists only in MATLAB; with the pymtex backend the app
+says so and draws viridis instead.
+
+For hexagonal-grid maps the viewer draws each measurement as a regular hexagon once it is at least 8 screen pixels
+wide, and as a fast brick pattern when you are zoomed out. Hovering over the map shows the probe, as in the OIM status
+bar: row and column, x and y, the Euler angles as written in the file and in the app's frame, IQ and CI.
 
 #### Grains and boundaries
 
-Section **Grains and boundaries**: grains are bounded by high-angle boundaries (HAGB, default 15°); boundaries between
-the LAGB angle (2°) and the HAGB angle inside a grain are low-angle boundaries. On the **prior β** tab the same
-section segments the reconstructed parent map. The α/α boundaries are also classified by the nearest Burgers type
-(10.53°, 60°, 60.83°, 63.26°, 90°; tolerance 3°). Method: [3.2](#32-grains-boundaries-and-orientation-maps).
+The section **Grains and boundaries** divides the map into grains. By default a grain boundary is a high-angle
+boundary of at least 15°; inside a grain, boundaries between 2° and 15° are drawn as low-angle boundaries. Both angles
+can be changed. On the **prior β** tab the same section divides the reconstructed β map into grains. In addition,
+every boundary between two α grains is labelled with the nearest Burgers boundary type (10.53°, 60°, 60.83°, 63.26° or
+90°; within 3°), which shows which α laths come from the same β grain. More in
+[3.2](#32-grains-boundaries-and-local-misorientation).
 
 #### Prior-β reconstruction
 
-Section **Prior-β reconstruction**: reconstructs the parent β grains from the α laths with the Burgers orientation
-relationship. **Apply** runs it and opens the **prior β** tab; **Run sweep** tries several merge settings and shows a
-table with thumbnails, so you can choose the merging for each map. Figures (parent grain IPF, fit, variants, packets,
-boundary misorientation, histograms) appear on **Results**. The method and the effect of each parameter are in
-[3.3](#33-prior-β-reconstruction). A reconstruction computed with MATLAB is drawn by MATLAB; where MATLAB is not
-available the map area says so and offers **Reconstruct with pymtex**.
+The α laths in the map were all once part of larger β grains. The section **Prior-β reconstruction** rebuilds these
+prior-β grains. **Apply** runs the reconstruction with the settings in the section and opens the **prior β** tab.
+Because the result depends on how strongly neighbouring candidate grains are merged, **Run sweep** tries several
+merge settings at once and shows the results side by side in a table with thumbnails, so that you can choose the
+setting for each map. The figures of a reconstruction (parent-grain IPF map, fit map, variants, packets, boundary
+misorientations and histograms) appear on **Results**. The method and the effect of each setting are explained in
+[3.3](#33-prior-β-reconstruction).
+
+A reconstruction made with MATLAB is also drawn by MATLAB. When MATLAB is not available, the map area says so and
+offers **Reconstruct with pymtex**.
 
 #### Grain size
 
-Section **Grain size** works on the map tab it is started from: on **Map** the α grains, laths and colonies, on
-**prior β** the prior-β grains. Results: tables (CSV and one XLSX workbook) and histograms with log-normal fits on
-**Results** (bin width and shown range adjustable). **Compare with an OIM grain file…** compares the α ECD with an
-OIM Analysis grain-file export using the same rules. Method: [3.4](#34-grain-size).
+The section **Grain size** measures the grains of the map tab it is started from: on **Map** the α grains, laths and
+colonies; on **prior β** the prior-β grains. The results are tables (CSV files and one Excel workbook) and histograms
+with fitted log-normal distributions on **Results**; the bin width and the range shown can be adjusted. **Compare
+with an OIM grain file…** compares the α grain sizes with a grain-file export from OIM Analysis, using the same rules
+on both sides. The rules are described in [3.4](#34-grain-size).
 
 #### Texture and Young's modulus
 
-- Section **Texture**: orientation distribution function (ODF), pole figures and inverse pole figures of the α or the
-  reconstructed prior-β orientations, for the whole map, an ROI or all maps of a sample, per pixel (area weighted) or
-  one point per grain; density and / or scatter. Results on **Pole figures** and **Inverse pole figures**;
-  **Export ODF…** writes the ODF in the MTEX text format. Method: [3.5](#35-texture-and-odf).
-- Section **Elastic properties**: Voigt, Reuss and Hill averages of the single-crystal constants over the texture
-  (α plus retained β by area), Young's modulus along the build direction, the beam axis, the width or a custom
-  direction with a bootstrap uncertainty, optional porosity, stereographic and 3D plots on **Elastic**, and a table
-  per sample. The single-crystal constants are chosen in Settings > **Elastic constants (single crystal, GPa)**.
-  Method: [3.6](#36-elastic-constants-and-youngs-modulus).
+The section **Texture** computes the orientation distribution function (ODF) and draws pole figures and inverse pole
+figures. By default it uses the α orientations of the whole map, every measurement point weighted by its area, and
+draws density plots; you can instead use the reconstructed β orientations, an ROI or all maps of a sample, count each
+grain once, and show the individual orientations as points (scatter) or both. The figures appear on **Pole figures**
+and **Inverse pole figures**; **Export ODF…** saves the ODF as a text file that MTEX can read again. Details in
+[3.5](#35-texture).
 
-#### Annotations, ROIs, crop and OIM comparison
+The section **Elastic properties** turns that texture into elastic constants of the polycrystal: the Voigt, Reuss and
+Hill averages and the Young's modulus along the build direction, the beam axis, the width or a direction you enter,
+each with an uncertainty from resampling the grains. By default retained β is included by its area fraction, there is
+no porosity correction and 200 resampling runs are made. The plots (stereographic projection and 3D surface) are on
+**Elastic**, together with a table for the whole sample. The single-crystal constants are chosen in Settings, see
+[3.6](#36-elastic-constants-and-youngs-modulus).
 
-- Section **Annotations and ROIs**: text, arrows, lines, polylines, points, crack paths and ROIs (rectangle or
-  polygon), drawn on the map, recorded and undoable. ROIs can limit texture, elastic results and exports; **Crop**
-  makes a new map from the points inside an ROI (coordinates kept).
-- Section **Compare with an OIM image**: **Choose image and compare…** finds the map area in an OIM Analysis image,
-  tries the 8 flips / rotations and shows the best match side by side (a check of the reference frame).
+#### Annotations, ROIs, cropping and comparison with OIM
+
+The section **Annotations and ROIs** lets you draw on the map: texts, arrows, lines, polylines, points, crack paths and
+regions of interest (rectangles or polygons). Annotations are recorded and can be undone like any other step. An ROI
+can limit the texture, the elastic results and exports to a region, and **Crop** makes a new map from the points
+inside an ROI (with their original coordinates).
+
+The section **Compare with an OIM image** checks the orientation of the map: **Choose image and compare…** looks for
+the map in an image exported from OIM Analysis, tries all 8 flips and rotations and shows the best match side by side.
 
 #### History
 
-The History panel lists the steps of the selected map and tab. You can:
+The History panel lists the steps of the selected map and tab. Select a step to see its settings, the files it used and
+the files it made; edit the settings and press **Re-run with these parameters** to run it again. **Undo** and **Redo**
+are here and in the top bar.
 
-- **Undo / Redo** (also in the top bar), select a step to see its parameters, inputs and outputs, and
-  **Re-run with these parameters** after editing them;
-- drag a step onto another to change the order (refused with the reason when the order is not possible; the steps
-  are then re-run from the first changed one);
-- right-click a step to delete it (dependent steps: **Delete them too** or **Keep them, mark stale**), or use
-  **Delete all steps…** / **Delete stale steps…**;
-- **Replay** the project (all steps, up to a step, on another backend, with or without stale steps), **Run a recipe
-  file…**, and **Restore this version** of an earlier recipe (the last 20 are kept).
+You can also change the order of steps by dragging one onto another; if the new order is not possible, the app tells
+you why, otherwise the steps are run again from the first one that moved. Right-clicking a step deletes it; if other
+steps depend on it, you choose between **Delete them too** and **Keep them, mark stale**. **Delete all steps…** and
+**Delete stale steps…** clean up in one go.
 
-**Compare backends** (EBSD tab) runs one step on both backends and shows every number side by side (differences above
-1 % flagged) and both figures. It needs MATLAB.
+**Replay** runs the project's steps again, all of them or up to a chosen step, optionally with the other calculation
+engine and with or without stale steps. **Run a recipe file…** applies the steps of another project, and **Restore
+this version** goes back to an earlier state of the project (the last 20 are kept).
 
-### 2.4 Stitch tab
+**Compare backends** runs one step with both pymtex and MATLAB and shows all numbers side by side (differences above
+1 % are highlighted) together with both figures. It needs MATLAB.
 
-Stitches overlapping SEM images (JEOL JSM-IT500HR, `.bmp` + `.txt`) into one mosaic per detector.
+### 2.4 Stitch tab: SEM mosaics
 
-- Choose the images: **All images of sample …**, a folder, or picked files. The app reads detector, pixel size,
-  magnification, stage position and rotation from each `.txt` and groups the images into **stitch sets** (same
-  magnification and pixel size, overlapping stage footprints). BSE ("BED-C") and SE ("SED") images are never mixed;
-  images of other magnifications are never stitched together.
-- The **Arrange** view shows the tiles at their stage positions; drag tiles, **Lock** them, or switch off **Stage
-  positions** (placement from image matching only). **Stitch** refines the positions within a search radius around
-  the arrangement and renders the mosaic.
-- The result opens zoomable with optional tile borders (coloured by match score) and seams; click a tile to nudge or
-  exclude it and **Re-stitch**. The **Overlaps** view shows the remaining misalignment per overlap.
-- **Info strip**: none, keep the original JEOL data bar (single column of images only), or generate a new one.
-  **Export** writes TIFF (BigTIFF with a pyramid when large) or PNG; **Open on the View tab** shows the mosaic there.
+The Stitch tab joins overlapping SEM images from the JEOL JSM-IT500HR (`.bmp` + `.txt`) into one large mosaic per
+detector.
 
-The method is described in [3.7](#37-stitching-and-registration).
+**Choosing the images.** Pick **All images of sample …**, a folder, or single files. The app reads the detector, pixel
+size, magnification, stage position and rotation of every image from its `.txt` file and groups the images into
+**stitch sets**: images of the same magnification and pixel size whose positions overlap. Backscattered-electron
+images ("BED-C") and secondary-electron images ("SED") are never mixed, and images of different magnifications are
+never joined.
+
+**Arranging and stitching.** The **Arrange** view shows the tiles at their stage positions. You can drag tiles, **Lock**
+the ones that are right, or switch off **Stage positions** to place the tiles from the image content alone. **Stitch**
+then fine-tunes every position within a search radius around the arrangement and renders the mosaic.
+
+**Checking the result.** The mosaic opens zoomable; you can show the tile borders (coloured by how well each tile
+matched) and the seams. Click a tile to nudge it or leave it out, then **Re-stitch**. The **Overlaps** view shows how
+much misalignment is left in each overlap.
+
+**Info strip and export.** The mosaic can have no info strip, keep the original JEOL data bar (only for a single column
+of images) or get a newly drawn strip. **Export** writes a TIFF (a BigTIFF with reduced-size levels when the mosaic is
+large) or a PNG; **Open on the View tab** shows the mosaic there. The method is described in
+[3.7](#37-stitching-sem-images).
 
 ### 2.5 Crack tab
 
-Not available yet: tracing fatigue cracks on BSE / EBSD maps and relating them to the microstructure and to the
-4-point-bending stress. Crack paths can already be drawn as annotations on the EBSD tab and shown with the crack
-overlay.
+Not available yet. The Crack tab will trace fatigue cracks on BSE and EBSD maps and relate them to the
+microstructure and to the bending stress. Crack paths can already be drawn as annotations on the EBSD tab and shown
+with the crack overlay.
 
-### 2.6 Export and file naming
+### 2.6 Exporting figures
 
-**Export** (EBSD tab, View tab, Stitch tab, and right-click on a figure in **Results**) opens the Export dialog:
+**Export** opens the same dialog on the EBSD, View and Stitch tabs and when you right-click a figure on **Results**.
+The dialog starts with the defaults below; every choice is shown with the size of the resulting file before you
+export.
 
-- **Format**: PNG, TIFF, SVG or PDF.
-- **Resolution**: native (one pixel per measurement step, square pixels, true aspect), 2× / 4× / 8× (from 4× on,
-  hexagonal maps are drawn as regular hexagons), raw grid (one pixel per point, hex rows squashed, for checks), or a
-  figure of a given width in mm at a DPI, or an exact width / height in pixels.
-- **Region**: whole map, the current view or an ROI; optionally the jagged edges of a hex map cut off.
-- **Include**: only what the map shows (overlays, annotations when the map has any, the scale bar); the dialog shows
-  the final size in pixels and µm and an estimated file size (measured from compressed samples of the image); after
-  the export the notification gives the real size and a **Show** button.
-- **Save as** with **Browse…**: the folder of the last export of this map, else the last export folder of the
-  project, else your Pictures folder. If that folder does not exist or cannot be written, the dialog says so under
-  **Save as** and offers **Use the project's exports folder**; nothing is written until the folder works.
-- An existing file is never overwritten without asking (rename to the next free number, or overwrite).
-- **Earlier exports** lists the last exports of this map with **Export again** (same settings).
+| Choice | Default | Other choices |
+| --- | --- | --- |
+| Format | PNG | TIFF, SVG, PDF |
+| Resolution | native: one pixel per measurement step, square pixels, true proportions | 2×, 4× or 8× (from 4× on, hexagonal maps are drawn as regular hexagons); a figure of a given width in mm at a given DPI (default 120 mm at 600 DPI); an exact width or height in pixels; "raw grid" (one pixel per measurement point, which squashes hexagonal maps; only for checks) |
+| Region | the whole map | the current view, or an ROI; optionally cut off the jagged edges of a hexagonal map |
+| Include | what the map shows: its overlays, its annotations (if it has any) and the legends you placed | switch each of them off |
 
-File names are built from what the export contains, with one checkbox per part (**Name parts**):
-`<name>[_repaired]_<KIND>[_GB][_ROI-<roi>|_crop][_<range>][_scale|_scale_directions][_legend][_annotations][_<resolution>]`,
-for example `JU02_microstructure_IPF_GB_scale_8x_resolution.png`. Every export also writes a JSON sidecar with all
-settings into the project and adds a line to the export log (settings, file, date) for re-export.
+The dialog shows the final size in pixels and in µm and an estimate of the file size. After the export, a message gives
+the real size and a **Show** button that opens the folder.
 
-How the pictures are made:
+**Where the file goes.** The folder under **Save as** is, in this order of preference, the folder of the last export of
+this map, the last export folder of the project, or your Pictures folder; **Browse…** chooses another one. If the
+folder does not exist or cannot be written to, the dialog says so under **Save as** and offers **Use the project's
+exports folder**; nothing is written until a usable folder is chosen. An existing file is never overwritten without
+asking: you can rename the new file to the next free number or overwrite. **Earlier exports** lists the last exports of
+the map with **Export again**, which repeats an export with exactly the same settings.
 
-- **Pixel exports** (native, 2×–8×, exact pixel size): the colour of every measurement comes from the backend (IPF
-  key, colour map, not-indexed colour); a pixel belongs to the export when its centre lies inside the map, so there
-  is no background row or column at the edges; boundaries are drawn as lines on top.
-- **Figures of a given width** (mm at a DPI) are drawn by the backend that computed the map.
-- **SVG maps**: every measurement is its hexagon or square in the backend's colour, neighbours of exactly the same
-  colour merged into polygons; boundaries are lines; legends are shapes and text.
-- **Legends** (scale bar, colour bar, IPF key) are drawn the same way for both backends and sized in points of the
-  printed figure, so a 60 mm figure has the same legend at every DPI. The scale-bar length is the one you typed, or
-  the largest 1 / 2 / 5 × 10ⁿ µm that fits the box you drew.
-- Files are copied through a temporary file and renamed, so a failed copy never leaves half a file.
+**File names** are built from what the export contains, and each part can be switched off under **Name parts**:
+`<name>[_repaired]_<KIND>[_GB][_ROI-<roi>|_crop][_<range>][_scale|_scale_directions][_colourbar][_legend][_annotations][_<resolution>]`.
+For example, `JU02_microstructure_IPF_GB_scale_8x_resolution.png` is the IPF map of JU02 with grain boundaries and a
+scale bar at 8× resolution; `JU02_KAM_scale_colourbar_native_resolution.png` is a KAM map with a scale bar and its
+colour bar. Under **Include** each placed legend (colour bar, IPF key) can be left out of the export. Every export also writes a small description file (JSON) with all its settings into the
+project and adds a line to the project's export log, which is what **Export again** uses.
+
+**How the pictures are made.** In a pixel export (native, 2×–8×, exact size), every measurement gets the colour the
+calculation engine gave it, and a pixel belongs to the picture only if its centre lies inside the map, so there is no
+empty row or column at the edges. Figures of a given width in mm are drawn by the engine that computed the map. SVG
+maps are true vector graphics: every measurement is a hexagon or square, neighbours of exactly the same colour are
+joined into one shape, boundaries are lines and legends are shapes and text. Legends are drawn the same way for both
+engines and sized in points, so a 60 mm figure has the same legend at every DPI. The scale bar has the length you
+typed or, by default, the longest round length (1, 2 or 5 × 10ⁿ µm) that fits the box you drew. Files are written to a
+temporary name first and renamed when complete, so a failed export never leaves half a file.
 
 <details><summary>Implementation: figure rendering</summary>
 
@@ -315,73 +409,82 @@ How the pictures are made:
 | Map image | the map as one image (`image()`): each hexagonal cell as two half-width columns, odd rows shifted; regular hexagons for exact exports at ≥ 4 pixels per step | `ebsd.plot(rgb, micronbar="off")`; exact exports with `backend="raster"` | MATLAB maps are drawn y down (`set(ax, 'YDir', 'reverse')`) |
 | Saving | `exportgraphics(f, out, 'Resolution', dpi, 'BackgroundColor', 'white')`; vector PDF `'ContentType', 'vector'`; SVG `print -dsvg -vector`; exact sizes with `print(…, '-r<dpi>')` | matplotlib `savefig(out, dpi=dpi, bbox_inches="tight")` | the app adds the legends afterwards, identically for both |
 | IPF key image | `plot(key)` (corrected β key as above) | `key.plot()` | |
+
+The background of pixel exports is white; the MCP tool `export_map` and the command line also offer `background="black"` or `"transparent"`.
 </details>
 
 ### 2.7 Settings
 
-The gear in the top bar opens **Settings**; every change is saved at once.
+The gear at the right of the top bar opens **Settings**. Every change is saved at once. Most settings are your personal
+preferences and apply to all projects; the calculation engine is chosen per project.
 
-![Settings: analysis backend and IPF colour key (taken on a computer where MATLAB cannot run)](docs/img/settings_backend.png)
+![Settings: calculation engine and IPF colour key (taken on a computer where MATLAB cannot run)](docs/img/settings_backend.png)
 
-- **Analysis backend**: pymtex or MATLAB for this project. An unavailable backend is shown with the reason. Switching
-  never hides or invalidates earlier steps: they keep their backend label.
-- **IPF colour key per phase (shared by both renderers)**: key (ipfTSLKey = OIM-like colours, default for α;
-  ipfHKLKey, default for β; ipfHSVKey = MTEX default; ipfSpotKey), reference direction and whether the key is drawn
-  in figures.
-- **Figure style**: colour maps, line widths and colours, figure width and DPI, not-indexed colour, how untransformed
-  α is shown on prior-β maps.
-- **Scale bar (default for every new map, image and export)**.
-- **Parent β phase (prior-β reconstruction)**: the β lattice parameter added when a map has no β phase.
-- **Elastic constants (single crystal, GPa)**: presets with source and DOI; **Reset to the literature values**.
-- **App**: theme (**System (Windows)**, **Light**, **Dark**) and **Update dependent results automatically** (after a
-  change of the map, the results that used it are re-run).
-- **Claude panel**, **Paths (this machine)** (MTEX folder, MATLAB, literature folder, data folder, cache),
-  **Feedback**, and the project's disk use with **Clear cache** (results are rebuilt from the recipe when needed).
+| Setting | Default | Other choices |
+| --- | --- | --- |
+| **Analysis backend** (per project) | pymtex | MATLAB, if installed. An engine that cannot run on this computer is shown with the reason. Switching never hides or invalidates earlier steps: each keeps the label of the engine that computed it. |
+| **IPF colour key per phase** | α: TSL key (OIM-like colours, listed as ipfTSLKey); β: HKL key (ipfHKLKey); reference direction Z; key drawn in figures | HSV key (the MTEX default) or Spot key; reference direction X, Y, the build direction or a vector; key not drawn |
+| **Figure style** | colour map for CI / IQ / fit: parula (drawn as viridis by pymtex); for KAM: turbo; boundary lines 1 pt, black; figure width 12 cm at 600 DPI; not-indexed points white; untransformed α on prior-β maps grey | other colour maps, widths, colours and sizes |
+| **Scale bar** | the default for every new map, image and export | style, length, box |
+| **Parent β phase** | lattice parameter 3.32 Å, used when a map has no β phase | another value |
+| **Elastic constants** | α: Fisher & Renken 1964; β: Ti15Mo as a stand-in | the other presets listed, with source and DOI; **Reset to the literature values** |
+| **App** | theme as Windows; **Update dependent results automatically** on | theme Light or Dark; off: out-of-date results are only marked and updated when you press **Update** |
 
 ![Settings: figure style](docs/img/settings_figure.png)
 
-Your choices are stored in `%APPDATA%\ti64app\preferences.json`; the paths of the computer in the settings TOML file
-(see [1.2](#12-installing-and-running)).
+Further down are the **Claude panel** settings, **Paths (this machine)** (the MTEX folder, MATLAB, the literature
+folder, the data folder and the cache), **Feedback**, and the disk space the project uses, with **Clear cache**.
+Clearing the cache is safe: results are computed again from the recorded steps when they are needed.
 
 ### 2.8 The Claude panel and reports
 
-- **Claude** (top bar, with a project open) opens your own Claude Code in a terminal on the right of the window. It
-  has only the app's tools: it can read the project, run analysis steps (recorded and tagged "by Claude" in the
-  History, undoable), change the view, draw annotations, export, and read this manual (including the folded
-  implementation notes). It asks before deleting, changing settings or linking files. The panel shares usage limits
-  with your other Claude Code sessions; the rest of the app never needs it.
-- **Help > Save report for Claude…** (Ctrl+Shift+R) writes a report (description, what you were doing, the last log
-  lines, optionally a screenshot) to the `reports/` folder for Claude Code to read. **Feedback / GitHub issue…**
-  prepares a GitHub issue instead. Paths are shortened to file names; no measurement data are included.
-- **Help > Open the reports folder / Open the log folder**.
+**Claude** in the top bar (with a project open) opens your own Claude Code in a panel on the right of the window. It
+can only use the app's own tools: it can read the project, run analysis steps (recorded like yours and marked "by
+Claude" in the History, so you can undo them), change the view, draw annotations, export, and read this manual. It asks
+before it deletes anything, changes settings or links files. The panel shares the usage limits of your other Claude
+Code sessions; the rest of the app never needs it.
+
+When something does not work as expected, **Help > Save report for Claude…** (Ctrl+Shift+R) writes a report with your
+description, what you were doing, the last lines of the log and, if you like, a screenshot into the `reports/` folder,
+where Claude Code can read it. **Feedback / GitHub issue…** prepares a GitHub issue instead; what you type there is
+kept until you send it, even if you close the dialog. File paths are shortened
+to file names, and no measurement data are included. **Open the reports folder** and **Open the log folder** are in
+the same menu.
 
 ![The Help menu](docs/img/help_menu.png)
 
-Every operation of the app is also an MCP tool (the same steps, recorded the same way), and the recipe of a project is
-available as the resource `ti64://projects/{project}/recipe`.
+## 3. Methods
 
-## 3. Methodology
+This chapter explains what the analysis steps compute and why, so that you can describe the method in a report and
+judge the results.
 
-### 3.1 Data, reference frame and cleanup
+### 3.1 Reading the data and cleaning it up
 
-- `.ang` files (EDAX TSL / OIM exports, often a hexagonal grid) are loaded with EDAX **setting 2** in both backends;
-  map frame x right, y down; the plotting convention is east = x, out of screen = −z. The frame was checked against
-  OIM Analysis on a probe point (Euler angles, IQ, CI, crystal direction) and on the IPF map.
-- Phases are identified by crystal symmetry (Laue class 6/mmm → "Ti (alpha)", m-3m → "Ti (beta)"); other phases keep
-  their names. In the APEX exports the Fit column is constant (180) and SEM is 0, so only CI and IQ are usable; PRIAS
-  comes from separate OIM text exports (`<map>_prias.txt`) when a map does not contain it.
-- The input state (raw or OIM-cleaned) selects the cleanup preset. Raw maps: CI below 0.1 is removed first, then the
-  noise cleanup; OIM-cleaned maps: no CI filter (OIM Analysis has already changed the CI), the same noise cleanup.
-  The input state is part of every cached result, so changing it re-runs what depends on it.
-- **Noise and voids**: the map is segmented with all points, including not-indexed ones, and without letting grains
-  grow into not-indexed regions (MTEX `alpha = 0`), so a void stays its own region. Indexed "grains" of at most 2
-  points are removed (wild orientations); not-indexed regions of at most 4 points are filled. Retained β is kept by
-  this rule, but β grains of 1–2 points are removed with the noise.
-- **Filling** a removed point or a small void takes the orientation of the grain that most of its neighbours belong to
-  (ties broken in a fixed neighbour order), repeated until the region is filled. **Grain dilation** works as in OIM
-  Analysis: points that belong to no grain of the minimum size grow from the neighbouring grains, one shell per
-  iteration.
-- Each operation is a separate step, so its effect can be checked with **Compare to original**.
+**Reference frame.** The `.ang` files exported by EDAX (often measured on a hexagonal grid) are read in the same way
+by both engines, with the EDAX convention "setting 2". The map frame has x to the right and y downwards, and maps are
+drawn with x pointing east and z pointing into the screen. This frame was checked against OIM Analysis on single
+points (Euler angles, IQ, CI, crystal direction) and on whole IPF maps.
+
+**Phases.** α and β are recognised by their crystal symmetry, hexagonal (Laue class 6/mmm) for α and cubic (m-3m) for
+β, and are named "Ti (alpha)" and "Ti (beta)"; other phases keep their names. In the APEX exports the Fit column is
+constant (180) and the SEM signal is 0, so only CI and IQ carry information. PRIAS images come from separate text
+exports of OIM Analysis (`<map>_prias.txt`) when the map itself does not contain them.
+
+**Input state.** Whether a map is raw or was already cleaned in OIM Analysis decides the default cleanup. A raw map
+first loses all points with a CI below 0.1, then the noise is removed. An OIM-cleaned map skips the CI threshold,
+because OIM's cleanup has already changed the CI values, and only the noise is removed. The input state is part of
+every stored result, so changing it later recomputes everything that depends on it.
+
+**Noise and voids.** To find noise, the map is divided into grains with a 3° threshold, using all points, including
+the not-indexed ones, and without letting grains grow into not-indexed regions. In this way a void stays a region of
+its own and can be measured. Indexed "grains" of at most 2 points are wrong orientations and are removed;
+not-indexed regions of at most 4 points are filled. Retained β is kept by this rule, but β grains of only one or two
+points are removed together with the noise.
+
+**Filling.** A removed point or a small void takes the orientation of the grain that most of its neighbours belong to
+(ties are broken in a fixed order of neighbours), and this is repeated until the region is filled. Grain dilation
+follows OIM Analysis: points that do not belong to a grain of the minimum size are grown into from the neighbouring
+grains, one layer per iteration.
 
 <details><summary>Implementation: loading and cleanup</summary>
 
@@ -397,33 +500,41 @@ available as the resource `ti64://projects/{project}/recipe`.
 | Grain CI standardization | grain mean / max of CI (`accumarray`) | `numpy.bincount` / `numpy.maximum.at` | |
 | Smoothing | `F = l1TVFilter; F.alpha = 0.5; F.threshold = 15*degree; smooth(ebsd, F)` | `F = halfQuadraticFilter(); F.alpha = 0.5; F.threshold = 15*degree; ebsd.smooth(F, fill=False)` | `l1TVFilter` is MTEX 7.2's name for `halfQuadraticFilter`; MATLAB took 47 s and pymtex 1.2 s on 90 000 points |
 
-Loaded and cleaned maps are cached per backend in the project, keyed by file, input state and parameters.
+Loaded and cleaned maps are cached per engine in the project, keyed by the file, the input state and the settings.
 </details>
 
-### 3.2 Grains, boundaries and orientation maps
+### 3.2 Grains, boundaries and local misorientation
 
-- **α grains** are segmented with a high-angle threshold of 15° and a low-angle threshold of 2°; the MTEX default
-  `alpha` = 3.1 for gridded maps is passed explicitly, minimum grain size 1 point (larger minimums are applied in the
-  grain-size statistics). The measured map is kept: MTEX's segmentation also marks not-indexed points inside a grain
-  as indexed, but the app does not use that changed map.
-- **Boundaries**: HAGB are the grain boundaries; LAGB are boundaries between 2° and 15° inside a grain; misorientation
-  angles only between points of the same phase.
-- **Burgers boundary types**: the misorientations between the 12 α variants of one β orientation (Burgers
-  relationship, {110}β ∥ (0001)α, ⟨111⟩β ∥ ⟨11-20⟩α) have the angles 10.53°, 60°, 60.83°, 63.26° and 90°. Each α/α
-  boundary is labelled with the nearest type and its distance; within 3° counts as that type.
-- **KAM** (kernel average misorientation): mean misorientation to the neighbours up to the kernel order (1–3, default
-  1), ignoring pairs above 5° (they are grain boundaries). **GROD**: misorientation of each point to its grain's mean
-  orientation; **GOS**: the grain mean of GROD.
-- **GND** (geometrically necessary dislocation density, α only): the lattice curvature from neighbouring points is
-  fitted with the α basal, prismatic ⟨a⟩, pyramidal ⟨a⟩ and pyramidal ⟨c+a⟩ dislocation systems (edge and screw;
-  line energy 1 for edge and 1 − ν for screw dislocations, ν = 0.34), minimising the total line energy; the curvature
-  is taken from the nearest neighbours ("1hop" stencil, default) or one-sided / full differences.
+**Grains.** By default an α grain is a region bounded by misorientations of at least 15° (high-angle boundaries).
+Boundaries between 2° and 15° inside a grain are low-angle boundaries. Each grain may be as small as one point;
+minimum sizes are applied later, in the grain-size statistics. Only boundaries between points of the same phase get a
+misorientation angle.
+
+**Burgers boundary types.** When a β grain transforms, its α laths take up to 12 orientations, the variants of the
+Burgers orientation relationship ({110}β ∥ (0001)α, ⟨111⟩β ∥ ⟨11-20⟩α). Two variants of the same β grain are
+misoriented by one of five angles: 10.53°, 60°, 60.83°, 63.26° or 90°. Every boundary between two α grains is labelled
+with the nearest of these types; within 3° it counts as that type. Boundaries of these types are therefore boundaries
+between laths of the same prior-β grain.
+
+**Local misorientation maps.** These maps show how much the orientation changes over short distances, a sign of
+plastic deformation:
+
+- **KAM** (kernel average misorientation) is the mean misorientation of a point to its neighbours. By default only the
+  nearest neighbours are used (order 1; orders 2 and 3 reach further), and pairs misoriented by more than 5° are
+  ignored, because they are grain boundaries.
+- **GROD** (grain reference orientation deviation) is the misorientation of each point to the mean orientation of its
+  grain, and **GOS** (grain orientation spread) is the average GROD of a grain.
+- **GND** (geometrically necessary dislocation density, α only) estimates the density of dislocations needed to
+  produce the measured lattice curvature. The curvature is fitted with the dislocations of the α basal, prismatic ⟨a⟩,
+  pyramidal ⟨a⟩ and pyramidal ⟨c+a⟩ slip systems, choosing the combination with the lowest total line energy (edge
+  dislocations weighted 1, screw dislocations 1 − ν with Poisson's ratio ν = 0.34). By default the curvature is taken
+  from the nearest neighbours; one-sided or full differences are the alternatives.
 
 <details><summary>Implementation: grains and maps</summary>
 
 | Step | MTEX (MATLAB) | pymtex | Notes |
 | --- | --- | --- | --- |
-| Grains | `calcGrains(ebsd, 'angle', [15 2]*degree, 'alpha', 3.1, 'minPixel', 1)` | `calcGrains(ebsd, angle=[15*degree, 2*degree], alpha=3.1, minPixel=1)` | only the grain id of each point is kept, not the map that `calcGrains` returns |
+| Grains | `calcGrains(ebsd, 'angle', [15 2]*degree, 'alpha', 3.1, 'minPixel', 1)` | `calcGrains(ebsd, angle=[15*degree, 2*degree], alpha=3.1, minPixel=1)` | `alpha` = 3.1 is the MTEX default for gridded maps, passed explicitly. Only the grain id of each point is kept: `calcGrains` also marks not-indexed points inside a grain as indexed, and the app does not use that changed map |
 | HAGB / LAGB | `grains.boundary` / `grains.innerBoundary`; `angle(gb.misorientation)` for same-phase segments | same properties | not-indexed points next to a void can go to a different grain in the two engines: boundary lengths differ by ≤ 0.25 % |
 | Burgers types | `p2c = orientation.Burgers(csBeta, csAlpha); oc = variants(p2c, orientation.id(csBeta)); mori = inv(oc(1)) .* oc(2:end)`; nearest type by `angle(mori, type)` | same calls | angles rounded to 0.01° |
 | Colonies | neighbouring α grains within 3° of the 10.53° type merged: `merge(grains, pairs, 'calcMeanOrientation')` | `grains.merge(pairs=pairs)` | used by the grain-size statistics |
@@ -435,111 +546,164 @@ Loaded and cleaned maps are cached per backend in the project, keyed by file, in
 
 ### 3.3 Prior-β reconstruction
 
-At high temperature Ti-6Al-4V is β (body-centred cubic). On cooling, each β grain transforms into α laths (hexagonal)
-in up to 12 orientations, the **variants**, given by the Burgers orientation relationship: {110}β ∥ (0001)α and
-⟨111⟩β ∥ ⟨11-20⟩α. Because every α lath "remembers" its parent, the parent β grains (the prior-β grains) can be
-reconstructed from the α map. The app uses MTEX's `parentGrainReconstructor` with the variant-graph method (Niessen et
-al. 2022, doi:10.1107/S1600576721011560; Hielscher et al. 2022, doi:10.1016/j.mtla.2022.101399).
+**The idea.** At high temperature Ti-6Al-4V is β, a body-centred cubic phase. On cooling, each β grain transforms into
+α laths, which are hexagonal. The laths do not take random orientations: they follow the Burgers orientation
+relationship ({110}β ∥ (0001)α and ⟨111⟩β ∥ ⟨11-20⟩α), which allows 12 orientations per β grain, the **variants**.
+Because every α lath still carries the information about its parent, the β grains that existed before the
+transformation, the **prior-β grains**, can be reconstructed from the α map. The app does this with MTEX's parent-grain
+reconstruction and the variant-graph method of [Niessen et al. 2022](https://doi.org/10.1107/S1600576721011560) and
+[Hielscher et al. 2022](https://doi.org/10.1016/j.mtla.2022.101399).
 
-The steps, with their parameters (names as recorded in the recipe) and defaults:
+**The steps.** The reconstruction runs through the following steps. The names in bold are the fields of the section,
+followed by their default values.
 
-1. **Noise cleanup**: the map is segmented at `cleanAngle` (3°) without growing into voids; indexed grains of at most
-   `noiseMaxIndexed` (2) points and not-indexed regions of at most `noiseMaxVoid` (4) points are removed, so they do
-   not become parent grains of their own.
-2. **α grains**: segmentation at `segAngle` (1.5°), then the grain boundaries are smoothed (`smoothIter` 5 passes). A
-   small angle keeps neighbouring variants apart; a larger one merges laths of different variants and makes the
-   parents less certain.
-3. **Orientation relationship**: start from the ideal Burgers OR. With `orRefine` (on) the OR is fitted to the
-   misorientations of the α/α boundaries; `orMode` decides which OR is used: `limit` (default) uses the refined OR
-   only if it is at most `orMaxDev` (1°) from ideal Burgers, else Burgers; `burgers` always uses ideal Burgers;
-   `refined` always the fitted OR. The deviation is always reported.
-4. **Variant graph**: α grains whose misorientation fits a pair of variants of one parent within `vgThreshold` (5°)
-   are linked, with `vgTolerance` (1.5°). A larger threshold links more grains (fewer, larger parents, more risk of
-   joining two parents); 5–8° are typical for Ti-6Al-4V (Yang et al. 2025, doi:10.1016/j.ijlmm.2025.07.009).
-5. **Clustering and voting**: the graph is clustered (`vgNumIter` 3 iterations, `vgInflation` 1.05; a higher
-   inflation splits more) and each α grain gets the parent orientation with the most votes (`minProb` 0: every vote
-   counts). The older **graph** method (`method` = graph: threshold 2°, tolerance 1.5°, inflation 1.6, then votes
-   from the grain boundaries) is available for comparison.
-6. **Merging**: parent grains whose orientations differ by less than `mergeThreshold` (3°) are merged. `mergeMode`
-   single merges once at that threshold; progressive merges in steps from `mergeStart` (1°) by `mergeStep` (0.5°) up
-   to the threshold, which joins fewer unrelated grains. Then parent grains made of at most `inclusionMaxSize` (5) α
-   grains are merged into the parent around them. Merging around 3° is typical (Yang et al. 2025).
-7. **Second voting round** (`reconsider`, off): α grains still untransformed get another vote from their boundaries
-   (threshold 2.5°, tolerance 1°).
-8. **Parent map**: every point gets its parent orientation and the **fit**, the misorientation between the measured
-   α orientation and the nearest ideal variant of its parent. Points that were removed as noise take the parent grain
-   they lie in. Maps without a β phase get one added with lattice parameter `betaLattice` (3.32 Å).
+1. **Noise cleanup.** Very small grains (at most 2 indexed points) and small voids (at most 4 points) are removed
+   first, so that they do not become parent grains of their own.
+2. **α grains.** The map is divided into α grains with a small angle, **α grain angle** = 1.5°, and the grain
+   boundaries are smoothed. The small angle keeps neighbouring variants apart; a larger angle would merge laths of
+   different variants and make the parent orientations less certain.
+3. **Orientation relationship (OR).** The reconstruction uses the ideal Burgers relationship
+   ({110}β ∥ (0001)α, ⟨111⟩β ∥ ⟨11-20⟩α) unless you decide otherwise. **Check OR refinement** (box **Orientation
+   relationship** in the section) fits the relationship to the boundaries between the α grains of this map, with the
+   same noise cleanup and α grains as the reconstruction, and reports how far the fitted ("refined") relationship is
+   from Burgers in degrees, the refined relationship as parallel planes and directions, and how many grain pairs it
+   was fitted on. Then the button below the result switches between **Burgers OR** and **Refined OR**; its label
+   always shows the relationship in use, and the line under the section title shows it too when the section is
+   closed. A refined relationship more than 5° from Burgers usually means the fit failed (too few suitable
+   boundaries, a deformed or damaged map): the app then recommends Burgers and marks the refined one "not
+   recommended", but you can still choose it. The check and your choice are recorded with the reconstruction, so a
+   replay uses the same relationship. When the map (a cleanup, a scratch repair, a new load) or the α grain angle
+   changes, the check becomes outdated and the reconstruction falls back to Burgers until you run the check again.
+   **Run sweep** and the scratch repair use the same relationship. The two engines fit slightly differently (on JU02
+   0.82° in MATLAB and 1.02° in pymtex); the angle shown is that of the engine used.
+4. **Variant graph.** α grains whose misorientation matches two variants of one common parent are linked in a graph.
+   **threshold** (5°) sets how closely they must match, **tolerance** (1.5°) how much scatter is accepted. A larger
+   threshold links more grains: you get fewer, larger parent grains, but also a higher risk of joining two different
+   parents. Thresholds of 5–8° are typical for Ti-6Al-4V ([Yang et al. 2025](https://doi.org/10.1016/j.ijlmm.2025.07.009)).
+5. **Clustering and voting.** The graph is divided into clusters, each one a candidate parent grain, and every α grain
+   receives the parent orientation with the most votes. The **method** field offers the older "graph" method as an
+   alternative to the default "variantGraph"; it is kept for comparison.
+6. **Merging.** Neighbouring parent grains whose orientations differ by less than the **merge threshold** (3°) are
+   merged. With **merge** = single (the default) this happens once at that threshold; with progressive it happens in
+   steps of 0.5° from 1° up to the threshold, which joins fewer unrelated grains. Finally, parent grains made of fewer
+   α grains than **inclusions < [px]** (5) are merged into the grain that surrounds them. A merge threshold of about 3°
+   is typical ([Yang et al. 2025](https://doi.org/10.1016/j.ijlmm.2025.07.009)).
+7. **Second vote** (off by default). With **reconsider left-over grains** switched on, α grains that are still
+   untransformed get another vote from their neighbours (with its own **threshold**, default 2.5°).
+8. **Parent map.** Every point receives the orientation of its parent grain and a **fit**: the misorientation between
+   the measured α orientation and the nearest ideal variant of its parent. Points that were removed as noise in step 1
+   take the parent grain they lie in. A map without a β phase gets one added, with a lattice parameter of 3.32 Å
+   (changeable in Settings).
 
-What you see: the **prior β** tab (parent IPF map with the β key), the fit map, the variant map (variants 1–12) and the
-packet map (packets 1–6: variants sharing the same {110}β ∥ (0001)α plane), and on **Results** the summary
-(OR used and its deviation, number of parent grains of at least `histMinECD` = 5 µm and of all fragments,
-reconstructed α area fraction, mean fit and share of points with fit > 3°, area-weighted mean ECD, variant and packet
-statistics), the histogram of misorientations between neighbouring α grains' parent orientations before merging, the
-boundary-misorientation map (final boundaries grey; boundaries ≥ 1.5° that were merged coloured, so over-merging shows
-as coloured lines inside grains) and the grain-size histogram.
+**What you see.** The **prior β** tab shows the parent-grain map in IPF colours. On **Results** you find:
 
-**Run sweep** repeats only the merging (single 0.5°, 3°, 6°, 8°; progressive 3°) and reports for each the number of
-grains ≥ 5 µm, the area-weighted ECD, the *bridged steps* (share of boundary length above 4° that ends up inside a
-final grain: over-merging) and the *split noise* (share of boundary length below 1° that stays a final boundary:
-under-merging). Example, a full map of sample JU02 (2.6 million points, MATLAB): single 0.5° → 768 grains ≥ 5 µm,
-3° → 46, 6° → 26, 8° → 22, progressive 3° → 126. A higher merge threshold gives fewer, larger grains with a worse fit;
-progressive merging fits better with more grains. Choose per map from the sweep.
+- the fit map, the variant map (variants 1–12) and the packet map (packets 1–6; a packet is a group of variants that
+  share the same {110}β ∥ (0001)α plane);
+- a summary: the relationship used and its deviation from Burgers, the number of parent grains of at least 5 µm and of
+  all fragments, the reconstructed area fraction, the mean fit and the share of points fitting worse than 3°, the
+  area-weighted mean grain size and the variant and packet statistics;
+- a histogram of the misorientations between neighbouring candidate parents before merging, which shows where a merge
+  threshold falls;
+- the boundary-misorientation map, where the final boundaries are grey and merged boundaries of at least 1.5° are
+  coloured, so over-merging shows up as coloured lines inside grains;
+- the grain-size histogram of the parent grains.
+
+**Choosing the merge setting.** The merge threshold has the largest effect on the result, and the best value differs
+from map to map. **Run sweep** therefore repeats only the merging for several settings (by default single 0.5°, 3°, 6°
+and 8°, and progressive 3°) and reports for each of them the number of grains of at least 5 µm, the area-weighted
+mean size, the **bridged steps** (the share of boundary length above 4° that ends up inside a final grain, a measure
+of over-merging) and the **split noise** (the share of boundary length below 1° that stays a final boundary, a measure
+of under-merging). On a full map of sample JU02 (2.6 million points) the sweep gave 768 grains of at least 5 µm at
+0.5°, 46 at 3°, 26 at 6°, 22 at 8° and 126 with progressive merging up to 3°. A higher threshold gives fewer, larger
+grains that fit their α laths less well; progressive merging fits better but leaves more grains.
 
 <details><summary>Implementation: prior-β reconstruction</summary>
+
+Parameter names as recorded in the project's steps: `cleanAngle` 3, `noiseMaxIndexed` 2, `noiseMaxVoid` 4,
+`segAngle` 1.5, `smoothIter` 5, `method` variantGraph, `vgThreshold` 5, `vgTolerance` 1.5, `vgNumIter` 3,
+`vgInflation` 1.05, `minProb` 0, `orChoice` burgers (`refined`: `orQuat` = refined OR of the OR check `orCheck`,
+`orCheckDev` its deviation; steps recorded before the explicit choice keep `orRefine` / `orMode` / `orMaxDev` and
+replay with them), `mergeMode` single,
+`mergeThreshold` 3, `mergeStart` 1, `mergeStep` 0.5, `inclusionMaxSize` 5, `reconsider` false,
+`reconsiderThreshold` 2.5, `betaLattice` 3.32; graph method `graphThreshold` 2, `graphTolerance` 1.5,
+`graphInflation` 1.6.
 
 | Step | MTEX (MATLAB) | pymtex | Notes |
 | --- | --- | --- | --- |
 | Noise cleanup | `calcGrains(ebsd, 'angle', 3*degree, 'alpha', 0)`; remove indexed grains `numPixel <= 2`, not-indexed `<= 4` | `calcGrains(ebsd, angle=3*degree, alpha=0)`, same rule | |
 | α grains | `calcGrains(ebsd, 'angle', 1.5*degree)`, `smooth(grains, 5)` | `calcGrains(ebsd, angle=1.5*degree)`, `grains.smoothBoundary(5)` | |
 | Reconstructor | `job = parentGrainReconstructor(ebsd, grains); job.csParent = csBeta; job.csChild = csAlpha; job.p2c = orientation.Burgers(job.csParent, job.csChild)` | same class and properties | β phase added if missing: `crystalSymmetry('m-3m', [3.32 3.32 3.32], 'mineral', 'Ti (beta)')` / `crystalFrame("m-3m", [3.32]*3, mineral="Ti (beta)")` |
-| OR refinement | `job.calcParent2Child`; deviation `angle(job.p2c, p2cBurgers)` | `job.calcParent2Child()` | full JU02 map: refined OR 0.97° from Burgers (MATLAB, MTEX 7.2) and 1.01° (pymtex), so with `limit` / 1° MATLAB keeps its refined OR and pymtex uses Burgers: 46 vs 53 grains ≥ 5 µm. With the same OR both agree within about 1 % (53 vs 52 grains, mean fit 3.566° vs 3.568°) |
+| OR check (step `recon.or_check`) | `ti64.checkOR`: `job.calcParent2Child`; deviation `angle(job.p2c, p2cBurgers)`; pairs: α/α boundaries ≥ 5°, β/α when β > 1 % | `check_or`: `job.calcParent2Child()`, pairs from `job._pairs` | parallel planes / directions: `inv(p2c) * (0001)α` and `inv(p2c) * [2-1-10]α` in the β frame, nearest cubic equivalent of (110) / [-11-1]. Full JU02 map: refined OR 0.97° from Burgers (MATLAB, MTEX 7.2) and 1.01° (pymtex); with the same OR both agree within about 1 % (53 vs 52 grains, mean fit 3.566° vs 3.568°) |
 | Variant graph | `job.calcVariantGraph('threshold', 5*degree, 'tolerance', 1.5*degree)`; `job.clusterVariantGraph('numIter', 3, 'inflationPower', 1.05)`; `job.calcParentFromVote('minProb', 0)` | same methods; `tol=` instead of `'tolerance'` | |
 | Graph method | `job.calcGraph('threshold', 2*degree, 'tolerance', 1.5*degree)`; `job.clusterGraph('inflationPower', 1.6)`; `job.calcParentFromGraph`; `job.calcGBVotes('p2c', 'threshold', 2*degree, 'tolerance', 1.5*degree)`; `job.calcParentFromVote('minProb', 0)` | same; `calcGBVotes(p2c=True, threshold=…, tol=…)` | |
 | Merging | `job.mergeSimilar('threshold', t)` once, or for t = 1:0.5:3 (progressive); `job.mergeInclusions('maxSize', 5)` | same methods | the sweep restores the state before merging for each setting |
 | Second vote | `job.calcGBVotes('p2c', 'threshold', 2.5*degree, 'tolerance', 1*degree)`; `job.calcParentFromVote`; merge again | same | |
 | Parent map, fit | `pe = job.calcParentEBSD`; `pe.fit`; areas `area(job.parentGrains)`, ECD = 2√(A/π); reconstructed fraction from `job.isTransformed` | same; fit from `pe.prop["fit"]` | |
-| Variants, packets | — | — | computed in numpy from the child and parent orientations, the same for both backends: MTEX's packet numbering assumes steel |
+| Variants, packets | — | — | computed in numpy from the child and parent orientations, the same for both engines: MTEX's packet numbering assumes steel |
 </details>
 
 ### 3.4 Grain size
 
-Rules after ISO 13067 / ASTM E2627: grains with fewer than 5 points and grains touching the map edge are excluded from
-the per-grain statistics; the method is written next to every number; warnings when the mean used grain has fewer
-than 100 points or fewer than 100 grains are used.
+Grain sizes are measured following ISO 13067 and ASTM E2627. Grains with fewer than 5 points and grains that touch the
+edge of the map are left out of the per-grain statistics, because their size is uncertain or cut off. The method used
+is written next to every number. The app warns when the average grain used has fewer than 100 points or when fewer
+than 100 grains are left, because the statistics are then unreliable.
 
-- **α grains**: equivalent circle diameter (ECD = √(4A/π)), number-weighted and area-weighted (each grain counted in
-  proportion to its area). The lath partition is the grains step used (default HAGB 15°).
-- **Lath thickness**: minor axis of the second-moment ellipse, and the median linear intercept perpendicular to each
-  lath's long axis (laths = aspect ratio ≥ 2).
-- **Colonies / packets**: α grains merged across Burgers 10.53° boundaries (mean orientations within 3°).
-- **Prior-β grains**: ECD, and width / length relative to the build direction from ASTM E112 mean intercepts across /
-  along the build direction (edge chords counted half), with chord-length distributions and per-grain calipers.
-  Prior-β boundaries are ragged at lath scale, so the intercepts are much smaller than the per-grain calipers.
-- **Statistics**: mean, SD, median, p10 / p90 and log-normal fits (maximum likelihood, Kolmogorov–Smirnov test),
-  number- and area-weighted; the retained-β fraction of the loaded map, the analysed map and the reconstruction.
-- **Compare with an OIM grain file**: the OIM grain definition (tolerance angle, minimum size) must match the grains
-  step for a like-for-like comparison.
+What is measured:
+
+- **α grains**: the equivalent circle diameter (ECD = √(4A/π), the diameter of a circle with the grain's area A),
+  counted per grain (number-weighted) and in proportion to each grain's area (area-weighted). The grains are those
+  of the grain step used, by default with 15° boundaries.
+- **Lath thickness**: the short axis of the ellipse with the same second moments as the lath, and the median length
+  of lines across the lath, perpendicular to its long axis. Grains count as laths when they are at least twice as long
+  as they are wide.
+- **Colonies**: groups of neighbouring α grains with the 10.53° Burgers boundary between them (mean orientations
+  within 3°), which formed together from one β grain.
+- **Prior-β grains**: the ECD, and the width and length relative to the build direction, measured with the mean
+  linear intercept of ASTM E112 across and along the build direction (chords cut by the map edge count half), together
+  with the distributions of the chord lengths and the extent of each grain along both directions. Because prior-β
+  boundaries are ragged on the scale of the laths, the intercepts are much shorter than the extent of the grains.
+
+For every quantity the app gives the mean, standard deviation, median, 10th and 90th percentiles and a log-normal fit
+(maximum likelihood, checked with a Kolmogorov–Smirnov test), both number- and area-weighted. It also reports the
+fraction of retained β in the loaded map, in the analysed map and in the reconstruction.
+
+When you compare with a grain file from OIM Analysis, make sure the grain definition in OIM (tolerance angle and
+minimum size) matches the one used in the app; otherwise the two size distributions are not comparable.
 
 <details><summary>Implementation: grain size</summary>
+
+Defaults: minimum 5 points, edge grains excluded, laths from aspect ratio 2, intercept lines one step apart and
+sampled every quarter step, prior-β intercept lines 1 µm apart, warnings below 100 points per grain or 100 grains.
 
 | Quantity | MTEX (MATLAB) | pymtex | Notes |
 | --- | --- | --- | --- |
 | Area, size, edge grains | `area(grains)`, `grains.numPixel`, `grains.isBoundary`, `grains.meanOrientation` | `grains.area`, same properties | ECD = 2√(A/π) |
 | Perimeter, calipers | `grains.perimeter`; `caliper(grains, 'longest')`, `caliper(grains, 'shortest')` (length and angle) | same | |
 | Colonies | `merge(grains, pairs, 'calcMeanOrientation')` | `grains.merge(pairs=pairs)` | see 3.2 |
-| Ellipse, intercepts, fits | — | — | computed in numpy / scipy from each backend's grain geometry, the same for both: second-moment ellipse, linear intercepts on a line grid (spacing = step, sampling step / 4), prior-β calipers along / across the build direction from the point centres, log-normal fits with `scipy.stats` |
+| Ellipse, intercepts, fits | — | — | computed in numpy / scipy from each engine's grain geometry, the same for both: second-moment ellipse, linear intercepts, prior-β extent along / across the build direction from the point centres, log-normal fits and the Kolmogorov–Smirnov test with `scipy.stats` |
 </details>
 
-### 3.5 Texture and ODF
+### 3.5 Texture
 
-Orientations are taken in the specimen frame (map position from the map sheet, build direction from the sample sheet;
-without them the map axes are used and the result says so), per point (area weighted) or one per grain. Up to
-400 000 points are used (beyond that a random subsample with a fixed seed, reported). The ODF is a kernel density estimate
-with the de la Vallée Poussin kernel, halfwidth 5° by default (0.5–30°); reported: maximum MRD (multiples of a random
-distribution) and texture index. Pole figures: α {0001}, {10-10}, {11-20}, {10-11}; β {100}, {110}, {111}; inverse
-pole figures along the build direction, the beam axis, the width or a custom direction; equal-area projection, upper
-hemisphere, antipodal, shared colour range. Fewer than 100 grains of at least 5 µm ECD give a warning: a texture from
-one map of large prior-β grains is not representative.
+**Frame.** Texture is described in the frame of the specimen, so the orientations are first rotated from the map
+frame into it, using the position of the map (map sheet) and the build direction (sample sheet). If these are missing,
+the map axes are used and the result says so.
+
+**ODF.** The orientation distribution function is estimated from the measured orientations with a smooth kernel (the
+de la Vallée Poussin kernel). Its width is 5° by default and can be set between 0.5° and 30°: a smaller width shows
+sharper peaks but needs more grains. By default every measurement point counts with its area; you can count every
+grain once instead. Maps with more than 400 000 points are subsampled at random (with a fixed seed, so the result is
+repeatable, and the number used is reported). The app reports the maximum of the ODF in multiples of a random
+distribution (MRD) and the texture index.
+
+**Figures.** Pole figures are drawn for α {0001}, {10-10}, {11-20} and {10-11} and for β {100}, {110} and {111};
+inverse pole figures along the build direction, the beam axis, the width or a direction you enter. All use the
+equal-area projection of the upper hemisphere with a shared colour range.
+
+**How many grains are enough?** A texture is only meaningful if many grains contribute. The app counts the grains of
+at least 5 µm and warns when there are fewer than 100. This matters especially for prior-β textures: one map often
+contains only a few dozen large β grains.
 
 <details><summary>Implementation: texture</summary>
 
@@ -549,25 +713,35 @@ one map of large prior-β grains is not representative.
 | Max MRD, texture index | `max(odf)`; `norm(odf)^2` (`textureindex` is deprecated in MTEX 7.2) | `odf.max()`; `odf.textureIndex()` | |
 | Pole-figure values | `(calcPDF(odf, h, v) + calcPDF(odf, h, -v)) / 2` | `odf.radon(h, ±r)` | |
 | Inverse pole figures | `calcPDF(odf, Miller(v, cs), ±r)` | `odf.inv().radon(±r, h)` | pymtex 1.0 broadcasts `radon` wrongly the other way round |
-| Plots | `plotPDF(odf, h, 'contourf', 'antipodal', 'upper', 'projection', 'eangle', plottingConvention(zvector, xvector))`; scatter `plotPDF(ori, h, …, 'MarkerSize', 2)`; `plotIPDF(odf, r, 'contourf', 'antipodal')`; `setColorRange('equal')`; `mtexColorbar('title', 'MRD')` | matplotlib `contourf` (21 levels) of the `radon` values on an equal-area grid | colour map turbo |
+| Plots | `plotPDF(odf, h, 'contourf', 'antipodal', 'upper', 'projection', 'eangle', plottingConvention(zvector, xvector))`; scatter `plotPDF(ori, h, …, 'MarkerSize', 2)`; `plotIPDF(odf, r, 'contourf', 'antipodal')`; `setColorRange('equal')`; `mtexColorbar('title', 'MRD')` | matplotlib `contourf` (21 levels) of the `radon` values on an equal-area grid | colour map turbo in both |
 | ODF export | `export(odf, file, 'Bunge')` | `exportODF(odf, file)` | MTEX text format: φ1 Φ φ2 value |
 </details>
 
 ### 3.6 Elastic constants and Young's modulus
 
-The single-crystal stiffness of α (and of retained β, by area fraction) is rotated into every orientation and averaged:
-Voigt (mean stiffness), Reuss (inverse of the mean compliance) and Hill (their mean). Young's modulus along a direction
-n is E(n) = 1 / (n n n n : S). It is reported along the build direction, the beam axis, the width or a custom
-direction, with a bootstrap standard deviation over grains (200 runs), and as stereographic and 3D plots.
+**Averaging.** A single crystal of α titanium is elastically anisotropic: its stiffness depends on the direction. The
+stiffness of the polycrystal follows from rotating the single-crystal stiffness into every measured orientation and
+averaging. The app gives the three classical averages: **Voigt** (the mean stiffness, an upper bound), **Reuss** (the
+inverse of the mean compliance, a lower bound) and **Hill** (the mean of the two, usually closest to measurements).
+Retained β is included by its area fraction unless you switch it off.
 
-Single-crystal constants (Settings): α default Fisher & Renken 1964 (doi:10.1103/PhysRev.135.A482); alternatives
-Rossin et al. 2023 (EBM Ti-6Al-4V by resonant ultrasound spectroscopy, doi:10.1016/j.ndteint.2023.102803) and
-Wielewski et al. 2017 (doi:10.1016/j.actamat.2016.12.026); β default Ti15Mo (Olejnak et al. 2023,
-doi:10.1016/j.matdes.2023.112474) as a stand-in, because no constants of the V-rich β of Ti-6Al-4V were found.
+**Young's modulus.** From the averaged compliance S, the Young's modulus along a direction n is E(n) = 1 / (n n n n : S).
+It is reported along the build direction, the beam axis, the width or a direction you enter. Its uncertainty is the
+standard deviation over 200 resamplings of the grains (bootstrap), which shows how much the result depends on the
+particular grains in the map. The full direction dependence is drawn as a stereographic plot and as a 3D surface.
 
-Optional porosity: homogeneous, randomly placed, near-spherical pores (Mori–Tanaka = Hashin–Shtrikman upper bound;
-Mori & Tanaka 1973, doi:10.1016/0001-6160(73)90064-3; Hashin & Shtrikman 1963, doi:10.1016/0022-5096(63)90060-7);
-elongated lack-of-fusion pores are not modelled.
+**Single-crystal constants.** The constants are chosen in Settings. For α the default is
+[Fisher & Renken 1964](https://doi.org/10.1103/PhysRev.135.A482); the alternatives are
+[Rossin et al. 2023](https://doi.org/10.1016/j.ndteint.2023.102803) (measured on EBM Ti-6Al-4V by resonant ultrasound
+spectroscopy) and [Wielewski et al. 2017](https://doi.org/10.1016/j.actamat.2016.12.026). For β the default is the
+Ti15Mo alloy of [Olejnak et al. 2023](https://doi.org/10.1016/j.matdes.2023.112474), used as a stand-in, because no
+measured constants of the vanadium-rich β of Ti-6Al-4V were found.
+
+**Porosity.** Optionally the modulus can be corrected for porosity (0 % by default). The correction assumes
+homogeneously and randomly distributed, nearly spherical pores (the Mori–Tanaka estimate, which equals the
+Hashin–Shtrikman upper bound; [Mori & Tanaka 1973](https://doi.org/10.1016/0001-6160(73)90064-3),
+[Hashin & Shtrikman 1963](https://doi.org/10.1016/0022-5096(63)90060-7)). Elongated lack-of-fusion pores are not
+modelled.
 
 <details><summary>Implementation: elastic properties</summary>
 
@@ -575,43 +749,84 @@ elongated lack-of-fusion pores are not modelled.
 | --- | --- | --- | --- |
 | Tensors | `C = stiffnessTensor(C66, cs); S = inv(C)` | `C = stiffnessTensor(C66, cs); S = C.inv()` | |
 | Rotation | `rotate(C, ori)`, `rotate(S, ori)`, weighted sum of `.M`, chunks of 200 000 orientations | `C.rotate(ori).M`, weighted with `numpy.einsum`, same chunks | |
-| Averages, E(n) | — | — | Voigt / Reuss / Hill, E(n), phase mixing, porosity and bootstrap in numpy, the same for both; MTEX's `calcYoungsModulus` and tensor `mean` are not used |
+| Averages, E(n) | — | — | Voigt / Reuss / Hill, E(n), phase mixing, porosity and bootstrap in numpy, the same for both engines; MTEX's `calcYoungsModulus` and tensor `mean` are not used |
 </details>
 
-### 3.7 Stitching and registration
+### 3.7 Stitching SEM images
 
-Tiles are placed from the stage positions (stage → image axes chosen from the data; measured default +Y → down,
-+X → left on the JSM-IT500HR) and refined by image matching: phase correlation and normalised cross-correlation (NCC)
-of the overlaps, sub-pixel refinement at full resolution, weak pairs (NCC < 0.3) rejected, then a global least-squares
-solution anchored to the stage, dropping the worst pair while the residual is above 3 px. Rendering places tiles with
-sub-pixel accuracy and blends only in a 32-px band around each seam (midline or minimum-difference path), so there is
-no ghosting. SE images can use the BSE layout (same image numbers), giving aligned mosaics. The data bar height comes
-from the `.txt` (64 / 128 / 256 px at 1280 / 2560 / 5120 px width).
+**Placing the tiles.** Every tile is first placed at its stage position. The app works out from the data how the stage
+axes map onto the image axes; on the JSM-IT500HR stage +Y points down and +X to the left in the image. These positions
+are then refined by matching the image content in the overlaps: a fast comparison of the whole overlap gives candidate
+shifts, the best candidate is chosen by how well the overlapping parts correlate, and the shift is refined to a
+fraction of a pixel at full resolution. Pairs that match poorly (correlation below 0.3) are not used. Finally, all
+tiles are placed at once so that all pairwise shifts agree as well as possible, anchored to the stage positions; while
+the remaining error exceeds 3 pixels, the worst pair is dropped and the solution is repeated.
 
-Registration of BSE images to EBSD maps (with PRIAS, else IQ, as the reference image) is not available yet.
+**Rendering.** Tiles are placed with sub-pixel accuracy. Neighbouring tiles are blended only in a 32-pixel band around
+each seam, which runs along the middle of the overlap or along the path where the two images differ least. This avoids
+the double edges ("ghosting") that blending the whole overlap would cause. SE images can reuse the layout found for the
+BSE images of the same positions, so that both mosaics line up exactly. The height of the info strip follows the JEOL
+data bar (64, 128 or 256 pixels for images 1280, 2560 or 5120 pixels wide).
+
+Registering BSE images onto EBSD maps (using the PRIAS image, or else IQ, as the reference) is not available yet.
 
 <details><summary>Implementation: stitching</summary>
 
 | Step | How | Notes |
 | --- | --- | --- |
-| Coarse match | phase correlation with `scipy.fft.rfft2` / `irfft2` on downsampled overlaps, candidates scored by NCC of the real overlap | no MTEX |
+| Coarse match | phase correlation with `scipy.fft.rfft2` / `irfft2` on downsampled overlaps, candidates scored by normalised cross-correlation (NCC) of the real overlap | no MTEX |
 | Sub-pixel shift | `skimage.registration.phase_cross_correlation(a, b, upsample_factor=20, normalization=None)` at full resolution | |
 | Global positions | weighted least squares (`numpy.linalg.lstsq`) anchored to the stage positions | worst pair dropped while the residual is > 3 px |
 | Rendering | sub-pixel placement with `scipy.ndimage.shift`; blending weights from `scipy.ndimage.distance_transform_edt` in a 32-px band around each seam | |
 </details>
 
-## 4. Projects, recipe and replay
+## 4. Projects and reproducibility
 
-- A project folder holds `recipe.json` (the steps), `files.json` (linked files and sheets), `gui_state.json` (what is
-  shown), `export_log.json`, `outputs/<sample>_<step>/` (results), `exports/<id>/` (exported files and their JSON
-  settings), `cache/` (rebuildable) and `.history/` (undo history and the last 20 recipe versions).
-- Every write is atomic (temporary file + rename). If the app was closed during a step, it offers to re-run it.
-- Before a step uses a map, the current map sheet is recorded as a step, so the recipe alone replays the project.
-- **Replay** re-runs the recipe into a scratch copy and compares the outputs (hashes for files, values for tables).
+A project is a folder. Besides the list of linked files and their sheets, it holds the recorded steps (the *recipe*),
+the state of the screen, the export log, the results of every step, the exported files with their descriptions, a
+cache of intermediate results (which can always be rebuilt) and the history used for Undo, including the last 20
+versions of the recipe.
 
-## 5. Implementation by backend
+Every file in the project is written safely: first under a temporary name, then renamed, so a crash or a power cut
+never leaves a half-written file. If the app was closed while a step was running, it offers to run that step again
+when you open the project.
 
-<details><summary>Implementation: the two backends side by side</summary>
+Before a step uses a map, the current contents of its map sheet are recorded as well, so the recipe alone is enough to
+recreate the project. **Replay** does exactly that in a scratch copy and compares the new results with the stored ones
+(files by their checksum, tables by their values), which shows whether a project is reproducible, for example after a
+software update or on the other calculation engine.
+
+<details><summary>Implementation: project files</summary>
+
+| File or folder | Content |
+| --- | --- |
+| `recipe.json` | the recorded steps |
+| `files.json` | linked files (absolute paths, size and date) and the sample and map sheets |
+| `gui_state.json` | what is shown, unapplied drafts |
+| `export_log.json` | every export with its settings |
+| `outputs/<sample>_<step>/` | results of the steps |
+| `exports/<id>/` | exported files and their JSON descriptions |
+| `cache/` | loaded maps per engine, overviews; can be deleted |
+| `.history/` | Undo history and the last 20 recipe versions |
+</details>
+
+## 5. The two calculation engines
+
+The app can compute with pymtex (MTEX for Python, built in) or with MATLAB and MTEX 7.2 (optional, if installed). Both
+run the same analysis with the same settings. Their results agree within small tolerances, but not to the last digit,
+because the two MTEX versions differ in details such as the order of numerical operations. A figure always comes from
+the engine that computed its result, so figures from the two engines can look slightly different (for example,
+MATLAB's parula colour map has no exact counterpart in Python, and pymtex uses viridis instead).
+
+The largest difference you may meet is in the prior-β reconstruction when you choose the refined orientation
+relationship: the two engines fit it slightly differently (on the full JU02 map 0.97° from Burgers in MATLAB and
+1.01° in pymtex), and **Check OR refinement** reports the angle of the engine you use. With the same relationship
+(for example ideal Burgers, the default) both engines agree within about 1 %.
+
+MATLAB runs as a separate process in the background, never in a MATLAB window you have open. If it stops
+unexpectedly, the app starts it again and you can simply repeat the step. Scratch repair exists only in pymtex.
+
+<details><summary>Implementation: the two engines side by side</summary>
 
 | Analysis | MTEX (MATLAB) | pymtex | Known differences |
 | --- | --- | --- | --- |
@@ -619,28 +834,48 @@ Registration of BSE images to EBSD maps (with PRIAS, else IQ, as the reference i
 | Cleanup | `calcGrains(…, 'alpha', 0)`, `l1TVFilter` | `calcGrains(…, alpha=0)`, `halfQuadraticFilter` | smoothing about 40× slower in MATLAB; results equal |
 | Grains, boundaries | `calcGrains(…, 'angle', [15 2]*degree, 'alpha', 3.1)` | same | boundary lengths ≤ 0.25 % apart |
 | KAM, GROD, GND | `KAM`, `calcGROD`, `curvature`, `fitDislocationSystems` | same | GND equal with the "1hop" stencil; pymtex 1.0.0 needs a workaround for points without curvature |
-| Prior-β reconstruction | `parentGrainReconstructor`, `calcVariantGraph`, `clusterVariantGraph`, `calcParentFromVote`, `mergeSimilar`, `mergeInclusions` | same | refined OR 0.97° (MATLAB) vs 1.01° (pymtex) from Burgers on the full JU02 map: with the 1° rule the backends use different ORs (46 vs 53 grains ≥ 5 µm); with the same OR within about 1 % |
+| Prior-β reconstruction | `parentGrainReconstructor`, `calcVariantGraph`, `clusterVariantGraph`, `calcParentFromVote`, `mergeSimilar`, `mergeInclusions` | same | refined OR 0.97° (MATLAB) vs 1.01° (pymtex) on the full JU02 map; with the same OR within about 1 % |
 | Texture | `calcDensity`, `calcPDF`, `plotPDF`, `export` | `calcDensity`, `radon`, `exportODF` | texture index computed as `norm(odf)^2` vs `textureIndex()` |
 | Elastic | `stiffnessTensor`, `rotate` | same | averages computed by the app for both |
-| Figures | `image()` of the colours, `exportgraphics` / `print` | `ebsd.plot`, matplotlib | β IPF key without sliver in MATLAB; `parula` only in MATLAB (pymtex: viridis); figures may look slightly different |
+| Figures | `image()` of the colours, `exportgraphics` / `print` | `ebsd.plot`, matplotlib | β IPF key without sliver in MATLAB; `parula` only in MATLAB (pymtex: viridis) |
 | Scratch repair | not available | `orientation.variants(orientation.Burgers(csB, csA), parent)` | pymtex only |
 
-- MATLAB runs as its own headless process (`-nodesktop -nosplash`), never your open MATLAB. Large objects stay in
-  the MATLAB session; per-pixel arrays move through temporary HDF5 files. If MATLAB stops, it is restarted once and
-  the step can simply be run again.
-- Each backend computes and draws; shared figure settings (IPF key, colour maps, line widths, scale bar, size, DPI) are
-  passed to both renderers.
-- The conformance tests run each operation on both backends on the test crops and the full maps and compare the
-  numbers (grain counts, ECD, fit statistics, KAM maps) within stated tolerances; they never compare images.
+- MATLAB is started without its desktop (`-nodesktop -nosplash`); large objects stay in the MATLAB session, per-pixel
+  arrays are moved through temporary HDF5 files.
+- Shared figure settings (IPF key, colour maps, line widths, scale bar, size, DPI) are passed to both renderers.
+- The conformance tests run every operation with both engines on test crops and full maps and compare the numbers
+  (grain counts, ECD, fit statistics, KAM maps) within stated tolerances; they never compare images.
 </details>
 
-## 6. Known limitations / open points
+## 6. Known limitations
 
-- Crack analysis, 4-point-bending stress maps, BSE ↔ EBSD registration and `.up2` re-indexing are not available yet.
-- Scratch repair is experimental and pymtex only.
-- Elastic constants of the V-rich retained β of Ti-6Al-4V are not available; the β preset is a Ti15Mo stand-in.
-- Prior-β boundaries are ragged at lath scale, so ASTM E112 intercepts are much smaller than the per-grain calipers.
-- The OIM grain-file format for **Compare with an OIM grain file…** has not been checked on a real export.
-- Legends in SVG exports of figures (width mode) are embedded raster images (maps and boundaries stay vector).
-- With the default OR rule (refined OR only within 1° of Burgers) the two backends can use different ORs on the same
-  map (see 3.3); choose `orMode` burgers or refined when results must match across backends.
+- **Not available yet:** crack analysis, 4-point-bending stress maps, registration of BSE images on EBSD maps and
+  re-indexing of `.up2` pattern files.
+- **Scratch repair** is experimental and only available with pymtex.
+- **Elastic constants of β:** no measured single-crystal constants of the vanadium-rich β of Ti-6Al-4V were found; the
+  β preset is a Ti15Mo stand-in.
+- **Prior-β grain shape:** prior-β boundaries are ragged on the scale of the laths, so the ASTM E112 intercepts are
+  much shorter than the extent of the grains.
+- **OIM grain files:** the format used by **Compare with an OIM grain file…** has not yet been checked on a real export.
+- **SVG figures:** in SVG figures of a given width, the legends are embedded as images (the map and the boundaries stay
+  vector graphics).
+- **Different engines, different OR:** with the default OR rule the two engines can use different orientation
+  relationships on the same map (see [5](#5-the-two-calculation-engines)).
+
+## 7. Installing and running
+
+The app runs in the conda environment `ti64` (Python 3.12). All commands below use the Python of that environment
+(`…\miniforge3\envs\ti64\python.exe`).
+
+| What | How |
+| --- | --- |
+| Desktop app | Shortcut **Ti64 EBSD-BSE**, or `Scripts\ti64-gui.exe` in the environment. One-time setup: `python -m pip install -e . --no-deps`, then `powershell -ExecutionPolicy Bypass -File scripts\make_shortcut.ps1`. Needs the Microsoft Edge WebView2 runtime. The log is in `%APPDATA%\ti64app\logs\ti64-gui.log`. |
+| In a web browser | `python -m ti64app.gui --browser [--port 8064] [--project <folder or name>] [--no-show]` |
+| Claude (MCP server) | `ti64 mcp`; register it once with `claude mcp add ti64 --scope local -- <ti64 env>\Scripts\ti64.exe mcp`. Every operation of the app is also an MCP tool, and a project's recipe is available as `ti64://projects/{project}/recipe`. |
+| Command line | `ti64 backends`, `ti64 ops`, `ti64 run <recipe.json> [--project P] [--backend B]`, `ti64 replay <project>`, `ti64 stitch <folder or files> …` |
+| Paths of this computer | `settings.local.toml` next to the app (template: `settings.example.toml`) or `%APPDATA%\ti64app\settings.toml`: `mtex_path` (MTEX for MATLAB), `matlab_root`, `literature_dir`, `data_dir` (measurement data; the environment variable `TI64_DATA_DIR` overrides it) and `cache_dir`. Your choices in the app are stored in `%APPDATA%\ti64app\preferences.json`. |
+| Tests | `python scripts/run_tests.py [groups or paths] [--heavy]` runs the groups unit, conformance, integration, gui and matlab one after another and saves a summary in `logs/test_runs/`. |
+
+MATLAB is optional. Without MATLAB, the MATLAB Engine for Python or MTEX for MATLAB, the MATLAB engine is shown as
+unavailable with the reason, and everything else works with pymtex. Setting the environment variable
+`TI64_NO_MATLAB=1` makes the app treat MATLAB as unavailable without trying to start it.

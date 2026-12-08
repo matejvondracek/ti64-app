@@ -37,7 +37,7 @@ from .io import up2 as up2_io
 from .project import Project, write_json
 from .exportlog import EXPORT_OPS, ExportEntry
 from .views import VIEW_OPS
-from .recipe import FileInput, OutputRef, RecipeStep
+from .recipe import FileInput, OutputRef, RecipeStep, current_map_step
 from .sample import SampleSheet
 
 
@@ -115,6 +115,17 @@ class SampleSetParams(SampleSheet):
     pass
 
 
+class MapFileMissing(FileNotFoundError):
+    """The linked map file is not where the project says (moved / renamed / drive not connected): not an error of
+    the step; the GUI shows the file as missing and offers 'Find missing' (fix 6.8.8 item 12)."""
+
+    def __init__(self, map_id: str | None, path: str | Path) -> None:
+        self.map_id, self.path = map_id, str(path)
+        super().__init__(f"the map file of {map_id or 'this map'} is missing: {path} (moved, renamed or on a drive "
+                         "that is not connected). Files tab > 'Find missing…' searches the data folder of the "
+                         "Settings first, then the project's folders.")
+
+
 @op("sample.set", SampleSetParams, uses_backend=False)
 def _sample_set(ctx: OpContext) -> None:
     """Store the sample sheet of one map (build direction, input state, 4PB, position)."""
@@ -125,7 +136,7 @@ def _sample_set(ctx: OpContext) -> None:
         sheet.map_file = str(f)
         ctx.params["map_file"] = str(f)
     if not f.is_file():
-        raise FileNotFoundError(f"map file not found: {f}")
+        raise MapFileMissing(sheet.map_id, f)
     ctx.add_input(f)
     ctx.project.set_sheet(sheet)             # sample (specimen) + linked file with its map sheet (phase 6.6)
     ctx.output("sample", "json", sheet.model_dump(mode="json"))
@@ -344,19 +355,22 @@ def _backend(project: Project, spec: OpSpec, backend: str | None):
 def run(project: Project, op_name: str, params: dict[str, Any] | BaseModel,
         backend: str | None = None, record: bool = True, step_id: str | None = None,
         out_dir: Path | None = None, replace: str | None = None,
-        supersede: list[str] | None = None) -> RecipeStep:
+        supersede: list[str] | None = None, reroute: dict[str, str] | None = None) -> RecipeStep:
     """Execute one operation, write its outputs and (by default) append it to the recipe.
     `step_id` is only given by replay, so references between steps stay valid. Exports are not recipe steps: an
     export op called with record=True is run through export() (export log) instead. `replace` = id of a step the new
     one takes the place of in the recipe (tuning, see apply()); undo brings the old one back. `supersede` = ids of
     earlier single results the new step replaces (apply(), fix 6.8.3 item 1): they leave the recipe (listed under
-    'Deleted steps'), the new step is appended, and the steps that used them are marked stale."""
+    'Deleted steps'), the new step is appended, and the steps that used them are marked stale. `reroute` = {gone id:
+    earlier map step}: dependent results (DEPENDENT_OPS) whose source was a superseded map step point to that earlier
+    map instead and stay current but out of date (fix 6.8.8 item 8), so 'Update' re-runs them on the new map."""
     if op_name in EXPORT_OPS and record:
         return export(project, op_name, params, backend)[0]
     if op_name in VIEW_OPS and record:
         return draw_view(project, op_name, params, backend)
     if op_name not in OPS:
         raise KeyError(f"unknown operation {op_name!r}; known: {sorted(OPS)}")
+    _check_map_file(project, op_name, params)
     spec = OPS[op_name]
     params = params.model_dump(mode="json") if isinstance(params, BaseModel) else dict(params)
     params = spec.params.model_validate(params).model_dump(mode="json")
@@ -419,6 +433,13 @@ def run(project: Project, op_name: str, params: dict[str, Any] | BaseModel,
         if gone:
             from .recipe import references  # noqa: PLC0415
 
+            for s in r.steps:                    # dependent results follow the map (out of date, not stale)
+                new_src = (reroute or {}).get(s.params.get("source"))
+                if new_src and s.op in DEPENDENT_OPS:
+                    old_src = s.params["source"]
+                    s.params["source"] = new_src
+                    s.inputs = [f"{new_src}:{i.split(':', 1)[1]}" if isinstance(i, str) and i.startswith(old_src + ":")
+                                else i for i in s.inputs]
             known = {s.id for s in r.steps}
             bad = set(gone)
             changed = True
@@ -517,6 +538,20 @@ def apply(project: Project, op_name: str, params: dict[str, Any] | BaseModel, ba
     other steps lie in between; see run(supersede=). Recorded recipes are never rewritten this way: replay and
     run_recipe use run()."""
     params = params.model_dump(mode="json") if isinstance(params, BaseModel) else dict(params)
+    if tune and op_name == "ebsd.load" and params.get("map_id"):
+        return _reload(project, params, backend)
+    if (tune and op_name in REPEATABLE_MAP_OPS and params.get("map_id")
+            and tuning_target(project, op_name, params) is None):
+        # (the newest step of the map, used by nothing: plain tuning below replaces it in place)
+        last = current_map_step(project.recipe().steps, params["map_id"])
+        if last is not None and tune_key(project, last.op, last.params) == tune_key(project, op_name, params):
+            # the same cleanup again right after itself: it takes the place of the earlier one, wherever results
+            # computed from it lie in the recipe (fix 6.8.8 item 8, report 1826); they follow the map (out of date)
+            if not params.get("source") and last.params.get("source"):
+                params["source"] = last.params["source"]
+            prev = last.params.get("source")
+            return run(project, op_name, params, backend, supersede=[last.id],
+                       reroute={last.id: prev} if isinstance(prev, str) else None)
     if tune and single_key(project, op_name, params) is not None:
         full = OPS[op_name].params.model_validate(params).model_dump(mode="json")   # defaults count (target='all')
         old_ids = [s.id for s in superseded_by(project, op_name, full)]
@@ -525,6 +560,32 @@ def apply(project: Project, op_name: str, params: dict[str, Any] | BaseModel, ba
     if old is not None and op_name in ("ebsd.clean",) and not params.get("source") and old.params.get("source"):
         params["source"] = old.params["source"]
     return run(project, op_name, params, backend, replace=old.id if old is not None else None)
+
+
+REPEATABLE_MAP_OPS = ("ebsd.clean", "ebsd.cleanup")      # applied again right after itself: replaces (fix 6.8.8)
+
+
+def _reload(project: Project, params: dict, backend: str | None) -> RecipeStep:
+    """'Load map' again (fix 6.8.8 item 8): the new load takes the place of the map's current load step(s); the
+    cleanup steps that were built on it are applied again on the new load in their order (two equal ones in a row
+    become one), and the dependent results follow when Settings 'Update dependent results automatically' is on
+    (else they stay stale with 'Update'). A scratch repair stays stale: it needs a current reconstruction first."""
+    from .settings import load_settings  # noqa: PLC0415
+
+    mid = params["map_id"]
+    steps = project.recipe().steps
+    olds = [s.id for s in steps if s.op == "ebsd.load" and not s.stale and s.params.get("map_id") == mid]
+    if not olds:
+        return run(project, "ebsd.load", params, backend)
+    stale0 = {s.id for s in steps if s.stale}
+    step = run(project, "ebsd.load", params, backend, supersede=olds)
+    made = [s for s in project.recipe().steps if s.stale and s.id not in stale0 and s.params.get("map_id") == mid]
+    follow = [s.id for s in made if s.op in REPEATABLE_MAP_OPS
+              or (s.op in DEPENDENT_OPS and load_settings().auto_update)]
+    if follow:
+        res = refresh_stale(project, step_ids=follow, backend=backend, dependents=load_settings().auto_update)
+        step.metrics["reapplied"] = float(len(res["updated"]))
+    return step
 
 
 # ---- dependent steps follow the map (fix 6.8.4 item 2, report 0813) ---------------------------------------------
@@ -614,7 +675,7 @@ def update_dependents(project: Project, map_id: str, backend: str | None = None,
 
 
 def refresh_stale(project: Project, map_id: str | None = None, step_ids: list[str] | None = None,
-                  backend: str | None = None, on_step=None) -> dict:
+                  backend: str | None = None, on_step=None, dependents: bool = True) -> dict:
     """Bring stale steps up to date IN the project (fix 6.8.5 item 11; replay only compares in a scratch copy): each
     stale step (of `map_id`, or the ids given) is applied again with its own parameters, references to earlier steps
     pointing to the newest current ones (rebased_params), on its recorded backend unless `backend` is given; then the
@@ -636,9 +697,16 @@ def refresh_stale(project: Project, map_id: str | None = None, step_ids: list[st
             on_step(k, len(todo), s, s.op)
         try:
             prm = rebased_params(project, s) if s.op in DEPENDENT_OPS else dict(s.params)
-            new = apply(project, s.op, prm, backend or s.backend)
+            if s.op in MAP_CHANGING_OPS and isinstance(prm.get("source"), str):
+                src_step = next((t for t in project.recipe().steps if t.id == prm["source"]), None)
+                if src_step is None or src_step.stale:       # its map was replaced (e.g. loaded again): the current one
+                    prm["source"] = None
+            if s.op in REPEATABLE_MAP_OPS:                  # a cleanup re-applied takes the old one's place (fix 6.8.8)
+                new = run(project, s.op, prm, backend or s.backend, supersede=[s.id])
+            else:
+                new = apply(project, s.op, prm, backend or s.backend)
             updated.append([s.id, new.id])
-            if s.op in MAP_CHANGING_OPS and new.params.get("map_id"):
+            if dependents and s.op in MAP_CHANGING_OPS and new.params.get("map_id"):
                 dep = update_dependents(project, new.params["map_id"], backend)
                 updated += dep["updated"]
                 failed += dep["failed"]
@@ -654,7 +722,8 @@ def refresh_stale(project: Project, map_id: str | None = None, step_ids: list[st
 # One current result per map (and per phase / region / kind): applying it again replaces the earlier one wherever it
 # is in the recipe. The old step leaves the recipe (History > 'Deleted steps', Undo brings it back); later steps that
 # used it are marked stale (Apply them again to bring them up to date).
-SINGLE_RESULT_OPS = ("recon.run", "grainsize.run", "texture.run", "elastic.run", "map.compute", "grains.calc")
+SINGLE_RESULT_OPS = ("recon.run", "grainsize.run", "texture.run", "elastic.run", "map.compute", "grains.calc",
+                     "recon.or_check")      # one OR check per map (fix 6.8.8)
 
 
 def single_key(project: Project, op_name: str, params: dict) -> tuple | None:
@@ -899,6 +968,16 @@ def export_result(project: Project, step_id: str, fmt: str, target: str | Path,
                                                       backend=s.backend, versions=s.versions, file=str(t),
                                                       sample_id=s.sample_id, map_id=s.params.get("map_id"),
                                                       display_name=display_name))
+
+
+def _check_map_file(project: Project, op_name: str, params: dict | BaseModel) -> None:
+    """A step on a map whose file is missing stops with MapFileMissing before anything runs (fix 6.8.8 item 12)."""
+    if op_name != "ebsd.load":
+        return
+    mid = params.map_id if isinstance(params, BaseModel) else params.get("map_id")
+    m = project.file(mid) if mid else None
+    if m is not None and Project.file_status(m) == "missing":
+        raise MapFileMissing(mid, m.file)
 
 
 def record_sheet(project: Project, map_id: str) -> RecipeStep | None:

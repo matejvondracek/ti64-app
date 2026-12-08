@@ -42,6 +42,164 @@ def _json(v: Any) -> Any:
     return v
 
 
+# ---- OR check (fix 6.8.8 items 1-4): the user decides between Burgers and the refined OR --------------------------
+OR_WARN_DEG = 5.0          # a refined OR farther than this from Burgers: warning, Burgers recommended
+# the parameters of the alpha grains the OR is refined on (noise cleanup + calcGrains of the reconstruction)
+OR_GRAIN_KEYS = ("cleanAngle", "noiseMaxIndexed", "noiseMaxVoid", "segAngle", "smoothIter")
+
+
+class OrCheckParams(BaseModel):
+    map_id: str
+    source: str | None = None                 # map step (default: the current map of the map id)
+    params: ReconParams = Field(default_factory=ReconParams)    # only OR_GRAIN_KEYS + betaLattice are used
+
+
+def _cubic_equivalents() -> np.ndarray:
+    """The 48 symmetric equivalents of a cubic vector as (48, 3, 3) signed permutation matrices."""
+    mats = []
+    for perm in itertools.permutations(range(3)):
+        for signs in itertools.product((1, -1), repeat=3):
+            m = np.zeros((3, 3))
+            for r, (c, s) in enumerate(zip(perm, signs)):
+                m[r, c] = s
+            mats.append(m)
+    return np.asarray(mats)
+
+
+def _nearest_cubic(v, target) -> tuple[list[float], float]:
+    """The cubic equivalent of v closest to `target` (both cartesian = hkl / uvw in a cubic frame): indices scaled so
+    that the largest is 1, and the angle (deg) between them."""
+    v = np.asarray(v, float)
+    v = v / np.linalg.norm(v)
+    t = np.asarray(target, float)
+    t = t / np.linalg.norm(t)
+    eq = _cubic_equivalents() @ v
+    k = int(np.argmax(eq @ t))
+    e = eq[k]
+    ang = float(np.degrees(np.arccos(np.clip(e @ t, -1, 1))))
+    return (e / np.abs(e).max()).round(3).tolist(), ang
+
+
+def or_description(chk: dict) -> dict:
+    """The refined OR as parallel planes / directions: the beta plane parallel to (0001) alpha next to Burgers'
+    (110), the beta direction parallel to [2-1-10] alpha next to Burgers' [-11-1], and how far each is from them."""
+    hkl, a_pl = _nearest_cubic(chk["refined"]["plane_parent_xyz"], (1, 1, 0))
+    uvw, a_di = _nearest_cubic(chk["refined"]["dir_parent_xyz"], (-1, 1, -1))
+
+    def f(v):
+        return " ".join(f"{x:.2f}" for x in v)
+    return {"plane_hkl": hkl, "plane_dev_deg": round(a_pl, 3), "dir_uvw": uvw, "dir_dev_deg": round(a_di, 3),
+            "text": f"(0001)α ∥ ({f(hkl)})β — {a_pl:.2f}° from Burgers (110)β; "
+                    f"[2-1-10]α ∥ [{f(uvw)}]β — {a_di:.2f}° from Burgers [-1 1 -1]β"}
+
+
+@op("recon.or_check", OrCheckParams, uses_backend=True)
+def _or_check(ctx: OpContext) -> None:
+    """Check OR refinement: refines the parent-to-child OR on the current map with the reconstruction's noise
+    cleanup and alpha-grain settings (the refinement the reconstruction used before, now only on request) and
+    reports its deviation from Burgers, the refined OR (parallel planes / directions + quaternion) and the number of
+    grain pairs it was fitted on. The reconstruction keeps using Burgers until the user chooses the refined OR."""
+    from . import progress  # noqa: PLC0415
+
+    _beta_lattice(ctx)
+    p = OrCheckParams.model_validate(ctx.params)
+    src = resolve_source(ctx, p.map_id, p.source, RECON_SOURCES)
+    progress.report("noise cleanup, α grains and OR refinement", 0.2)
+    t0 = time.perf_counter()
+    res = ctx.backend.check_or(ctx.use(src), p.params)
+    dev = float(res["dev_deg"])
+    rep = {"backend": ctx.backend.name, "map_id": p.map_id, "source": src, "dev_deg": dev,
+           "refined_quat": res["refined_quat"], "burgers_quat": res["burgers_quat"],
+           "n_pairs_c2c": int(res["n_pairs_c2c"]), "n_pairs_p2c": int(res["n_pairs_p2c"]),
+           "refined_or": or_description(res), "grain_params": {k: getattr(p.params, k) for k in OR_GRAIN_KEYS},
+           "betaLattice": p.params.betaLattice, "warn_deg": OR_WARN_DEG,
+           "recommended": "refined" if dev <= OR_WARN_DEG else "burgers",
+           "warning": (f"The refined OR is {dev:.2f}° from Burgers (more than {OR_WARN_DEG:g}°): the refinement "
+                       "probably failed (too few or unsuitable grain boundaries, a deformed or damaged map). Use "
+                       "Burgers; the refined OR stays selectable but is not recommended.") if dev > OR_WARN_DEG
+                      else ""}
+    ctx.params.update(source=src)
+    ctx.metrics.update(or_check_s=round(time.perf_counter() - t0, 2), dev_deg=round(dev, 3))
+    ctx.output("or_check", "json", _json(rep))
+
+
+def or_check_report(project, step) -> dict | None:
+    try:
+        import json  # noqa: PLC0415
+
+        return json.loads((project.root / step.outputs["or_check"].path).read_text(encoding="utf-8"))
+    except (KeyError, OSError, ValueError):
+        return None
+
+
+def or_check_status(project, map_id: str, params: ReconParams | dict | None = None, src: str | None = None,
+                    step_id: str | None = None) -> dict:
+    """State of the map's OR check (fix 6.8.8 item 3): {state: 'none' | 'current' | 'outdated', why, step, report}.
+    Outdated when the check is stale, when the map changed after it (a cleanup, a scratch repair, a new load) or
+    when the alpha-grain settings differ from `params` (the reconstruction section's values). An outdated check
+    is not used: the reconstruction falls back to Burgers until the check is run again."""
+    from .recipe import current_map_step  # noqa: PLC0415
+
+    steps = project.recipe().steps
+    cands = [s for s in steps if s.op == "recon.or_check" and s.params.get("map_id") == map_id
+             and (step_id is None or s.id == step_id)]
+    if not cands:
+        return {"state": "none", "why": "no check yet", "step": None, "report": None}
+    chk = cands[-1]
+    rep = or_check_report(project, chk)
+    out = {"state": "current", "why": "", "step": chk, "report": rep}
+    cur = src or (getattr(current_map_step(steps, map_id), "id", None))
+    gp = chk.params.get("params") or {}
+    if rep is None:
+        out.update(state="outdated", why="its result is missing")
+    elif chk.stale:
+        out.update(state="outdated", why="it is stale (an earlier step was replaced)")
+    elif cur is not None and chk.params.get("source") != cur:
+        out.update(state="outdated", why="the map changed after it (cleanup, repair or a new load)")
+    elif params is not None:
+        given = params.model_dump() if isinstance(params, BaseModel) else dict(params)
+        dflt = ReconParams().model_dump()
+        diff = [k for k in OR_GRAIN_KEYS
+                if float(given.get(k, dflt[k])) != float(gp.get(k, dflt[k]))]
+        if diff:
+            out.update(state="outdated", why="the grain settings changed (" + ", ".join(diff) + ")")
+    return out
+
+
+def resolve_or(ctx: OpContext, map_id: str, src: str, base_key: str = "params") -> str:
+    """Fill the OR of a reconstruction from the user's choice (fix 6.8.8 items 2-3) in ctx.params[base_key]:
+    orChoice 'refined' takes the refined OR (orQuat) of the map's current OR check (or of the check it names in
+    orCheck); an outdated or missing check falls back to Burgers with a notice. 'burgers' and 'legacy' are left as
+    they are. Returns a plain-language note of the OR used (summary)."""
+    from .service import NOTICES  # noqa: PLC0415
+
+    rp = ctx.params.setdefault(base_key, {})
+    rpm = ReconParams.model_validate(rp)
+    if rpm.orChoice == "legacy":
+        return (f"orMode {rpm.orMode}, refined OR used only if <= {rpm.orMaxDev:g}° from Burgers"
+                if rpm.orMode == "limit" else f"orMode {rpm.orMode}") + " (recorded before the explicit OR choice)"
+    if rpm.orChoice == "burgers":
+        rp.update(orChoice="burgers", orQuat=None, orCheck=None, orCheckDev=None)
+        return "ideal Burgers OR (the user's choice)"
+    if rpm.orQuat and not rpm.orCheck:
+        return f"refined OR given as a quaternion ({rpm.orCheckDev or float('nan'):.2f}° from Burgers)"
+    st = or_check_status(ctx.project, map_id, rpm, src, rpm.orCheck)
+    if st["state"] != "current" and rpm.orCheck:            # the named check is gone / old: the map's newest one
+        st2 = or_check_status(ctx.project, map_id, rpm, src)
+        st = st2 if st2["state"] == "current" else st
+    if st["state"] == "current":
+        rep = st["report"]
+        rp.update(orChoice="refined", orQuat=[float(v) for v in rep["refined_quat"]], orCheck=st["step"].id,
+                  orCheckDev=float(rep["dev_deg"]))
+        return (f"refined OR of the OR check {st['step'].id} ({rep['dev_deg']:.2f}° from Burgers, the user's "
+                "choice" + (", NOT recommended (> 5°)" if rep["dev_deg"] > OR_WARN_DEG else "") + ")")
+    why = st["why"] if st["state"] == "outdated" else "there is no OR check of this map"
+    NOTICES.append(f"Refined OR not used: {why}. The reconstruction used ideal Burgers; run 'Check OR refinement' "
+                   "again (section 'Prior-β reconstruction') and choose the refined OR to use it.")
+    rp.update(orChoice="burgers", orQuat=None, orCheck=None, orCheckDev=None)
+    return f"ideal Burgers OR (refined OR chosen, but {why})"
+
+
 # ---- recon.run ----------------------------------------------------------------------------------
 class ReconRunParams(BaseModel):
     map_id: str
@@ -52,7 +210,7 @@ class ReconRunParams(BaseModel):
     write_log: bool = True                    # append the EBSD_part2 run-log line to <project>/reconstruction_log.txt
 
 
-SUMMARY_KEYS = ("or_dev_deg", "or_used", "n_noise_px", "n_child_grains", "n_grains_min_ecd", "n_grains_all",
+SUMMARY_KEYS = ("or_dev_deg", "or_used", "or_quat", "n_noise_px", "n_child_grains", "n_grains_min_ecd", "n_grains_all",
                 "rec_frac", "mean_fit_deg", "bad_fit_frac", "ecd_aw_um", "bridged_pct", "split_pct",
                 "fit_quantiles", "mis_share", "sweep", "beta_added", "reconsider", "reconsider_grains", "reconsider_px",
                 "reconsider_lost_grains", "reconsider_child_grains_before", "reconsider_child_grains_after")
@@ -102,6 +260,8 @@ def _recon_run(ctx: OpContext) -> None:
     sheet = ctx.project.sample(p.map_id)
     src = resolve_source(ctx, p.map_id, p.source, RECON_SOURCES)
     rebuilding = ctx.out_dir.parent != ctx.project.outputs_dir       # materialize(): no second log line
+    or_note = resolve_or(ctx, p.map_id, src) if not rebuilding else ""
+    p = ReconRunParams.model_validate(ctx.params)
     log = str(ctx.project.root / "reconstruction_log.txt") if p.write_log and not rebuilding else ""
     t0 = time.perf_counter()
     rh, res = ctx.backend.reconstruct(ctx.use(src), p.params, log)
@@ -129,8 +289,8 @@ def _recon_run(ctx: OpContext) -> None:
     summary = {k: res[k] for k in SUMMARY_KEYS if k in res}
     summary.update(
         backend=ctx.backend.name, map_id=p.map_id, input_state=sheet.input_state, source=src,
-        or_rule=f"orMode {p.params.orMode}, refined OR used only if <= {p.params.orMaxDev:g}° from Burgers"
-                if p.params.orMode == "limit" else f"orMode {p.params.orMode}",
+        or_rule=or_note or (f"orChoice {p.params.orChoice}"),
+        or_choice=p.params.orChoice, or_check=p.params.orCheck, or_check_dev_deg=p.params.orCheckDev,
         sweep_configs=[list(c) for c in p.params.sweep],
         sweep_columns=["grains >= histMinECD", "ECD area-weighted (um)", "bridged steps (%)", "split noise (%)"],
         **state_summary(st),
@@ -373,6 +533,8 @@ def _recon_sweep(ctx: OpContext) -> None:
     sheet = ctx.project.sample(p.map_id)
     style = load_settings().figure
     src = resolve_source(ctx, p.map_id, p.source, RECON_SOURCES)
+    resolve_or(ctx, p.map_id, src, "base")            # the run sweep uses the chosen OR too (fix 6.8.8 item 3)
+    p = ReconSweepParams.model_validate(ctx.params)
     h = ctx.use(src)
     rows = []
     key, d, vec = _ipf_choice(ReconFigureParams(map_id=p.map_id, kind="parent_ipf"), sheet, style, BETA)

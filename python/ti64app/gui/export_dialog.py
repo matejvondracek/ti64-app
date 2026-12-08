@@ -388,13 +388,20 @@ async def export_dialog(p: Project, gs: GuiState, kind: str, run_step, map_id: s
                 "The scale bar as placed on the view" if sb_shown else
                 "No scale bar is shown on the view: ticked, the default scale bar of Settings > Scale bar is added "
                 "(bottom left)")
+            # fix 6.8.8 item 10 (report 1820): every legend on the view can be left out of the export
+            leg_cb = {}
+            for k_, lab_ in (("colorbar", "colour bar / legend"), ("ipf_key", "IPF key")):
+                if any(it.get("kind") == k_ for it in legends):
+                    leg_cb[k_] = ui.checkbox(lab_, value=True).mark(f"exp_{k_}").tooltip(
+                        f"The {lab_} as placed on the view; unticked it is left out of this export")
             if is_map and not overlays and not shown["annotations"]:
                 ui.label("(no overlays or annotations on this map)").classes("text-xs ti-muted") \
                     .mark("exp_include_none")
 
         def eff_legends() -> list[dict]:
             """The legends of the export: those on the view, with the scale bar following 'scale bar'."""
-            out = [it for it in legends if it.get("kind") != "scale_bar" or sb_cb.value]
+            out = [it for it in legends if (it.get("kind") != "scale_bar" or sb_cb.value)
+                   and (it.get("kind") not in leg_cb or leg_cb[it.get("kind")].value)]
             if sb_cb.value and not sb_shown:
                 from ..legends import default_item  # noqa: PLC0415
 
@@ -416,6 +423,8 @@ async def export_dialog(p: Project, gs: GuiState, kind: str, run_step, map_id: s
         if strip is not None:
             strip.on_value_change(legends_text)
         sb_cb.on_value_change(legends_text)
+        for cb_ in leg_cb.values():
+            cb_.on_value_change(legends_text)
         def name_parts_now() -> list:
             from ..exportname import map_parts, name_parts  # noqa: PLC0415
 
@@ -470,6 +479,8 @@ async def export_dialog(p: Project, gs: GuiState, kind: str, run_step, map_id: s
         dest.on("blur", check_folder)
         nb.on_target = lambda _t: check_folder(force=False)      # Browse…, name parts, typing (fix 6.8.5+6)
         sb_cb.on_value_change(nb.refresh)
+        for cb_ in leg_cb.values():
+            cb_.on_value_change(nb.refresh)
         if ov is not None:
             ov.on_value_change(nb.refresh)
         if ann is not None:

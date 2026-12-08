@@ -1,13 +1,16 @@
 """Export file names built from what is in the export (fix 6.8.4 item 7-8, report 1028).
 
-    <name>[_repaired]_<KIND>[_GB][_ROI-<roi>|_crop][_<range>][_scale|_scale_directions][_legend][_annotations]
-    [_<resolution>].<ext>
+    <name>[_repaired]_<KIND>[_GB][_ROI-<roi>|_crop][_<range>][_scale|_scale_directions][_colourbar][_legend]
+    [_annotations][_<resolution>].<ext>
+
+_colourbar = the colour bar / colour legend of the map (fix 6.8.8 item 10), _legend = the IPF colour key.
 
 name_parts() lists the parts that APPLY to an export (each with its text and whether it is ticked by default);
 build_name() joins the ticked ones and makes the result a safe Windows file name (safe_name). The export dialogs show
 one checkbox per applicable part; the export log keeps the original display name.
 Examples: JU02_microstructure_IPF_8x_resolution.png, JU02_microstructure_IPF_scale_200_dpi.png,
-JU02_microstructure_IPF_GB_scale_directions_legend_annotations_8x_resolution.png
+JU02_microstructure_IPF_GB_scale_directions_legend_annotations_8x_resolution.png,
+JU02_microstructure_KAM_scale_colourbar_200_dpi.png
 """
 from __future__ import annotations
 
@@ -27,9 +30,10 @@ KIND_NAMES = {"ipf": "IPF", "phase": "phase_map", "ci": "CI", "iq": "IQ", "fit":
 # units of the colour range of scalar maps
 RANGE_UNITS = {"kam": "deg", "grod": "deg", "gos": "deg", "recon_fit": "deg", "fit": "deg", "gnd": "m-2"}
 GB_OVERLAYS = ("hagb", "lagb", "interface", "burgers", "beta_gb")
-PART_ORDER = ("repaired", "kind", "gb", "region", "range", "scale", "legend", "annotations", "resolution")
+PART_ORDER = ("repaired", "kind", "gb", "region", "range", "scale", "colourbar", "legend", "annotations",
+              "resolution")
 PART_LABELS = {"repaired": "repaired", "kind": "map kind", "gb": "GB (boundaries)", "region": "ROI / crop",
-               "range": "colour range", "scale": "scale bar", "legend": "legend", "annotations": "annotations",
+               "range": "colour range", "scale": "scale bar", "colourbar": "colour bar", "legend": "legend", "annotations": "annotations",
                "resolution": "resolution"}
 UNTICKED_BY_DEFAULT = ("range",)
 WIN_RESERVED = {"CON", "PRN", "AUX", "NUL", *(f"COM{i}" for i in range(1, 10)), *(f"LPT{i}" for i in range(1, 10))}
@@ -49,10 +53,11 @@ def _num(v: float) -> str:
 
 def name_parts(*, kind: str | None = None, repaired: bool = False, gb: bool = False, roi: str | None = None,
                crop: bool = False, clim: tuple[float, float] | None = None, scale_bar: str | None = None,
-               legend: bool = False, annotations: bool = False, fmt: str = "png", res: str | None = None,
+               colourbar: bool = False, legend: bool = False, annotations: bool = False, fmt: str = "png", res: str | None = None,
                dpi: float | None = None, px_w: float | None = None) -> list[Part]:
     """The parts that apply to this export, in name order. scale_bar: None (none shown) | 'app' | 'mtex' |
-    'mtex_axes' (= scale bar with labelled direction arrows); res: 'native' | '2' | '4' | '8' | 'raw' | 'width' |
+    'mtex_axes' (= scale bar with labelled direction arrows); colourbar: the colour bar / colour legend; legend: the
+    IPF colour key; res: 'native' | '2' | '4' | '8' | 'raw' | 'width' |
     'px' | '1/2' ... (images); dpi with res 'width' / 'px'."""
     out: list[Part] = []
     if repaired:
@@ -70,6 +75,8 @@ def name_parts(*, kind: str | None = None, repaired: bool = False, gb: bool = Fa
         out.append(Part("range", f"{_num(clim[0])}-{_num(clim[1])}{RANGE_UNITS[kind]}", default=False))
     if scale_bar:
         out.append(Part("scale", "scale_directions" if scale_bar == "mtex_axes" else "scale"))
+    if colourbar:
+        out.append(Part("colourbar", "colourbar"))
     if legend:
         out.append(Part("legend", "legend"))
     if annotations:
@@ -173,10 +180,12 @@ def map_parts(layer: dict, *, overlays: list[str] | None, annotations: bool, leg
     """Parts of a map export (export.map) from what the export will contain."""
     kind = layer.get("kind", "ipf")
     sb = next((i for i in legends or [] if i.get("kind") == "scale_bar"), None)
-    leg = any(i.get("kind") in ("colorbar", "ipf_key") for i in legends or [])
+    cb = any(i.get("kind") == "colorbar" for i in legends or [])
+    leg = any(i.get("kind") == "ipf_key" for i in legends or [])
     clim = layer.get("clim")
     return name_parts(kind=kind, repaired=repaired, gb=any(o in GB_OVERLAYS for o in overlays or []),
                       roi=roi_name if region not in (None, "map", "view") else None,
                       crop=region == "view", clim=tuple(clim) if clim else None,
-                      scale_bar=(sb.get("style") or "app") if sb else None, legend=leg, annotations=annotations,
+                      scale_bar=(sb.get("style") or "app") if sb else None, colourbar=cb, legend=leg,
+                      annotations=annotations,
                       fmt=fmt, res=res, dpi=dpi, px_w=px_w)

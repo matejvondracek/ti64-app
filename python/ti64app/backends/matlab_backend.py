@@ -513,7 +513,7 @@ class MatlabBackend:
                     if spec.seg_widths is not None:
                         f["seg_w"] = np.asarray(spec.seg_widths, float).ravel()
                 texts = self._write_prims(f, spec.prims)
-            o = {"cmap": spec.cmap, "clim": self._num(spec.clim if spec.clim else [float("nan")] * 2),
+            o = {"cmap": self._cmap_arg(spec.cmap), "clim": self._num(spec.clim if spec.clim else [float("nan")] * 2),
                  "colorbar_label": spec.colorbar_label, "seg_width": float(spec.seg_width), "title": spec.title,
                  "width_cm": float(spec.width_cm), "dpi": float(spec.dpi), "scale_bar": bool(spec.scale_bar),
                  "legend_labels": [l for l, _ in solid_legend(spec.legend)],
@@ -567,7 +567,7 @@ class MatlabBackend:
         try:
             with h5py.File(tmp, "w") as f:
                 f["values"] = np.asarray(spec.values, float).ravel()
-            d = self._h5("ti64.valueColors", tmp, spec.cmap,
+            d = self._h5("ti64.valueColors", tmp, self._cmap_arg(spec.cmap),
                          self._num(spec.clim if spec.clim else [float("nan")] * 2))
         finally:
             os.remove(tmp)
@@ -608,9 +608,8 @@ class MatlabBackend:
         return out_png
 
     def reconstruct(self, handle: EBSDHandle, rp, log_file: str = "") -> tuple[EBSDHandle, dict]:
-        d = rp.model_dump()
+        d = self._recon_struct(rp)
         sweep = d.pop("sweep")
-        d = {k: (float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else v) for k, v in d.items()}
         d.update(sweepModes=[m for m, _ in sweep], sweepThr=self._num([t for _, t in sweep]), logFile=log_file)
         rid, res = self.call("ti64.reconstruct", handle.id, d, nargout=2)
         out = {}
@@ -629,6 +628,41 @@ class MatlabBackend:
             if k in out:
                 out[k] = int(out[k])
         return EBSDHandle(self.name, str(rid), handle.n_points), out
+
+    def _cmap_arg(self, name):
+        """A colour map for MATLAB: its name when MATLAB has the function, else matplotlib's table (viridis, plasma,
+        inferno, cividis; fix 6.8.8 item 10)."""
+        from ..figstyle import MATLAB_NATIVE, colormap_rgb  # noqa: PLC0415
+
+        if not name or name in MATLAB_NATIVE:
+            return name
+        return self._mat(colormap_rgb(name, 256).tolist())
+
+    def _recon_struct(self, rp) -> dict:
+        """ReconParams -> MATLAB struct fields: numbers as double, None left out, orQuat as a 1x4 vector."""
+        d = {k: v for k, v in rp.model_dump().items() if v is not None}
+        q = d.pop("orQuat", None)
+        d = {k: (float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else v) for k, v in d.items()}
+        if q is not None:
+            d["orQuat"] = self._num([float(x) for x in q])
+        return d
+
+    def check_or(self, handle: EBSDHandle, rp) -> dict:
+        """'Check OR refinement' (ti64.checkOR, fix 6.8.8 item 1)."""
+        d = self._recon_struct(rp)
+        d.pop("sweep", None)
+        res = dict(self.call("ti64.checkOR", handle.id, d, nargout=1))
+
+        def vec(k):
+            return np.asarray(res[k], float).ravel().tolist()
+        return {"dev_deg": float(np.asarray(res["dev_deg"]).ravel()[0]), "refined_quat": vec("refined_quat"),
+                "burgers_quat": vec("burgers_quat"), "n_pairs_c2c": int(np.asarray(res["n_pairs_c2c"]).ravel()[0]),
+                "n_pairs_p2c": int(np.asarray(res["n_pairs_p2c"]).ravel()[0]),
+                "refined": {"plane_parent_xyz": vec("refined_plane_xyz"), "dir_parent_xyz": vec("refined_dir_xyz")},
+                "burgers": {"plane_parent_xyz": vec("burgers_plane_xyz"), "dir_parent_xyz": vec("burgers_dir_xyz")},
+                "seconds": round(float(np.asarray(res["seconds"]).ravel()[0]), 2),
+                "beta_added": bool(np.asarray(res.get("beta_added", False)).ravel()[0]),
+                "n_child_grains": int(np.asarray(res.get("n_child_grains", 0)).ravel()[0])}
 
     def get_recon(self, handle: EBSDHandle) -> ReconData:
         d = self._h5("ti64.exportRecon", handle.id)
@@ -726,10 +760,10 @@ class MatlabBackend:
                 np.stack([tensor_to_voigt(t, compliance=True) for t in S]))
 
     # EXPERIMENTAL scratch repair (fix 6.8.3 item 13): pymtex first; MATLAB after the user approves the pymtex version
-    def burgers_pick(self, handle, parent_quat, neigh_quat, neigh_w):
+    def burgers_pick(self, handle, parent_quat, neigh_quat, neigh_w, p2c_quat=None):
         raise BackendFeatureUnavailable("scratch repair (experimental, pymtex only for now)", self.name)
 
-    def burgers_variant_ids(self, handle, parent_quat, quat):
+    def burgers_variant_ids(self, handle, parent_quat, quat, p2c_quat=None):
         raise BackendFeatureUnavailable("scratch repair (experimental, pymtex only for now)", self.name)
 
     def misorientation_deg(self, handle, phase, qa, qb):

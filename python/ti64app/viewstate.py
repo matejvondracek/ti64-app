@@ -106,6 +106,8 @@ def layer_params(project: Project, gs: dict, map_id: str, tab: str) -> dict:
     cl = clim_of(gs, map_id, kind)
     if cl:
         d["clim"] = cl
+    if dr.get("cmap"):
+        d["cmap"] = dr["cmap"]
     if gs.get("highlight_ni"):
         d["highlight_ni"] = True
     ni = _get(gs, "ni_color", map_id)
@@ -126,7 +128,8 @@ def layer_params(project: Project, gs: dict, map_id: str, tab: str) -> dict:
 # dir_beta, cv_x, cv_y, cv_z, opacity, lw, clim: {map kind: [min, max]}}; written on every change, never cleared by
 # Apply, restored when the map is opened again and after a restart. Missing values: the old project-wide drafts of the
 # section (projects from before fix 6.8.3), then Settings. Colour limits are kept per map kind (KAM and IQ differ).
-MAP_COLOUR_FIELDS = ("key_alpha", "dir_alpha", "key_beta", "dir_beta", "cv_x", "cv_y", "cv_z", "opacity", "lw")
+MAP_COLOUR_FIELDS = ("key_alpha", "dir_alpha", "key_beta", "dir_beta", "cv_x", "cv_y", "cv_z", "opacity", "lw",
+                     "cmap")                      # cmap: colour map of the value maps ('' = Settings; fix 6.8.8)
 
 
 def pin_old_ipf_keys(project: Project) -> int:
@@ -191,7 +194,7 @@ def set_map_colours(gs: dict, map_id: str, kind: str | None = None, **values) ->
                 cl[kind] = pair
             cur["clim"] = cl
         elif k in MAP_COLOUR_FIELDS:
-            if v is None:
+            if v is None or v == "":
                 cur.pop(k, None)
             else:
                 cur[k] = v

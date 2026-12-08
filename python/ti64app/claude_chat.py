@@ -39,7 +39,7 @@ TOOLS_READ = ("list_backends", "get_settings", "project_summary", "get_step", "g
               # fix 6.8.5 items 11-12: projects, documentation, band preview of a scratch repair
               "projects", "read_docs", "scratch_band_preview", "list_operations")
 TOOLS_RUN = ("load_map", "cleanup_map", "clean_map_step", "add_default_cleanup", "calc_grains", "compute_map",
-             "reconstruct_beta", "recon_figure", "recon_sweep", "grain_size", "grain_size_figure", "texture",
+             "check_or_refinement", "reconstruct_beta", "recon_figure", "recon_sweep", "grain_size", "grain_size_figure", "texture",
              "elastic_properties", "sample_youngs_modulus", "make_figure", "export_map", "export_odf",
              "export_again",
              # fix 6.8.1 items 8-13: view, exports like the GUI, sheets, files, stitching, reports
@@ -61,12 +61,14 @@ LONG_S = 60.0                     # ask before a run expected to take about this
 # measured on the JU02 / JU04 maps with pymtex (MATLAB: x 1.5 + engine start)
 SECONDS_PER_MPT = {"load_map": 15, "cleanup_map": 25, "clean_map_step": 8, "add_default_cleanup": 30,
                    "calc_grains": 15, "compute_map": 20, "reconstruct_beta": 40, "recon_figure": 8,
+                   "check_or_refinement": 20,
                    "recon_sweep": 400, "grain_size": 10, "grain_size_figure": 4, "texture": 25,
                    "elastic_properties": 30, "sample_youngs_modulus": 30, "make_figure": 5, "export_map": 4,
                    "export_odf": 2, "export_again": 4, "compare_backends": 120, "replay_project": 200,
                    "scratch_repair": 60}
 OP_OF_TOOL = {"load_map": "ebsd.load", "cleanup_map": "ebsd.cleanup", "clean_map_step": "ebsd.clean",
               "calc_grains": "grains.calc", "compute_map": "map.compute", "reconstruct_beta": "recon.run",
+              "check_or_refinement": "recon.or_check",
               "recon_sweep": "recon.sweep", "grain_size": "grainsize.run", "texture": "texture.run",
               "elastic_properties": "elastic.run"}
 BYTES_PER_POINT = 85              # TSL .ang text, per measurement (for the size of a map from its file size)
@@ -90,6 +92,10 @@ button); change the layout with set_view rather than export options.
 - Exports without file= go where the Export dialog would save them (its default folder and name scheme; get_view export_default shows both); file= may be a folder. manage_export renames / moves / deletes ONLY exported files; ask before deleting. scratch_band_preview shows the band before scratch_repair.
 - open_file reads project files and outputs (images, CSV / XLSX / TXT). auto_assign_files: show the proposal first, \
 then apply. save_report: only after the user agreed; show them the description.
+- Orientation relationship: reconstructions use ideal Burgers unless the user chooses the refined OR. \
+check_or_refinement refines it and returns dev_deg: always tell the user that angle (and that it is the value of the \
+backend used). Use or_choice='refined' only when the user asked for it; above 5 deg it is not recommended: say so and \
+ask before passing refined_above_5deg_confirmed=true.
 - Units: um, deg, MPa. Long steps on full maps take 10 s - 3 min; say so before starting them.
 - Keep answers short and concrete; give numbers with units and the step id they come from."""
 

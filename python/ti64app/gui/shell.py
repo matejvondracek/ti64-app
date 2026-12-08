@@ -32,6 +32,9 @@ def error(e: BaseException, what: str = "") -> None:
     if isinstance(e, SheetIncomplete):                  # not an error: a value the user still has to enter
         sheet_missing(e.map_id, plain_error(e))
         return
+    if type(e).__name__ == "MapFileMissing":            # moved data: offer Find missing (fix 6.8.8 item 12)
+        file_missing(getattr(e, "map_id", None), str(e))
+        return
     log.error("%s%s", f"{what}: " if what else "", e, exc_info=e)
     msg = (f"{what}: " if what else "") + plain_error(e)
     notify_actions(msg, [("Open log", "() => fetch('/api/ti64/open_log', {method: 'POST'})")], type="negative",
@@ -61,6 +64,16 @@ def sheet_missing(map_id: str, msg: str) -> None:
     notify_actions(msg, [("Open map sheet",
                           f"() => window.location.href = '/files?sel=' + encodeURIComponent({json.dumps(map_id)})")],
                    type="warning", timeout=10, close_button="Later", position="bottom-right")
+
+
+def file_missing(map_id: str | None, msg: str) -> None:
+    """A linked map file is missing: say so and offer 'Find missing' on the Files tab (data folder searched first)."""
+    import json  # noqa: PLC0415
+
+    log.warning("%s", msg)
+    q = f"'/files?find=1' + '&sel=' + encodeURIComponent({json.dumps(map_id)})" if map_id else "'/files?find=1'"
+    notify_actions(msg[:1].upper() + msg[1:], [("Find missing", f"() => window.location.href = {q}")],
+                   type="warning", timeout=15, close_button="Later")
 
 
 def bytes_h(n: int) -> str:
@@ -315,7 +328,27 @@ async def save_claude_report(description: str, category: str, shot: bytes | None
                    type="positive", timeout=15, close_button="OK")
 
 
-async def claude_report_dialog(description: str = "", category: str = "bug") -> None:
+# the unsent feedback text and type stay while the app runs (Feedback and 'Save report for Claude' share them):
+# closing and reopening the dialog keeps the draft; it is cleared only after sending (fix 6.8.8 item 11, report 1815)
+FEEDBACK_DRAFT: dict = {"text": "", "category": "bug"}
+FEEDBACK_PLACEHOLDER = {
+    "bug": "What happened, and what did you expect instead? Steps to reproduce help.",
+    "idea": "What would you like the app to do, and why would it help you?",
+    "question": "What would you like to know?",
+}
+
+
+def draft_bind(cat, desc) -> None:
+    """Keep the dialog's type + text in FEEDBACK_DRAFT and the placeholder in step with the type."""
+    def on_cat(e) -> None:
+        FEEDBACK_DRAFT["category"] = e.value or "bug"
+        desc._props["placeholder"] = FEEDBACK_PLACEHOLDER.get(e.value, FEEDBACK_PLACEHOLDER["bug"])
+        desc.update()
+    cat.on_value_change(on_cat)
+    desc.on_value_change(lambda e: FEEDBACK_DRAFT.update(text=e.value or ""))
+
+
+async def claude_report_dialog(description: str = "", category: str = "") -> None:
     """'Save report for Claude' (Help menu, Ctrl+Shift+R): one Markdown file + JSON twin in <app>/reports/ with the
     description, versions, system, where the user is, the last 30 UI actions, the recipe, every error since start,
     the last 200 log lines and the settings (report.py). Local only; paths shortened to file names."""
@@ -332,10 +365,13 @@ async def claude_report_dialog(description: str = "", category: str = "bug") -> 
             ui.label("Save report for Claude").classes("text-lg font-semibold")
             ui.space()
             ui.button(icon="close", on_click=dlg.close).props("flat round dense").props('aria-label="Close"')
+        category = category or FEEDBACK_DRAFT["category"]
         cat = ui.toggle({"bug": "Bug", "idea": "Idea", "question": "Question"}, value=category) \
             .props("no-caps rounded unelevated toggle-color=primary").mark("rep_category")
-        desc = ui.textarea("What happened / what should Claude look at?", value=description) \
+        desc = ui.textarea("Description", value=description or FEEDBACK_DRAFT["text"],
+                           placeholder=FEEDBACK_PLACEHOLDER.get(category, FEEDBACK_PLACEHOLDER["bug"])) \
             .classes("w-full").props("autogrow outlined autofocus").mark("rep_text")
+        draft_bind(cat, desc)
         ui.label("Saved as ONE Markdown file (+ a JSON twin) in the 'reports' folder of the app, named "
                  "YYYY-MM-DD_HHMM_<category>.md; nothing is uploaded. It holds your text, app version and git commit, "
                  "backend and versions, OS / RAM / memory use, the open project, tab, file and map tab, your last 30 "
@@ -353,6 +389,7 @@ async def claude_report_dialog(description: str = "", category: str = "bug") -> 
         async def save():
             dlg.close()
             await save_claude_report(desc.value or "", cat.value, shot if shot_cb.value else None)
+            FEEDBACK_DRAFT.update(text="", category="bug")             # sent: the draft is done
         with ui.row().classes("w-full justify-end gap-2"):
             ui.button("Cancel", on_click=dlg.close).props("flat")
             ui.button("Save report", icon="save", on_click=save).mark("rep_save")
@@ -386,10 +423,14 @@ async def feedback_dialog() -> None:
             ui.label("Feedback").classes("text-lg font-semibold")
             ui.space()
             ui.button(icon="close", on_click=dlg.close).props("flat round dense").props('aria-label="Close"')
-        cat = ui.toggle({"bug": "Bug", "idea": "Idea", "question": "Question"}, value="bug") \
+        cat = ui.toggle({"bug": "Bug", "idea": "Idea", "question": "Question"},
+                        value=FEEDBACK_DRAFT["category"]) \
             .props("no-caps rounded unelevated toggle-color=primary").mark("fb_category")
-        desc = ui.textarea("What happened / what would help? (steps to reproduce for a bug)") \
+        desc = ui.textarea("Description", value=FEEDBACK_DRAFT["text"],
+                           placeholder=FEEDBACK_PLACEHOLDER[FEEDBACK_DRAFT["category"]]) \
             .classes("w-full").props("autogrow outlined").mark("fb_text")
+
+        draft_bind(cat, desc)
         ui.label(f"Added automatically: app {__version__}, backend {backend}, {sysi['os']}, Python {sysi['python']}, "
                  f"{sysi['ram']} RAM and the last {len(lines)} log lines with every path shortened to its file "
                  "name.").classes("text-xs ti-muted").mark("fb_info")
@@ -421,6 +462,7 @@ async def feedback_dialog() -> None:
                 return
             r = report()
             webbrowser.open(fb.github_issue_url(s.feedback.repo_url, r))
+            FEEDBACK_DRAFT.update(text="", category="bug")             # sent: the draft is done
             if shot_cb.value and shot:
                 z = fb.write_zip(logs_dir().parent / "feedback", r, shot)
                 _reveal(z)
@@ -434,6 +476,7 @@ async def feedback_dialog() -> None:
         async def for_claude():
             dlg.close()
             await save_claude_report(desc.value or "", cat.value, shot if shot_cb.value else None)
+            FEEDBACK_DRAFT.update(text="", category="bug")             # sent: the draft is done
         with ui.row().classes("w-full justify-end gap-2"):
             ui.button("Cancel", on_click=dlg.close).props("flat")
             ui.button("Save report for Claude", icon="save", on_click=for_claude).props("outline") \
@@ -658,7 +701,7 @@ def check_interrupted(p: Project) -> None:
 
 
 # ---- Settings dialog --------------------------------------------------------------------------------------
-CMAPS = ["parula", "viridis", "turbo", "jet", "gray", "hsv", "hot", "cool"]
+CMAPS = ["viridis", "turbo", "jet", "plasma", "inferno", "cividis", "gray", "parula"]     # parula: MATLAB only
 IPF_KEYS = ["ipfHKLKey", "ipfTSLKey", "ipfHSVKey", "ipfSpotKey"]
 DIRECTIONS = ["X", "Y", "Z", "build", "custom"]
 
@@ -989,7 +1032,8 @@ def _settings_body(s, status, p: Project | None) -> None:
             save()
         for w in (cms, cmk, lw, bc, width, dpi, ni, ni_c, un, fn):
             w.on_value_change(upd_style)
-        ui.label("parula is a MATLAB colour map; pymtex draws viridis instead.").classes("text-xs ti-muted")
+        ui.label("parula is a MATLAB colour map: not available in pymtex, which draws viridis instead.") \
+            .classes("text-xs ti-muted")
 
     _scale_bar_settings(s, save)
 

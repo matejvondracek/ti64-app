@@ -56,6 +56,7 @@ class LayerParams(BaseModel):
     custom_vector: tuple[float, float, float] | None = None
     ipf_keys: dict[str, IpfKeySetting] | None = None   # per phase (viewer); key / direction above override all
     clim: tuple[float, float] | None = None
+    cmap: str | None = None                   # colour map of this map (None = Settings default; fix 6.8.8)
     highlight_ni: bool = False                # not-indexed points drawn magenta (cleanup panel toggle, fix 5)
     ni_color: str | None = None               # not-indexed colour of this map (None = Settings default, fix 6.8.1)
     # prior-beta maps (fix 6.8.2 items 1, 11): untransformed alpha grey | black | white | transparent | alpha_ipf |
@@ -301,7 +302,7 @@ def _recon_spec(ctx, map_id: str, lp: LayerParams):
         spec.title = f"prior β grains, mean orientation, {key} ∥ {dl}"
         meta["keys"] = {BETA: {"key": key, "direction": d, "vector": list(vec), "direction_label": dl}}
     elif lp.kind == "recon_fit":
-        spec.values, spec.cmap = pmap["prop_recon_fit"].astype(float), style.colormap_scalar
+        spec.values, spec.cmap = pmap["prop_recon_fit"].astype(float), lp.cmap or style.colormap_scalar
         spec.clim = lp.clim or (0.0, 5.0)
         spec.colorbar_label = spec.title = "fit to Burgers OR (°)"
     else:
@@ -344,7 +345,7 @@ def layer_spec(ctx, map_id: str, lp: LayerParams):
         return spec, handle, meta, src
     fp = FigureParams(map_id=map_id, kind=lp.kind, source=lp.source, grains=lp.grains, values=lp.values,
                       phases=lp.phases, key=lp.key, direction=lp.direction, custom_vector=lp.custom_vector,
-                      ipf_keys=lp.ipf_keys, clim=lp.clim, overlays=[], ni_color=lp.ni_color)
+                      ipf_keys=lp.ipf_keys, clim=lp.clim, cmap=lp.cmap, overlays=[], ni_color=lp.ni_color)
     spec, handle, meta = figure_spec(ctx, fp)
     return spec, handle, meta, meta["source"]
 
