@@ -172,7 +172,7 @@ def test_matlab_results_have_the_pymtex_shape(monkeypatch):
     rec = {"or_quat": q, "or_used": "refined", "sweep": [], "mis_share": [1.0], "fit_quantiles": [1.0, 2.0],
            "n_noise_px": 3.0, "n_child_grains": 4.0, "n_grains_min_ecd": 5.0, "n_grains_all": 6.0}
     chk = {"dev_deg": 0.9, "refined_quat": q, "burgers_quat": q, "n_pairs_c2c": 10.0, "n_pairs_p2c": 2.0,
-           "refined_plane_xyz": [[1, 0, 0]], "refined_dir_xyz": [[0, 1, 0]], "burgers_plane_xyz": [[1, 0, 0]],
+           "refined_plane_xyz": [[0.2129, 0, 0]], "refined_dir_xyz": [[0, 1, 0]], "burgers_plane_xyz": [[1, 0, 0]],
            "burgers_dir_xyz": [[0, 1, 0]], "seconds": 1.0, "beta_added": False, "n_child_grains": 4.0,
            "n_noise_px": 3.0}
     monkeypatch.setattr(MatlabBackend, "call", lambda self, fn, *a, nargout=1: ("r1", rec) if fn == "ti64.reconstruct"
@@ -184,3 +184,4 @@ def test_matlab_results_have_the_pymtex_shape(monkeypatch):
     assert out["or_quat"] == q[0]
     c = be.check_or(h, ReconParams(sweep=[]))
     assert c["n_noise_px"] == 3 and c["refined_quat"] == q[0]
+    assert c["refined"]["plane_parent_xyz"] == [1.0, 0.0, 0.0]          # lattice units (1/c) -> unit vector

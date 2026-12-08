@@ -657,11 +657,15 @@ class MatlabBackend:
 
         def vec(k):
             return np.asarray(res[k], float).ravel().tolist()
+
+        def unit(k):          # MTEX 7.2 Miller.xyz is in lattice units (plane: 1/c); pymtex gives unit vectors
+            v = np.asarray(res[k], float).ravel()
+            return (v / np.linalg.norm(v)).tolist()
         return {"dev_deg": float(np.asarray(res["dev_deg"]).ravel()[0]), "refined_quat": vec("refined_quat"),
                 "burgers_quat": vec("burgers_quat"), "n_pairs_c2c": int(np.asarray(res["n_pairs_c2c"]).ravel()[0]),
                 "n_pairs_p2c": int(np.asarray(res["n_pairs_p2c"]).ravel()[0]),
-                "refined": {"plane_parent_xyz": vec("refined_plane_xyz"), "dir_parent_xyz": vec("refined_dir_xyz")},
-                "burgers": {"plane_parent_xyz": vec("burgers_plane_xyz"), "dir_parent_xyz": vec("burgers_dir_xyz")},
+                "refined": {"plane_parent_xyz": unit("refined_plane_xyz"), "dir_parent_xyz": unit("refined_dir_xyz")},
+                "burgers": {"plane_parent_xyz": unit("burgers_plane_xyz"), "dir_parent_xyz": unit("burgers_dir_xyz")},
                 "seconds": round(float(np.asarray(res["seconds"]).ravel()[0]), 2),
                 "beta_added": bool(np.asarray(res.get("beta_added", False)).ravel()[0]),
                 "n_child_grains": int(np.asarray(res.get("n_child_grains", 0)).ravel()[0]),
