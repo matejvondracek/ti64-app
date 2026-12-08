@@ -680,6 +680,11 @@ def summary_md(results: list[GroupResult], opts, started: dt.datetime) -> str:
 
 
 def main(argv: list[str] | None = None) -> int:
+    for s in (sys.stdout, sys.stderr):          # a console code page (cp1252) must not end the run on a test's text
+        try:
+            s.reconfigure(errors="replace")
+        except (AttributeError, ValueError):
+            pass
     d = load_defaults()
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("targets", nargs="*", help="groups (%s, all) and/or test paths / node ids" % ", ".join(GROUP_ORDER))

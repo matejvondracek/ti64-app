@@ -9,7 +9,8 @@ function [rid, res] = reconstruct(id, par)
 %   a b c d parent -> child | 'legacy' = steps recorded before fix 6.8.8: orRefine, orMaxDev (refined OR kept if
 %   <= this from Burgers), orMode ('limit'|'burgers'|'refined')),
 %   mergeMode ('single'|'progressive'), mergeThreshold, mergeStart, mergeStep, inclusionMaxSize,
-%   badFit, histMinECD, stepAngle, noiseAngle, sweep (n x 2 cell {mode, deg}), logFile ('' = none).
+%   badFit, histMinECD, stepAngle, noiseAngle, sweep (n x 2 cell {mode, deg}), logFile ('' = none),
+%   minParentECD (um, 0 = off) + minParentHost ('boundary' | 'orientation'): see mergeSmall.
 %   Stores struct(ebsd = PARENT MAP, job, parentGrains, parentEBSD, ebsdKept, childGrains, ebsdRaw, gBpre,
 %   misPre) under rid. The parent map is the loaded map with the parent EBSD on the kept pixels (removed
 %   noise filled from its parent grain, state 5, fix 6.8.2) and props ti64_parent_grain, ti64_recon_fit (deg), ti64_recon_state (codes as
@@ -71,6 +72,7 @@ doMerge(job, par, par.mergeMode, par.mergeThreshold * deg);
 job.mergeInclusions('maxSize', par.inclusionMaxSize);
 res.reconsider = isfield(par, 'reconsider') && logical(par.reconsider);
 if res.reconsider, res = reconsiderRound(job, par, res); end
+res = mergeSmall(job, par, res);
 fin = mergeMetrics(job, par, mergeIdPre, pairFull, misPre, segLen);
 
 % --- results ---
@@ -118,6 +120,69 @@ else
   steps = thr;
 end
 for st = steps, job.mergeSimilar('threshold', st); end
+end
+
+function res = mergeSmall(job, par, res)
+% Minimum reconstructed beta grain size (2026-12-08; same steps as pymtex_recon.merge_small_parents /
+% small_parent_pairs): parent grains with an ECD below par.minParentECD (um, 0 = off) are merged into a parent
+% neighbour and take its parent orientation (so the merged grain keeps the host's orientation; calcParentEBSD then
+% picks each alpha point's closest variant). Host: a neighbour that is not small itself first, then
+% par.minParentHost 'boundary' = the longest shared boundary or 'orientation' = the closest mean parent orientation
+% (ties: the longer boundary); chains of small grains end at one host (a cycle: its largest). At most 5 rounds.
+minECD = 0; if isfield(par, 'minParentECD'), minECD = double(par.minParentECD); end
+host = 'boundary'; if isfield(par, 'minParentHost'), host = char(par.minParentHost); end
+res.min_parent_ecd_um = minECD; res.min_parent_host = host;
+res.small_merged_grains = 0; res.small_merged_area_um2 = 0;
+if minECD <= 0, return; end
+for rnd = 1:5
+  g = job.grains;
+  A = area(g); E = 2 * sqrt(A / pi);
+  isP = g.phaseId == job.parentPhaseId;
+  small = isP & E < minECD;
+  if ~any(small), break; end
+  gB = g.boundary;
+  ids = gB.grainId; L = gB.segLength;
+  ok = all(ids > 0, 2) & ids(:, 1) ~= ids(:, 2);
+  if ~any(ok), break; end
+  [u, ~, k] = unique(sort(ids(ok, :), 2), 'rows');
+  Lu = accumarray(k, L(ok));
+  ind = reshape(g.id2ind(u), [], 2);
+  S = [ind(:, 1); ind(:, 2)]; H = [ind(:, 2); ind(:, 1)]; LL = [Lu; Lu];
+  keep = small(S) & isP(H);
+  S = S(keep); H = H(keep); LL = LL(keep);
+  if isempty(S), break; end
+  m = zeros(size(S));
+  if strcmp(host, 'orientation')
+    posP = zeros(numel(isP), 1); posP(isP) = 1:nnz(isP);
+    mo = g(isP).meanOrientation;
+    m = angle(mo(posP(S)), mo(posP(H))) / degree;
+  end
+  srt = sortrows([S, double(small(H)), m(:), -LL(:), H]);
+  [Su, first] = unique(srt(:, 1), 'first');
+  hostOf = zeros(numel(isP), 1); hostOf(Su) = srt(first, 5);
+  sInd = []; rInd = [];
+  for s = Su(:)'
+    seen = s; r = hostOf(s);
+    while hostOf(r) > 0 && ~any(seen == r)
+      seen(end + 1) = r; %#ok<AGROW>
+      r = hostOf(r);
+    end
+    if any(seen == r)                                % a cycle of small grains: its largest
+      cyc = seen(find(seen == r, 1):end);
+      [~, kmax] = max(A(cyc)); r = cyc(kmax);
+    end
+    if r ~= s, sInd(end + 1) = s; rInd(end + 1) = r; end %#ok<AGROW>
+  end
+  if isempty(sInd), break; end
+  g.prop.meanRotation(sInd) = g.prop.meanRotation(rInd);   % the host's orientation: the merge keeps it
+  n = double(max(g.id));
+  M = sparse(double(g.id(sInd)), double(g.id(rInd)), 1, n, n);
+  [gm, parentId] = merge(g, M + M');
+  job.grains = gm;
+  job.mergeId = parentId(job.mergeId);
+  res.small_merged_grains = res.small_merged_grains + numel(sInd);
+  res.small_merged_area_um2 = res.small_merged_area_um2 + sum(A(sInd));
+end
 end
 
 function res = reconsiderRound(job, par, res)

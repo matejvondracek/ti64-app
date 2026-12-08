@@ -1545,3 +1545,17 @@ legend can be left out of an export.
 
 Data folder: G:\SEM_data restored on 2026-12-07 with JU02, JU04-JU07, JU09; tests loop over every sample folder
 found (conftest.data_samples) and take the reference results from <data_dir>/reference/JU (conftest.reference_file).
+
+## D47 (2026-12-08) Minimum reconstructed beta grain size
+
+Asked by the user: an option to merge small reconstructed beta grains (e.g. < 10 um ECD) into a neighbour, off by
+default (minParentECD = 0) so existing steps and the JU02 reference numbers are unchanged. After mergeInclusions and
+the optional second vote, every parent grain with ECD = 2 sqrt(A/pi) below the size is merged into a parent neighbour:
+minParentHost 'boundary' (longest shared boundary, default) or 'orientation' (smallest misorientation between the mean
+parent orientations; ties: longer boundary). A neighbour that is not small itself is preferred; chains of small grains
+end at one host (a cycle of small grains: its largest member); up to 5 rounds. The small grain first gets the host's
+mean parent orientation, so the merge (a relabelling that averages orientations) keeps the host's orientation exactly;
+calcParentEBSD then gives each alpha point the closest variant of it, so the fit map shows points that do not fit.
+Small grains touching no other parent grain (only untransformed alpha / the map edge) stay. The merge sweep is not
+affected. Results: small_merged_grains, small_merged_area_um2. JU02 1000x1000 crop, pymtex, 10 um by orientation:
+288 grains (577 um2) merged, 18 beta grains left (15 >= 5 um).

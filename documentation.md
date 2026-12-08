@@ -590,6 +590,12 @@ followed by their default values.
    is typical ([Yang et al. 2025](https://doi.org/10.1016/j.ijlmm.2025.07.009)).
 7. **Second vote** (off by default). With **reconsider left-over grains** switched on, α grains that are still
    untransformed get another vote from their neighbours (with its own **threshold**, default 2.5°).
+   **Minimum β grain size** (off by default). With **merge β grains < [µm]** above 0, every reconstructed β grain
+   whose equivalent circle diameter is smaller is merged into a neighbouring β grain and takes its orientation; its α
+   points then get the closest α variant of that orientation, and the fit map shows how well they fit. **neighbour
+   by** chooses which neighbour: **boundary** (the one sharing the longest boundary, default) or
+   **orientation** (the one with the closest β orientation). A neighbour that is large enough itself is always
+   preferred; a small grain that touches no other β grain stays. **Results** lists how many grains were merged.
 8. **Parent map.** Every point receives the orientation of its parent grain and a **fit**: the misorientation between
    the measured α orientation and the nearest ideal variant of its parent. Points that were removed as noise in step 1
    take the parent grain they lie in. A map without a β phase gets one added, with a lattice parameter of 3.32 Å
@@ -625,7 +631,7 @@ Parameter names as recorded in the project's steps: `cleanAngle` 3, `noiseMaxInd
 `orCheckDev` its deviation; steps recorded before the explicit choice keep `orRefine` / `orMode` / `orMaxDev` and
 replay with them), `mergeMode` single,
 `mergeThreshold` 3, `mergeStart` 1, `mergeStep` 0.5, `inclusionMaxSize` 5, `reconsider` false,
-`reconsiderThreshold` 2.5, `betaLattice` 3.32; graph method `graphThreshold` 2, `graphTolerance` 1.5,
+`reconsiderThreshold` 2.5, `minParentECD` 0 (µm, off), `minParentHost` boundary, `betaLattice` 3.32; graph method `graphThreshold` 2, `graphTolerance` 1.5,
 `graphInflation` 1.6.
 
 | Step | MTEX (MATLAB) | pymtex | Notes |
@@ -638,6 +644,7 @@ replay with them), `mergeMode` single,
 | Graph method | `job.calcGraph('threshold', 2*degree, 'tolerance', 1.5*degree)`; `job.clusterGraph('inflationPower', 1.6)`; `job.calcParentFromGraph`; `job.calcGBVotes('p2c', 'threshold', 2*degree, 'tolerance', 1.5*degree)`; `job.calcParentFromVote('minProb', 0)` | same; `calcGBVotes(p2c=True, threshold=…, tol=…)` | |
 | Merging | `job.mergeSimilar('threshold', t)` once, or for t = 1:0.5:3 (progressive); `job.mergeInclusions('maxSize', 5)` | same methods | the sweep restores the state before merging for each setting |
 | Second vote | `job.calcGBVotes('p2c', 'threshold', 2.5*degree, 'tolerance', 1*degree)`; `job.calcParentFromVote`; merge again | same | |
+| Minimum β grain size | `ECD = 2*sqrt(area(job.grains)/pi)`; host from `job.grains.boundary` (`grainId`, summed `segLength`) or `angle(meanOrientation)`; host orientation copied into `grains.prop.meanRotation`; `[job.grains, parentId] = merge(job.grains, M)`, `job.mergeId = parentId(job.mergeId)`; up to 5 rounds | same with `grains.merge(pairs=…)` | after the second vote; the merge sweep is unaffected |
 | Parent map, fit | `pe = job.calcParentEBSD`; `pe.fit`; areas `area(job.parentGrains)`, ECD = 2√(A/π); reconstructed fraction from `job.isTransformed` | same; fit from `pe.prop["fit"]` | |
 | Variants, packets | — | — | computed in numpy from the child and parent orientations, the same for both engines: MTEX's packet numbering assumes steel |
 </details>

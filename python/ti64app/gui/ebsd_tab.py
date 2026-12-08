@@ -2146,6 +2146,14 @@ def ebsd_page() -> None:
                     sr.num("mergeThreshold", "merge threshold [°]", g(lr, "mergeThreshold", default=3.0), step=0.5,
                            min=0)
                 sr.num("inclusionMaxSize", "inclusions < [px]", g(lr, "inclusionMaxSize", default=5), step=1, min=0)
+                # minimum reconstructed beta grain size (2026-12-08): smaller beta grains merged into a neighbour
+                with ui.row().classes("w-full no-wrap gap-2 items-end"):
+                    sr.num("minParentECD", "merge β grains < [µm]", g(lr, "minParentECD", default=0.0), step=1,
+                           min=0)
+                    sr.select("minParentHost", ["boundary", "orientation"],
+                              g(lr, "minParentHost", default="boundary"), "neighbour by") \
+                        .bind_visibility_from(sr.fields["minParentECD"], "value",
+                                              backward=lambda v: bool(v and v > 0))
                 # fix 6.8.2 item 2: optional second voting round for the grains left untransformed
                 with ui.row().classes("w-full no-wrap gap-2 items-end"):
                     sr.check("reconsider", "reconsider left-over grains", bool(g(lr, "reconsider", default=False))).classes("grow")
@@ -2234,7 +2242,8 @@ def ebsd_page() -> None:
                     d = {"method": sr.v("method"), "segAngle": sr.v("segAngle"), "orChoice": or_choice(),
                          "mergeMode": sr.v("mergeMode"),
                          "mergeThreshold": sr.v("mergeThreshold"), "inclusionMaxSize": int(sr.v("inclusionMaxSize") or 0),
-                         "reconsider": bool(sr.v("reconsider")), "reconsiderThreshold": sr.v("reconsiderThreshold") or 2.5}
+                         "reconsider": bool(sr.v("reconsider")), "reconsiderThreshold": sr.v("reconsiderThreshold") or 2.5,
+                         "minParentECD": float(sr.v("minParentECD") or 0), "minParentHost": sr.v("minParentHost")}
                     if sr.v("method") == "variantGraph":
                         d.update(vgThreshold=sr.v("threshold"), vgTolerance=sr.v("tolerance"))
                     else:
@@ -2999,7 +3008,8 @@ def ebsd_page() -> None:
                 "tolerance": r_.vgTolerance if vg_ else r_.graphTolerance, "segAngle": r_.segAngle,
                 "mergeMode": r_.mergeMode,
                 "mergeThreshold": r_.mergeThreshold, "inclusionMaxSize": r_.inclusionMaxSize,
-                "reconsider": r_.reconsider, "reconsiderThreshold": r_.reconsiderThreshold}
+                "reconsider": r_.reconsider, "reconsiderThreshold": r_.reconsiderThreshold,
+                "minParentECD": r_.minParentECD, "minParentHost": r_.minParentHost}
     sr.track(p, lambda: service.latest_step(p, ("recon.run",), map_id=st["map"]), recon_rec)
 
     def gs_step():
@@ -3303,6 +3313,10 @@ def recon_state_rows(s: dict) -> list[tuple[str, str]]:
         rows.append(("second voting round", f"{s.get('reconsider_grains', 0)} grains / {s.get('reconsider_px', 0):,} px "
                                             f"got a parent; child grains {s.get('reconsider_child_grains_before')} -> "
                                             f"{s.get('reconsider_child_grains_after')}"))
+    if s.get("min_parent_ecd_um"):
+        rows.append((f"β grains < {s['min_parent_ecd_um']:g} µm merged",
+                     f"{s.get('small_merged_grains', 0)} grains ({s.get('small_merged_area_um2', 0):,.0f} µm²) into "
+                     f"the neighbour by {s.get('min_parent_host', 'boundary')}"))
     return rows
 
 

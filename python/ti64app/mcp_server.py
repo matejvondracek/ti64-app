@@ -719,7 +719,9 @@ def reconstruct_beta(project: str, map_id: str, params: ReconParams | None = Non
     doi:10.1016/j.mtla.2022.101399) of the LOADED map (or `source` = a cleanup step). params (deg): method
     variantGraph, vgThreshold 5, vgTolerance 1.5, vgNumIter 3, vgInflation 1.05, segAngle 1.5, cleanAngle 3,
     mergeMode 'single' | 'progressive', mergeThreshold 3, inclusionMaxSize 5, histMinECD 5 um, reconsider false
-    (second voting round for untransformed alpha, reconsiderThreshold 2.5). or_choice: the orientation relationship,
+    (second voting round for untransformed alpha, reconsiderThreshold 2.5), minParentECD 0 um (off; beta grains with a
+    smaller ECD are merged into a parent neighbour, minParentHost 'boundary' = longest shared boundary | 'orientation'
+    = closest beta orientation; result small_merged_grains). or_choice: the orientation relationship,
     'burgers' (default, ideal Burgers) or 'refined' = the refined OR of the map's CURRENT check_or_refinement (run it
     first; an outdated check falls back to Burgers). A refined OR more than 5 deg from Burgers is refused unless
     refined_above_5deg_confirmed=true: report the angle and ask the user first. Returns OR used / deviation, grains,

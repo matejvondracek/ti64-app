@@ -213,7 +213,8 @@ class ReconRunParams(BaseModel):
 SUMMARY_KEYS = ("or_dev_deg", "or_used", "or_quat", "n_noise_px", "n_child_grains", "n_grains_min_ecd", "n_grains_all",
                 "rec_frac", "mean_fit_deg", "bad_fit_frac", "ecd_aw_um", "bridged_pct", "split_pct",
                 "fit_quantiles", "mis_share", "sweep", "beta_added", "reconsider", "reconsider_grains", "reconsider_px",
-                "reconsider_lost_grains", "reconsider_child_grains_before", "reconsider_child_grains_after")
+                "reconsider_lost_grains", "reconsider_child_grains_before", "reconsider_child_grains_after",
+                "min_parent_ecd_um", "min_parent_host", "small_merged_grains", "small_merged_area_um2")
 
 
 def stats_grain_ids(pmap: dict) -> np.ndarray:

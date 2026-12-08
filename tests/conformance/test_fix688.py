@@ -100,3 +100,17 @@ def test_reconstruct_with_the_chosen_or(crop1000, pymtex_check, choice):
         assert a["or_dev_deg"] == pytest.approx(b["or_dev_deg"], abs=0.01)
         assert _quat_angle(a["or_quat"], b["or_quat"]) < 0.05
     assert abs(a["n_grains_min_ecd"] - b["n_grains_min_ecd"]) <= max(2, 0.1 * b["n_grains_min_ecd"])
+
+
+@pytest.mark.parametrize("host", ["boundary", "orientation"])
+def test_minimum_beta_grain_size_both_backends(crop1000, host):
+    """minParentECD 10 um (2026-12-08): both backends merge the small beta grains into a neighbour (by boundary or by
+    orientation); merged-grain and grain counts within max(3, 15 %), the same reconstructed fraction within 0.002."""
+    rp = ReconParams(sweep=[], minParentECD=10.0, minParentHost=host)
+    a = _reconstruct("pymtex", crop1000, rp)
+    b = _reconstruct("matlab", crop1000, rp)
+    assert a["min_parent_host"] == b["min_parent_host"] == host
+    assert a["small_merged_grains"] > 0 and b["small_merged_grains"] > 0
+    for k in ("small_merged_grains", "n_grains_all"):
+        assert abs(a[k] - b[k]) <= max(3, 0.15 * max(a[k], b[k])), (k, a[k], b[k])
+    assert abs(a["rec_frac"] - b["rec_frac"]) < 0.002

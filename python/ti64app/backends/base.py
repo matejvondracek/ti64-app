@@ -664,6 +664,11 @@ class ReconParams(BaseModel):
     # 'refined' (orQuat = the checked OR, parent -> child quaternion a b c d; orCheck = that check step, orCheckDev =
     # its deviation from Burgers in deg). 'legacy' = steps recorded before this choice existed: they replay with
     # orRefine / orMode / orMaxDev as recorded (refined in the run, used if within orMaxDev).
+    # 2026-12-08: reconstructed beta grains with an ECD below minParentECD (um) are merged into a parent neighbour and
+    # take its orientation; 0 = off (default: results as before). minParentHost: 'boundary' = the neighbour with the
+    # longest shared boundary, 'orientation' = the one with the closest mean parent orientation
+    minParentECD: float = Field(0.0, ge=0)
+    minParentHost: Literal["boundary", "orientation"] = "boundary"
     orChoice: Literal["burgers", "refined", "legacy"] = "burgers"
     orQuat: list[float] | None = None
     orCheck: str | None = None

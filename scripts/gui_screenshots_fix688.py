@@ -155,6 +155,32 @@ def flow(r: Run, page, base: str, work: Path) -> None:
         r.shot("scratch_repair_only_damaged_ci_limit")
     r.step("OR box", or_box)
 
+    # ---- minimum reconstructed beta grain size (2026-12-08) -------------------------------------------------------
+    def min_ecd():
+        section("recon", "recon_minParentECD")
+        mark(page, "recon_minParentECD").scroll_into_view_if_needed()
+        page.wait_for_timeout(400)
+        r.shot("recon_min_beta_grain_size_off")
+        inp(page, "recon_minParentECD").fill("10")
+        page.wait_for_timeout(800)
+        mark(page, "recon_minParentHost").click()
+        page.locator(".q-menu .q-item", has_text="orientation").first.click()
+        page.wait_for_timeout(600)
+        mark(page, "recon_minParentECD").scroll_into_view_if_needed()
+        r.shot("recon_min_beta_grain_size_10um_by_orientation")
+        mark(page, "run_recon").click()
+        page.locator(".q-notification", has_text=" done (").first.wait_for(timeout=900_000)
+        wait_idle(page, 3000)
+        r.shot("recon_applied_with_min_size")
+        page.get_by_text("Results", exact=True).first.click()
+        wait_idle(page, 2500)
+        page.get_by_text("merged", exact=False).first.scroll_into_view_if_needed()
+        page.wait_for_timeout(9000)                           # the notifications have gone
+        r.shot("results_beta_grains_merged_row")
+        page.get_by_text("Map", exact=True).first.click()
+        page.wait_for_timeout(1000)
+    r.step("minimum beta grain size", min_ecd)
+
     # ---- item 10: Style button + menu + dialog, colour map, export -----------------------------------------------
     def style():
         kind("KAM")
