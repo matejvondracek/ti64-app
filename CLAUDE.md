@@ -203,6 +203,10 @@ Claude Code runs inside a Sandboxie box ("Blackwall"), started in auto mode. Ins
   Show screenshots of every changed screen, taken this way.
   Run tests only with scripts/run_tests.py. Unfinished or out-of-memory tests are retried automatically
   (up to 5 attempts) before reporting; a round is only done when every test has finished.
+  If a test run runs out of memory or is stopped for low memory (by the runner, by Claude Code or by the system),
+  run the tests it had not finished ONE BY ONE (one scripts/run_tests.py call per test, e.g.
+  `scripts/run_tests.py "tests/x.py::test_y[param]"`), waiting for each to finish. Make at least 2 such
+  one-by-one attempts per test before giving up, and name every test that still did not finish.
 - MATLAB tests run only OUTSIDE the box, by the user. Every test that can start the MATLAB engine has the
   matlab marker; tests/conftest.py fails any unmarked test that tries to start it, and skips the matlab
   group in the box ("MATLAB not available in the box - run outside"). `--find-matlab-tests` (pytest
