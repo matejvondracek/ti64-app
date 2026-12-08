@@ -158,3 +158,29 @@ def test_missing_map_file_is_a_friendly_error(project, tmp_path, crop300_ju02):
     with pytest.raises(service.MapFileMissing, match="Find missing") as ei:
         service.apply(project, "ebsd.load", {"map_id": MID})
     assert ei.value.map_id == MID
+
+
+def test_matlab_results_have_the_pymtex_shape(monkeypatch):
+    """MATLAB returns the OR quaternion as 1x4 and checkOR's n_noise_px: both reach Python like pymtex's (MATLAB run
+    2026-12-08: nested or_quat broke the OR comparison and compare_backends)."""
+    from ti64app.backends.base import ReconParams
+    from ti64app.backends.matlab_backend import MatlabBackend
+
+    be = MatlabBackend.__new__(MatlabBackend)
+    monkeypatch.setattr(MatlabBackend, "_num", staticmethod(lambda a: a))
+    q = [[0.88, -0.11, 0.36, 0.28]]
+    rec = {"or_quat": q, "or_used": "refined", "sweep": [], "mis_share": [1.0], "fit_quantiles": [1.0, 2.0],
+           "n_noise_px": 3.0, "n_child_grains": 4.0, "n_grains_min_ecd": 5.0, "n_grains_all": 6.0}
+    chk = {"dev_deg": 0.9, "refined_quat": q, "burgers_quat": q, "n_pairs_c2c": 10.0, "n_pairs_p2c": 2.0,
+           "refined_plane_xyz": [[1, 0, 0]], "refined_dir_xyz": [[0, 1, 0]], "burgers_plane_xyz": [[1, 0, 0]],
+           "burgers_dir_xyz": [[0, 1, 0]], "seconds": 1.0, "beta_added": False, "n_child_grains": 4.0,
+           "n_noise_px": 3.0}
+    monkeypatch.setattr(MatlabBackend, "call", lambda self, fn, *a, nargout=1: ("r1", rec) if fn == "ti64.reconstruct"
+                        else chk)
+    from ti64app.backends.base import EBSDHandle
+
+    h = EBSDHandle("matlab", "h1", 10)
+    _rh, out = be.reconstruct(h, ReconParams(sweep=[]))
+    assert out["or_quat"] == q[0]
+    c = be.check_or(h, ReconParams(sweep=[]))
+    assert c["n_noise_px"] == 3 and c["refined_quat"] == q[0]

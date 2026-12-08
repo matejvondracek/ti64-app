@@ -619,6 +619,8 @@ class MatlabBackend:
         out["sweep"] = np.asarray(res["sweep"], float).reshape(-1, 4).tolist()
         out["mis_share"] = np.asarray(res["mis_share"], float).ravel().tolist()
         out["fit_quantiles"] = np.asarray(res["fit_quantiles"], float).ravel().tolist()
+        if "or_quat" in out:                                # 1x4 in MATLAB: a flat quaternion as in pymtex
+            out["or_quat"] = np.asarray(res["or_quat"], float).ravel().tolist()
         for k in ("n_noise_px", "n_child_grains", "n_grains_min_ecd", "n_grains_all"):
             out[k] = int(out[k])
         out["beta_added"] = bool(out.get("beta_added", False))
@@ -662,7 +664,8 @@ class MatlabBackend:
                 "burgers": {"plane_parent_xyz": vec("burgers_plane_xyz"), "dir_parent_xyz": vec("burgers_dir_xyz")},
                 "seconds": round(float(np.asarray(res["seconds"]).ravel()[0]), 2),
                 "beta_added": bool(np.asarray(res.get("beta_added", False)).ravel()[0]),
-                "n_child_grains": int(np.asarray(res.get("n_child_grains", 0)).ravel()[0])}
+                "n_child_grains": int(np.asarray(res.get("n_child_grains", 0)).ravel()[0]),
+                "n_noise_px": int(np.asarray(res.get("n_noise_px", 0)).ravel()[0])}
 
     def get_recon(self, handle: EBSDHandle) -> ReconData:
         d = self._h5("ti64.exportRecon", handle.id)

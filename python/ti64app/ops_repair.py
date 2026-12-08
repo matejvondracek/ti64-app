@@ -519,7 +519,8 @@ def _recon_or(ctx: OpContext, rs) -> list[float] | None:
     except (KeyError, OSError, ValueError):
         return None
     q = sm.get("or_quat")
-    return [float(v) for v in q] if sm.get("or_used") == "refined" and q else None
+    # flattened: reconstructions recorded by MATLAB before fix 6.8.8 stored it as [[a, b, c, d]]
+    return [float(v) for v in np.asarray(q, float).ravel()] if sm.get("or_used") == "refined" and q else None
 
 
 def _exists(ctx: OpContext, step_id: str | None) -> bool:

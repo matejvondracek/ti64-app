@@ -67,4 +67,7 @@ def test_figure_export_crop_and_scale_bar_same_in_both_backends(both, style, dpi
         crops.append(im[y + 2:y + bar.height - 2, x + 2:x + bar.width - 2].astype(int))
         ref = np.asarray(bar.convert("RGB"))[2:-2, 2:-2].astype(int)
         assert np.abs(crops[-1] - ref).mean() < 1.0             # exactly the legends.item_image picture
-    assert crops[0].shape == crops[1].shape and np.abs(crops[0] - crops[1]).mean() < 1.0
+    # the images may differ by 1 px in size (above), so the bar drawn at that size may too: compare the common area
+    assert all(abs(s0 - s1) <= 1 for s0, s1 in zip(crops[0].shape, crops[1].shape))
+    h, w = min(crops[0].shape[0], crops[1].shape[0]), min(crops[0].shape[1], crops[1].shape[1])
+    assert np.abs(crops[0][:h, :w] - crops[1][:h, :w]).mean() < 1.0
