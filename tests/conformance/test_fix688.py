@@ -5,13 +5,17 @@ explicit OR choice of the reconstruction.
       differ slightly, e.g. 0.82 vs 1.02 deg on JU02), the same number of alpha/alpha pairs within 10 %, the report
       has the same keys; orChoice 'refined' with pymtex's refined quaternion gives the same grain count in both within
       max(2, 10 %), and 'burgers' reports or_used 'burgers' without a deviation (NaN) in both.
+
+Memory (MATLAB runs of 2026-12-08: the first attempt was stopped below 1 GB free in the refined test, peak 9.1 GB):
+pymtex's check runs once per module; every map is released in `finally`, and between the backends _free() collects
+garbage and quits a MATLAB engine that grew beyond 2.5 GB or when less than 4 GB RAM is free (conftest.module_cleanup).
 """
 from __future__ import annotations
 
 import numpy as np
 import pytest
 
-from tests.conftest import CROPS, _one
+from tests.conftest import CROPS, _one, module_cleanup
 from ti64app.backends import get_backend
 from ti64app.backends.base import LoadParams, ReconParams
 
@@ -30,18 +34,48 @@ def _be(name):
     return be
 
 
+def _free(next_uses_matlab: bool = True) -> None:
+    why = module_cleanup(next_uses_matlab=next_uses_matlab)
+    if why:
+        print(f"\n[memory] test_fix688: {why}", flush=True)
+
+
+def _check(name, crop) -> dict:
+    be = _be(name)
+    h = be.load_ebsd(LoadParams(file=crop, input_state="oim_cleaned"))
+    try:
+        return be.check_or(h, ReconParams(sweep=[]))
+    finally:
+        be.release(h)
+        _free()
+
+
+def _reconstruct(name, crop, rp) -> dict:
+    be = _be(name)
+    h = be.load_ebsd(LoadParams(file=crop, input_state="oim_cleaned"))
+    rh = None
+    try:
+        rh, res = be.reconstruct(h, rp)
+        return res
+    finally:
+        if rh is not None:
+            be.release(rh)
+        be.release(h)
+        _free()
+
+
+@pytest.fixture(scope="module")
+def pymtex_check(crop1000):
+    """pymtex's OR check of the crop, once per module (also gives the refined quaternion for the reconstruction)."""
+    return _check("pymtex", crop1000)
+
+
 def _quat_angle(a, b) -> float:
     return float(np.degrees(2 * np.arccos(min(1.0, abs(float(np.dot(np.asarray(a), np.asarray(b))))))))
 
 
-def test_check_or_both_backends(crop1000):
-    out = {}
-    for name in ("pymtex", "matlab"):
-        be = _be(name)
-        h = be.load_ebsd(LoadParams(file=crop1000, input_state="oim_cleaned"))
-        out[name] = be.check_or(h, ReconParams(sweep=[]))
-        be.release(h)
-    a, b = out["pymtex"], out["matlab"]
+def test_check_or_both_backends(crop1000, pymtex_check):
+    a, b = pymtex_check, _check("matlab", crop1000)
     assert set(a) >= {"dev_deg", "refined_quat", "burgers_quat", "n_pairs_c2c", "n_pairs_p2c", "refined", "burgers"}
     assert set(b) >= set(a) - {"beta_added", "n_child_grains"}
     assert 0 < a["dev_deg"] < 2 and 0 < b["dev_deg"] < 2
@@ -54,20 +88,11 @@ def test_check_or_both_backends(crop1000):
 
 
 @pytest.mark.parametrize("choice", ["burgers", "refined"])
-def test_reconstruct_with_the_chosen_or(crop1000, choice):
-    pa = _be("pymtex")
-    h = pa.load_ebsd(LoadParams(file=crop1000, input_state="oim_cleaned"))
-    q = pa.check_or(h, ReconParams(sweep=[]))["refined_quat"] if choice == "refined" else None
-    pa.release(h)
+def test_reconstruct_with_the_chosen_or(crop1000, pymtex_check, choice):
+    q = pymtex_check["refined_quat"] if choice == "refined" else None
     rp = ReconParams(sweep=[], orChoice=choice, orQuat=q)
-    res = {}
-    for name in ("pymtex", "matlab"):
-        be = _be(name)
-        h = be.load_ebsd(LoadParams(file=crop1000, input_state="oim_cleaned"))
-        rh, res[name] = be.reconstruct(h, rp)
-        be.release(rh)
-        be.release(h)
-    a, b = res["pymtex"], res["matlab"]
+    a = _reconstruct("pymtex", crop1000, rp)
+    b = _reconstruct("matlab", crop1000, rp)
     assert a["or_used"] == b["or_used"] == choice
     if choice == "burgers":
         assert not (a["or_dev_deg"] > 1e-6) and not (b["or_dev_deg"] > 1e-6)     # NaN: no refinement ran
