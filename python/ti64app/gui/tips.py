@@ -176,7 +176,9 @@ TIPS: dict[str, str] = {
 
 
 ROI_HELP = ("ROI = region of interest: an area drawn on the map; analyses can run on the whole map or only inside "
-            "it. Draw one with 'ROI ▭' or 'ROI polygon' in the 'tool' list of the map toolbar.")
+            "it. Draw one with 'ROI ▭' or 'ROI polygon' in the 'tool' list of the map toolbar; it ends at the map "
+            "edges and snaps onto an edge you draw close to. To change a rectangle, click it with 'pan / zoom' and "
+            "drag its handles, or type x, y, width and height under it in 'Annotations and ROIs'.")
 TIPS.update({
     "roi": ROI_HELP,
     "tex_roi": ROI_HELP + " Choose which ROI the texture / elastic properties use.",

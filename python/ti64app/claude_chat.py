@@ -95,7 +95,8 @@ then apply. save_report: only after the user agreed; show them the description.
 - Orientation relationship: reconstructions use ideal Burgers unless the user chooses the refined OR. \
 check_or_refinement refines it and returns dev_deg: always tell the user that angle (and that it is the value of the \
 backend used). Use or_choice='refined' only when the user asked for it; above 5 deg it is not recommended: say so and \
-ask before passing refined_above_5deg_confirmed=true.
+ask before passing refined_above_5deg_confirmed=true. If the report says failed=true, tell the user "OR refinement \
+failed - Burgers kept" with fail_reason; the refined OR cannot be used then.
 - Units: um, deg, MPa. Long steps on full maps take 10 s - 3 min; say so before starting them.
 - Keep answers short and concrete; give numbers with units and the step id they come from."""
 

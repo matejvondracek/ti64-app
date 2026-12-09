@@ -188,6 +188,7 @@ Claude Code runs inside a Sandboxie box ("Blackwall"), started in auto mode. Ins
 
 ## Working rules
 - Plan first, then implement; small commits per feature with tests (pytest; matlab.unittest for +ti64).
+- Push after every commit (`git push origin master`). If a push fails, say so at the end of the round.
 - Build each core feature in pymtex first, then in MATLAB, then pass the conformance test.
 - After each feature, run it on the real maps in data/test/ and save a PNG for visual check (in projects/).
 - When I mention a report, first read the newest file(s) in reports/ (git-ignored, written by the app).

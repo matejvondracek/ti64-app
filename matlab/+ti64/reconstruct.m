@@ -205,6 +205,14 @@ for rnd = 1:nr
   res.([pre '_merged_grains']) = res.([pre '_merged_grains']) + numel(sInd);
   res.([pre '_merged_area_um2']) = res.([pre '_merged_area_um2']) + sum(A(sInd));
 end
+if child        % fix 6.8.9 item 3: what is left and why (below the limit = no beta neighbour to join)
+  g = job.grains;
+  c = g.phaseId(:) == job.childPhaseId;
+  A = area(g); lim = false(size(c));
+  if minECD > 0, lim = lim | 2 * sqrt(A(:) / pi) < minECD; end
+  if minPx > 0, lim = lim | g.grainSize(:) < minPx; end
+  res.child_left_small = nnz(c & lim); res.child_left_large = nnz(c & ~lim);
+end
 end
 
 function res = reconsiderRound(job, par, res)

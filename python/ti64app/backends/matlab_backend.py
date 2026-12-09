@@ -33,7 +33,7 @@ import numpy as np
 from .. import __version__
 from ..settings import REPO_ROOT, load_settings, logs_dir
 from .base import (BackendFeatureUnavailable, BackendUnavailable, ChartSpec, CleanupParams, ColonyParams, CleanupReport, EBSDData, EBSDHandle,
-                   EngineRestarted, GrainParams, GrainsData, GrainsHandle, LoadParams, MapParams, ReconData,
+                   EngineRestarted, GrainParams, GrainsData, GrainsHandle, LoadParams, MapParams, OR_MISFIT_KEYS, ReconData,
                    RenderSpec, solid_legend)
 
 MATLAB_DIR = REPO_ROOT / "matlab"
@@ -627,7 +627,7 @@ class MatlabBackend:
         out["reconsider"] = bool(out.get("reconsider", False))          # second voting round (fix 6.8.2 item 2)
         for k in ("reconsider_grains", "reconsider_px", "reconsider_lost_grains", "reconsider_child_grains_before",
                   "reconsider_child_grains_after", "small_merged_grains", "child_merged_grains", "min_parent_px",
-                  "min_child_px"):
+                  "min_child_px", "child_left_small", "child_left_large"):
             if k in out:
                 out[k] = int(out[k])
         return EBSDHandle(self.name, str(rid), handle.n_points), out
@@ -670,7 +670,8 @@ class MatlabBackend:
                 "seconds": round(float(np.asarray(res["seconds"]).ravel()[0]), 2),
                 "beta_added": bool(np.asarray(res.get("beta_added", False)).ravel()[0]),
                 "n_child_grains": int(np.asarray(res.get("n_child_grains", 0)).ravel()[0]),
-                "n_noise_px": int(np.asarray(res.get("n_noise_px", 0)).ravel()[0])}
+                "n_noise_px": int(np.asarray(res.get("n_noise_px", 0)).ravel()[0]),
+                **{k: float(np.asarray(res[k]).ravel()[0]) for k in OR_MISFIT_KEYS if k in res}}
 
     def get_recon(self, handle: EBSDHandle) -> ReconData:
         d = self._h5("ti64.exportRecon", handle.id)

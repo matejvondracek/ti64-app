@@ -310,6 +310,13 @@ regions of interest (rectangles or polygons). Annotations are recorded and can b
 can limit the texture, the elastic results and exports to a region, and **Crop** makes a new map from the points
 inside an ROI (with their original coordinates).
 
+An ROI always lies on the map: a rectangle drawn past an edge ends at that edge, and an edge drawn within a few
+screen pixels of the map edge snaps onto it. To change an ROI rectangle afterwards, choose **pan / zoom** in the
+**tool** list and click the rectangle: drag a corner or edge handle to resize it, or the round handle in the middle to
+move it; click beside it to finish. In **Annotations and ROIs** every ROI rectangle also has **x**, **y** (top-left
+corner), **width** and **height** in µm: type the values and click ✓. Every change is a step in the History panel and
+can be undone.
+
 The section **Compare with an OIM image** checks the orientation of the map: **Choose image and compare…** looks for
 the map in an image exported from OIM Analysis, tries all 8 flips and rotations and shows the best match side by side.
 
@@ -388,7 +395,8 @@ the map with **Export again**, which repeats an export with exactly the same set
 `<name>[_repaired]_<KIND>[_GB][_ROI-<roi>|_crop][_<range>][_scale|_scale_directions][_colourbar][_legend][_annotations][_<resolution>]`.
 For example, `JU02_microstructure_IPF_GB_scale_8x_resolution.png` is the IPF map of JU02 with grain boundaries and a
 scale bar at 8× resolution; `JU02_KAM_scale_colourbar_native_resolution.png` is a KAM map with a scale bar and its
-colour bar. Under **Include** each placed legend (colour bar, IPF key) can be left out of the export. Every export also writes a small description file (JSON) with all its settings into the
+colour bar. The ROI part is `_ROI-<name>`, or just the name when it already starts with "ROI" (an ROI called ROI1
+gives `_ROI1`, one called crack gives `_ROI-crack`). Under **Include** each placed legend (colour bar, IPF key) can be left out of the export. Every export also writes a small description file (JSON) with all its settings into the
 project and adds a line to the project's export log, which is what **Export again** uses.
 
 **How the pictures are made.** In a pixel export (native, 2×–8×, exact size), every measurement gets the colour the
@@ -564,14 +572,17 @@ followed by their default values.
    different variants and make the parent orientations less certain.
 3. **Orientation relationship (OR).** The reconstruction uses the ideal Burgers relationship
    ({110}β ∥ (0001)α, ⟨111⟩β ∥ ⟨11-20⟩α) unless you decide otherwise. **Check OR refinement** (box **Orientation
-   relationship** in the section) fits the relationship to the boundaries between the α grains of this map, with the
-   same noise cleanup and α grains as the reconstruction, and reports how far the fitted ("refined") relationship is
-   from Burgers in degrees, the refined relationship as parallel planes and directions, and how many grain pairs it
-   was fitted on. Then the button below the result switches between **Burgers OR** and **Refined OR**; its label
-   always shows the relationship in use, and the line under the section title shows it too when the section is
-   closed. A refined relationship more than 5° from Burgers usually means the fit failed (too few suitable
-   boundaries, a deformed or damaged map): the app then recommends Burgers and marks the refined one "not
-   recommended", but you can still choose it. The check and your choice are recorded with the reconstruction, so a
+   relationship** in the section) fits the relationship to the boundaries between the α grains of this map, starting
+   from Burgers, with the same noise cleanup and α grains as the reconstruction, and reports how far the fitted
+   ("refined") relationship is from Burgers in degrees. **Details** under the result shows the refined relationship
+   as parallel planes and directions, how many grain pairs it was fitted on and how well each relationship fits them
+   (the median misfit of the α/α grain pairs to the nearest misorientation the relationship predicts). Then the
+   button below the result switches between **Burgers OR** and **Refined OR**; its label always shows the
+   relationship in use, and the line under the section title shows it too when the section is closed. For α/β
+   Ti-6Al-4V a refined relationship is normally within 1–2° of Burgers. If the refined relationship does not fit the
+   boundaries better than Burgers, or lies more than 5° from it, the fit has failed (too few suitable boundaries, a
+   deformed or damaged map): the box shows **⚠ OR refinement failed – Burgers kept**, the switch stays on Burgers and
+   the reconstruction uses Burgers. The check and your choice are recorded with the reconstruction, so a
    replay uses the same relationship. When the map (a cleanup, a scratch repair, a new load) or the α grain angle
    changes, the check becomes outdated and the reconstruction falls back to Burgers until you run the check again.
    **Run sweep** and the scratch repair use the same relationship. The two engines fit slightly differently (on JU02
@@ -585,17 +596,23 @@ followed by their default values.
    alternative to the default "variantGraph"; it is kept for comparison.
 6. **Merging.** Neighbouring parent grains whose orientations differ by less than the **merge threshold** (3°) are
    merged. With **merge** = single (the default) this happens once at that threshold; with progressive it happens in
-   steps of 0.5° from 1° up to the threshold, which joins fewer unrelated grains. Finally, parent grains made of fewer
-   α grains than **inclusions < [px]** (5) are merged into the grain that surrounds them. A merge threshold of about 3°
-   is typical ([Yang et al. 2025](https://doi.org/10.1016/j.ijlmm.2025.07.009)).
+   steps of 0.5° from 1° up to the threshold, which joins fewer unrelated grains. Finally, parent grains smaller than
+   5 points that lie inside another grain are merged into it. A merge threshold of about 3° is typical
+   ([Yang et al. 2025](https://doi.org/10.1016/j.ijlmm.2025.07.009)).
 7. **Second vote** (off by default). With **reconsider left-over grains** switched on, α grains that are still
    untransformed get another vote from their neighbours (with its own **threshold**, default 2.5°).
-   **Minimum β grain size** (off by default). With **merge β grains < [µm]** above 0, every reconstructed β grain
-   whose equivalent circle diameter is smaller is merged into a neighbouring β grain and takes its orientation; its α
-   points then get the closest α variant of that orientation, and the fit map shows how well they fit. **neighbour
-   by** chooses which neighbour: **boundary** (the one sharing the longest boundary, default) or
-   **orientation** (the one with the closest β orientation). A neighbour that is large enough itself is always
-   preferred; a small grain that touches no other β grain stays. **Results** lists how many grains were merged.
+   **Minimum grain size** (off by default). With **merge β <** above 0, every reconstructed β grain smaller than
+   that is merged into a neighbouring β grain and takes its orientation; its α points then get the closest α variant
+   of that orientation, and the fit map shows how well they fit. The **px | µm** switch next to the field says what
+   the size is: **px** = the number of map points, **µm** = the equivalent circle diameter (the diameter of a circle
+   with the grain's area; a long thin grain has a much smaller diameter than its length). **into neighbour by**
+   chooses which neighbour: **boundary** (the one sharing the longest boundary, default) or **orientation** (the one
+   with the closest β orientation). A neighbour that is large enough itself is always preferred; a small grain that
+   touches no other β grain stays. **merge α (no β) <** does the same for the α grains that got no β orientation:
+   smaller ones become part of a neighbouring β grain (**orientation** = the β grain with an α variant closest to
+   the α grain). A chain of small α grains is followed until it reaches a β grain. **Results** lists how many grains
+   were merged and how many α grains without β orientation are left: below the limit (they touch no β grain, e.g.
+   surrounded by removed noise or the map edge) and above it.
 8. **Parent map.** Every point receives the orientation of its parent grain and a **fit**: the misorientation between
    the measured α orientation and the nearest ideal variant of its parent. Points that were removed as noise in step 1
    take the parent grain they lie in. A map without a β phase gets one added, with a lattice parameter of 3.32 Å

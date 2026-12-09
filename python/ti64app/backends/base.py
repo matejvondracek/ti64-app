@@ -561,6 +561,10 @@ RECON_NOT_INDEXED, RECON_REMOVED, RECON_TRANSFORMED, RECON_UNTRANSFORMED, RECON_
 RECON_FILLED = 5
 RECON_STATE_NAMES = ("not_indexed", "removed_noise", "reconstructed_alpha", "untransformed_alpha", "retained_beta",
                      "filled_noise")
+# fix 6.8.9 item 2: the OR check's fit quality, both backends: median misfit (deg) of the alpha/alpha pairs to the
+# nearest predicted alpha/alpha misorientation and the share below 2 deg, for Burgers and for the refined OR
+OR_MISFIT_KEYS = ("misfit_median_burgers_deg", "misfit_share2_burgers", "misfit_median_refined_deg",
+                  "misfit_share2_refined")
 
 
 @dataclass

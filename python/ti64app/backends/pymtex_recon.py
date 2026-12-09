@@ -149,19 +149,32 @@ def check_or(ebsdRaw, par) -> dict:
     t0 = time.time()
     res: dict = {}
     ebsdRaw, ebsd, grains, job, p2cB, keep = _child_job(ebsdRaw, par, res)
+    from mtex.geometry.parent2child import misfit  # noqa: PLC0415
+
     n_c2c = n_p2c = 0
+    mori = None
     try:
         pr, o1, o2 = job._pairs("c2c")
         if len(pr):
-            n_c2c = int((np.asarray((o1.inv() * o2).angle()).reshape(-1) >= 5 * degree).sum())
+            mori = (o1.inv() * o2).flatten()
+            mori = mori[np.asarray(mori.angle()).reshape(-1) >= 5 * degree]
+            n_c2c = int(mori.size)
         ph = _a(job.ebsdPrior.phaseId).reshape(-1)
         if np.count_nonzero(ph == job.parentPhaseId) > 0.01 * ph.size:
             n_p2c = int(len(job._pairs("p2c", boundaryOrientations=False)[0]))
     except Exception:  # noqa: BLE001  (counts only; the refinement below is what matters)
         pass
-    job.calcParent2Child()
+    # fix 6.8.9 item 2: refined LOCALLY from Burgers, as MATLAB MTEX's calcParent2Child does. pymtex's default adds a
+    # global scan of the misorientation space that can end in another OR fitting the trimmed 90 % of the alpha/alpha
+    # boundaries a little better (JU04 Area 4: 35.66 deg from Burgers; the local fit 2.9 deg, JU02 0.96 deg either way)
+    job.calcParent2Child(local=True)
     p2c = job.p2c
     q = _a(p2c.data).reshape(-1, 4)[0]
+    if mori is not None and mori.size:       # misfit of every alpha/alpha pair to the nearest predicted one (deg)
+        for k, o in (("burgers", p2cB), ("refined", p2c)):
+            w = np.degrees(np.asarray(misfit(mori, o), float).reshape(-1))
+            res[f"misfit_median_{k}_deg"] = float(np.median(w))
+            res[f"misfit_share2_{k}"] = float(np.mean(w < 2.0))
     res.update(dev_deg=float(np.degrees(_a(p2c.angle(p2cB))).ravel()[0]), refined_quat=q.tolist(),
                burgers_quat=_a(p2cB.data).reshape(-1, 4)[0].tolist(), n_pairs_c2c=n_c2c, n_pairs_p2c=n_p2c,
                refined=_or_vectors(p2c, job.csParent, job.csChild),
@@ -378,6 +391,17 @@ def merge_small_parents(job, min_ecd: float, host: str = "boundary", max_rounds:
         a_m += float(A[ip].sum())
         job._followMerge(g.merge(pairs=pairs))
     out.update({f"min_{who}_host": host, f"{pre}_merged_grains": int(n_m), f"{pre}_merged_area_um2": a_m})
+    if child:                 # fix 6.8.9 item 3: what is left and why (below the limit = no beta neighbour to join)
+        g = job.grains
+        ph = _a(g.phaseId).ravel()
+        c = ph == job.childPhaseId
+        A = _a(g.area).ravel().astype(float)
+        lim = np.zeros(len(ph), bool)
+        if min_ecd and min_ecd > 0:
+            lim |= 2 * np.sqrt(A / np.pi) < min_ecd
+        if min_px and min_px > 0:
+            lim |= _a(g.numPixel).ravel() < min_px
+        out.update(child_left_small=int((c & lim).sum()), child_left_large=int((c & ~lim).sum()))
     return out
 
 

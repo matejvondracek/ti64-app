@@ -68,7 +68,7 @@ def name_parts(*, kind: str | None = None, repaired: bool = False, gb: bool = Fa
     if gb:
         out.append(Part("gb", "GB"))
     if roi:
-        out.append(Part("region", f"ROI-{roi}"))
+        out.append(Part("region", roi_part(roi)))
     elif crop:
         out.append(Part("region", "crop"))
     if clim is not None and kind in RANGE_UNITS:
@@ -85,6 +85,19 @@ def name_parts(*, kind: str | None = None, repaired: bool = False, gb: bool = Fa
     if r:
         out.append(Part("resolution", r))
     return out
+
+
+_ROI_WORD = re.compile(r"^roi(?:[\s_\-]+|$)", re.IGNORECASE)
+
+
+def roi_part(name: str) -> str:
+    """The ROI part of an export name with 'ROI' once (fix 6.8.9 item 5, report 1830): 'ROI-<name>', or the name
+    itself when it already starts with ROI ('ROI1' -> 'ROI1'); a leading 'ROI ' word in front of a name that starts
+    with ROI again is dropped ('ROI ROI1' -> 'ROI1')."""
+    n = str(name).strip()
+    while _ROI_WORD.match(n) and n[3:].lstrip(" _-").lower().startswith("roi"):
+        n = n[3:].lstrip(" _-")
+    return n if n.lower().startswith("roi") else f"ROI-{n}"
 
 
 def resolution_text(fmt: str, res: str | None, dpi: float | None = None, px_w: float | None = None) -> str:

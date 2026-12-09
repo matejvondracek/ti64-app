@@ -701,7 +701,10 @@ def check_or_refinement(project: str, map_id: str, source: str | None = None, se
     on the current map with the reconstruction's noise cleanup and alpha grains (seg_angle = segAngle, default 1.5
     deg) and reports dev_deg (deviation of the refined OR from Burgers, of THIS backend), the refined OR as parallel
     planes / directions (refined_or.text) and quaternion, and n_pairs_c2c / n_pairs_p2c (grain pairs it was fitted
-    on). Recorded as a recipe step. ALWAYS report dev_deg to the user. The reconstruction keeps using Burgers until
+    on), misfit_median_burgers_deg / misfit_median_refined_deg (how well each OR fits the alpha/alpha boundaries) and
+    failed / fail_reason: a refinement that does not fit better than Burgers, or lands > 5 deg away, failed and
+    Burgers is kept (say "refinement failed - Burgers kept", not the angle as a result).
+    Recorded as a recipe step. ALWAYS report dev_deg to the user. The reconstruction keeps using Burgers until
     the user chooses the refined OR (reconstruct_beta or_choice='refined'); above 5 deg the refined OR is not
     recommended: ask the user before using it."""
     p = _project(project)
@@ -742,6 +745,9 @@ def reconstruct_beta(project: str, map_id: str, params: ReconParams | None = Non
             return {"error": "no current OR check of this map (" + (st.get("why") or "none") + "): run "
                              "check_or_refinement first and report its dev_deg to the user"}
         dev = float(st["report"]["dev_deg"])
+        if st["report"].get("failed"):
+            return {"error": "the OR refinement of this map failed (" + str(st["report"].get("fail_reason")) +
+                             "): Burgers is kept. Tell the user and reconstruct with or_choice='burgers'."}
         if dev > OR_WARN_DEG and not refined_above_5deg_confirmed:
             return {"error": f"the refined OR is {dev:.2f} deg from Burgers (> {OR_WARN_DEG:g} deg, not "
                              "recommended). Tell the user this angle and ask whether to use it anyway; only then "

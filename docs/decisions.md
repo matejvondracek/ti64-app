@@ -1559,3 +1559,30 @@ calcParentEBSD then gives each alpha point the closest variant of it, so the fit
 Small grains touching no other parent grain (only untransformed alpha / the map edge) stay. The merge sweep is not
 affected. Results: small_merged_grains, small_merged_area_um2. JU02 1000x1000 crop, pymtex, 10 um by orientation:
 288 grains (577 um2) merged, 18 beta grains left (15 >= 5 um).
+
+## D48 (2026-12-09) Minimum grain size in px or um; merging untransformed alpha
+
+One size field with a px | um switch per row replaces 'inclusions < [px]' and 'merge beta grains < [um]' in the GUI
+(minParentPx / minParentECD; the inclusion merge keeps its recorded value, default 5 px). The same merge for the
+untransformed alpha grains (minChildECD / minChildPx / minChildHost): an alpha grain below the limit is given the
+parent phase and the orientation of a parent neighbour ('boundary' = longest shared boundary, 'orientation' = the
+parent with a Burgers variant closest to the alpha mean orientation) and merged into it, up to 20 rounds so that
+chains of small alpha grains reach a beta neighbour (report 1752: one round left 15 grains on JU04 Area 4). Results
+report child_left_small (below the limit, no beta neighbour) and child_left_large. JU04 Area 4, alpha < 1000 px by
+boundary + beta < 20 um by orientation: 1512 alpha grains merged, 0 left, reconstructed fraction 1.0.
+
+## D49 (2026-12-09) Phase 6.8 fix 9: OR refinement local from Burgers, failure verdict
+
+Report 1720: 35.66 deg from Burgers on JU04 Area 4. The deviation was correct (checked against a brute-force minimum
+over both proper rotation groups). The refinement itself was the problem: pymtex's calcParent2Child adds a global
+scan of the misorientation space to the local fit (MATLAB MTEX refines locally from the start OR) and kept another
+OR that fits the trimmed 90 % of the alpha/alpha boundaries a little better; on that map only 40 % of the boundaries
+lie within 2 deg of a Burgers variant boundary. The check now refines locally from Burgers in pymtex too
+(calcParent2Child(local=True); JU02 1000x1000 crop 0.72 deg, MATLAB 0.82 deg on the full JU02 map). Both backends
+report the median misfit of the alpha/alpha pairs (>= 5 deg) to the nearest predicted alpha/alpha misorientation
+for Burgers and for the refined OR (pymtex: mtex misfit; MATLAB checkOR.m: min over inv(c1)*ck of the variants of
+one parent, the same angles, tests/unit/test_fix689.py). Assumption: a refined OR that does not lower the median
+misfit, or lies > 5 deg from Burgers, has failed (alpha/beta Ti-6Al-4V: normally within 1-2 deg of Burgers).
+Then the GUI shows 'OR refinement failed - Burgers kept', the refined OR cannot be chosen and the reconstruction
+and MCP keep Burgers. JU04 Area 4 (pymtex): local fit 2.91 deg, median misfit 2.78 deg vs 2.44 deg for Burgers ->
+failed. Checks recorded before keep only the angle: above 5 deg they show '<angle>: OR refinement not recommended'.

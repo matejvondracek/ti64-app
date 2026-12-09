@@ -22,7 +22,7 @@ from .. import layers as lay
 from .. import miller as _miller
 from .. import progress, service, views
 from .. import viewstate as vst
-from ..annotations import ROI_TYPES, Annotation, load_annotations, roi_box
+from ..annotations import ROI_TYPES, Annotation, clip_roi, load_annotations, roi_box
 from ..backends import backend_status
 from ..backends.base import CLEAN_LABELS
 from ..texture import PF_ALPHA, PF_BETA
@@ -1308,6 +1308,26 @@ def ebsd_page() -> None:
                                 .props("dense flat round size=sm").tooltip("Crop the map to this ROI (new map). " + tip("roi"))
                         ui.button(icon="delete", on_click=lambda a=a: delete_annotation(a.id)) \
                             .props("dense flat round size=sm").tooltip("Delete").mark(f"del_{a.id}")
+                    if a.type == "roi_rect":          # fix 6.8.9 item 4: position and size in um, editable
+                        x0_, y0_, x1_, y1_ = roi_box(a)
+                        with ui.grid(columns="1fr 1fr auto").classes("items-end gap-x-2 gap-y-0 w-full pl-2") \
+                                .mark(f"roi_geom_{a.id}"):
+                            fx = ui.number("x [µm]", value=round(x0_, 2), step=1, format="%.2f").props("dense") \
+                                .classes("w-full").mark(f"roi_x_{a.id}")
+                            fy = ui.number("y [µm]", value=round(y0_, 2), step=1, format="%.2f").props("dense") \
+                                .classes("w-full").mark(f"roi_y_{a.id}")
+                            ui.label("")
+                            fw = ui.number("width [µm]", value=round(x1_ - x0_, 2), step=1, min=0, format="%.2f") \
+                                .props("dense").classes("w-full").mark(f"roi_w_{a.id}")
+                            fh = ui.number("height [µm]", value=round(y1_ - y0_, 2), step=1, min=0, format="%.2f") \
+                                .props("dense").classes("w-full").mark(f"roi_h_{a.id}")
+
+                            async def apply_geom(a=a, fx=fx, fy=fy, fw=fw, fh=fh):
+                                x, y, w, h = (float(f.value or 0) for f in (fx, fy, fw, fh))
+                                await edit_roi(a.id, [(x, y), (x + w, y + h)])
+                            ui.button(icon="check", on_click=apply_geom).props("dense flat round size=sm") \
+                                .tooltip("Apply x, y, width and height (µm; top-left corner). Undo in the History "
+                                         "panel.").mark(f"roi_apply_{a.id}")
 
     async def save_items(items: list[Annotation], label: str):
         step = await run_step("annotations.set", {"items": [a.model_dump(mode="json") for a in items]}, label)
@@ -1330,10 +1350,34 @@ def ebsd_page() -> None:
             return
         if t in ROI_TYPES and not text:
             text = f"ROI{1 + sum(a.type in ROI_TYPES for a in load_annotations(p, st['map']))}"
+        if t in ROI_TYPES and st.get("layer") is not None:     # fix 6.8.9 item 4: an ROI ends at the map edges
+            xy = clip_roi(xy, st["layer"].layout.extent)
+            if xy is None:
+                ui.notify("The ROI lies outside the map: draw it on the map.", type="warning")
+                return
         a = Annotation(map_id=st["map"], type=t, xy=xy, text=text,
                        color=(vs["ann_color"].value or "") if "ann_color" in vs else "",
                        width_pt=float((vs["ann_w"].value if "ann_w" in vs else 1.5) or 1.5))
         await save_items(load_annotations(p, st["map"]) + [a], f"{t} added")
+
+    async def edit_roi(aid: str, xy) -> None:
+        """Move / resize an ROI (fix 6.8.9 item 4): handles on the map or x, y, width, height in 'Annotations and
+        ROIs'. Saved as an annotations.set step, so it can be undone."""
+        items = load_annotations(p, st["map"])
+        a = next((i for i in items if i.id == aid), None)
+        if a is None:
+            return
+        if st.get("layer") is not None:
+            xy = clip_roi(xy, st["layer"].layout.extent)
+        if not xy:
+            ui.notify("The ROI would have no area on the map: nothing changed.", type="warning")
+            refresh_annotations()
+            return
+        a.xy = [tuple(q) for q in xy]
+        await save_items(items, f"ROI {a.text or a.id} edited")
+
+    async def on_shape_edit(e):
+        await edit_roi(e.args["id"], [tuple(q) for q in e.args["xy"]])
 
     def crop_dialog(a: Annotation):
         with ui.dialog() as dlg, ui.card().classes("w-[30rem] max-w-full"):
@@ -1507,6 +1551,7 @@ def ebsd_page() -> None:
                 v = MapViewer(L.layout.cw, ext).classes("w-full h-full").mark("map_viewer")
                 v._props["initial_view"] = gs.get("view", st["map"])
                 v.on("shape", on_shape)
+                v.on("shape_edit", on_shape_edit)
                 v.on("probe", on_probe)
                 v.on("measure", on_measure)
                 v.on("view", on_view)
@@ -2135,6 +2180,11 @@ def ebsd_page() -> None:
                                        "Burgers; then you choose.").classes("text-xs ti-muted").mark("or_info")
                     or_warn = ui.label("").classes("text-xs ti-warn-box").mark("or_warn")
                     or_warn.set_visibility(False)
+                    # fix 6.8.9 item 2a: the check's details (refined OR, plane / direction deviations, pairs, fit)
+                    with ui.expansion("Details").props("dense").classes("w-full text-xs").mark("or_details") \
+                            as or_details:
+                        or_detail = ui.label("").classes("text-xs ti-muted").mark("or_detail")
+                    or_details.set_visibility(False)
                     with ui.column().classes("w-full gap-1"):
                         or_check_btn = ui.button("Check OR refinement", icon="biotech") \
                             .props("outline no-caps").classes("w-full") \
@@ -2182,36 +2232,49 @@ def ebsd_page() -> None:
                 def or_choice() -> str:
                     """The OR in use: refined only when chosen AND the check is current (else Burgers)."""
                     want = gs.get("or_choice", st["map"], default="burgers") if st["map"] else "burgers"
-                    return "refined" if want == "refined" and or_state()["state"] == "current" else "burgers"
+                    s_ = or_state()
+                    ok = s_["state"] == "current" and not (s_.get("report") or {}).get("failed")
+                    return "refined" if want == "refined" and ok else "burgers"
 
                 def or_refresh() -> None:
                     s_ = or_state()
                     rep = s_.get("report") or {}
                     dev = rep.get("dev_deg")
-                    bad = dev is not None and dev > rep.get("warn_deg", 5.0)
+                    failed = bool(rep.get("failed"))
+                    bad = failed or (dev is not None and dev > rep.get("warn_deg", 5.0))
                     ch = or_choice()
                     if s_["state"] == "none":
                         or_info.text = ("Burgers OR is used. 'Check OR refinement' fits the OR to this map (same "
                                         "cleanup and α grains as the reconstruction) and shows how far it is from "
                                         "Burgers; then you choose.")
+                        or_details.set_visibility(False)
                     else:
                         ro = rep.get("refined_or") or {}
-                        or_info.text = (f"Check {s_['step'].id} ({rep.get('backend')}): refined OR {dev:.2f}° from "
-                                        f"Burgers, fitted on {rep.get('n_pairs_c2c', 0):,} α/α grain pairs"
-                                        + (f" and {rep['n_pairs_p2c']:,} β/α pairs" if rep.get("n_pairs_p2c") else "")
-                                        + f". {ro.get('text', '')}"
+                        or_info.text = (f"Check {s_['step'].id} ({rep.get('backend')}): "
+                                        + ("refinement failed" if failed else f"refined OR {dev:.2f}° from Burgers")
                                         + (f" — OUTDATED: {s_['why']}; Burgers is used until you check again."
-                                           if s_["state"] == "outdated" else ""))
-                    or_warn.text = (f"⚠ {dev:.2f}° from Burgers is more than {rep.get('warn_deg', 5.0):g}°: the "
-                                    "refinement probably failed. Burgers is recommended." if bad else "")
+                                           if s_["state"] == "outdated" else "."))
+                        fit_ = (f" Median misfit of the α/α pairs: {rep['misfit_median_refined_deg']:.2f}° refined, "
+                                f"{rep['misfit_median_burgers_deg']:.2f}° Burgers."
+                                if rep.get("misfit_median_refined_deg") is not None else "")
+                        or_detail.text = (f"Refined OR {dev:.2f}° from Burgers, fitted on "
+                                          f"{rep.get('n_pairs_c2c', 0):,} α/α grain pairs"
+                                          + (f" and {rep['n_pairs_p2c']:,} β/α pairs" if rep.get("n_pairs_p2c")
+                                             else "")
+                                          + f". {ro.get('text', '')}.{fit_}"
+                                          + (f" Failed: {rep.get('fail_reason')}." if failed else ""))
+                        or_details.set_visibility(True)
+                    or_warn.text = (("⚠ OR refinement failed – Burgers kept" if failed else
+                                     f"⚠ {dev:.2f}°: OR refinement not recommended") if bad else "")
                     or_warn.set_visibility(bool(bad) and s_["state"] == "current")
-                    usable = s_["state"] == "current"
+                    usable = s_["state"] == "current" and not failed
                     or_toggle.set_enabled(usable)
                     or_toggle.text = ("Refined OR" + (f" ({dev:.2f}°, not recommended)" if bad else
                                                       f" ({dev:.2f}°)") if ch == "refined" else "Burgers OR")
                     or_toggle.props(f"color={'warning' if ch == 'refined' and bad else 'primary'}")
                     sr.note.text = ("OR: " + ("refined" if ch == "refined" else "Burgers")
-                                    + (f" · check {dev:.2f}°" if dev is not None else " · not checked")
+                                    + (" · refinement failed" if failed else
+                                       f" · check {dev:.2f}°" if dev is not None else " · not checked")
                                     + (" (outdated)" if s_["state"] == "outdated" else "")
                                     + (" ⚠" if bad and s_["state"] == "current" else ""))
                     sr.note.set_visibility(True)
@@ -2239,8 +2302,7 @@ def ebsd_page() -> None:
                         or_refresh()
                         rep_ = or_state().get("report") or {}
                         if rep_.get("warning"):
-                            ui.notify(rep_["warning"], type="warning", multi_line=True, timeout=15000,
-                                      close_button="OK")
+                            ui.notify("⚠ " + rep_["warning"], type="warning", timeout=8000)
                 or_check_btn.on_click(run_or_check)
                 sr.fields["segAngle"].on_value_change(lambda _e: or_refresh())
                 hooks["or_refresh"] = or_refresh
@@ -3250,7 +3312,8 @@ def ebsd_page() -> None:
                         L, lay_.colors, px_um, W, H, fmt, hexagons=L.hex, box=box))}
         sty = {k: v for k, v in ov_style().items() if k in st["ovsel"]}
         await export_dialog(p, gs, kind="map", map_id=st["map"], layer=layer_params().model_dump(mode="json"),
-                            overlays=list(st["ovsel"]), view=st["view"], rois=rois, run_step=run_step,
+                            overlays=list(st["ovsel"]), view=st["view"], rois=rois,
+                            roi_names={a.id: a.text or a.id for a in items}, run_step=run_step,
                             geometry=geometry, legends=legend_items(), overlay_style=sty,
                             view_state={"overlays": bool(st["ovsel"]),
                                         # only offered when the map has annotations (fix 6.8.5 item 7, report 1246)
@@ -3335,6 +3398,10 @@ def recon_state_rows(s: dict) -> list[tuple[str, str]]:
             rows.append((f"{lab_} < {lim_} merged",
                          f"{s.get(f'{pre_}_merged_grains', 0)} grains ({s.get(f'{pre_}_merged_area_um2', 0):,.0f} "
                          f"µm²) into the β neighbour by {s.get(f'min_{who_}_host', 'boundary')}"))
+            if who_ == "child" and "child_left_small" in s:     # fix 6.8.9 item 3: what is left and why
+                rows.append(("unreconstructed α grains left",
+                             f"{s['child_left_small']} below the limit (no β neighbour to join), "
+                             f"{s.get('child_left_large', 0)} above the limit"))
     return rows
 
 

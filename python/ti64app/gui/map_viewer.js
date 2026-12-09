@@ -13,6 +13,12 @@ const ANCHORS = ["tl", "tc", "tr", "bl", "bc", "br"];
 const AUTO_W = { scale_bar: 0.22, colorbar: 0.3, ipf_key: 0.18 };
 const LEGEND_PX_PER_PT = 4;          // = tiles.LEGEND_PX_PER_PT
 const SNAP_PX = 28;
+// ROIs (fix 6.8.9 item 4): points of an ROI are clipped to the map, and an edge within ROI_SNAP_PX screen pixels of
+// a map edge snaps onto it; a selected ROI rectangle gets corner / edge handles and a centre handle to move it
+const ROI_TOOLS = ["roi_rect", "roi_poly"];
+const ROI_SNAP_PX = 8;
+const ROI_HANDLES = { nw: [0, 0], n: [0.5, 0], ne: [1, 0], e: [1, 0.5], se: [1, 1], s: [0.5, 1], sw: [0, 1], w: [0, 0.5],
+                      move: [0.5, 0.5] };
 
 export default {
   template: `<div class="ti64-viewer" style="position:relative;width:100%;height:100%"></div>`,
@@ -252,16 +258,99 @@ export default {
           lyr = L.polyline(lls, { color: c, weight: s.type === "crack" ? Math.max(w, 3) : w });
           if (s.type === "crack" && s.text) this.label(lls[lls.length - 1], s.text, c).addTo(this.shapeLayer);
         }
-        lyr.on && lyr.on("click", (ev) => { L.DomEvent.stop(ev); this.$emit("shape_click", { id: s.id }); });
+        lyr.on && lyr.on("click", (ev) => {
+          L.DomEvent.stop(ev);
+          if (s.type === "roi_rect" && (!this.tool || this.tool === "pan")) {     // select it for editing
+            this.selRoi = this.selRoi === s.id ? null : s.id;
+            this.drawShapes();
+          }
+          this.$emit("shape_click", { id: s.id });
+        });
         lyr.addTo(this.shapeLayer);
+        if (s.type === "roi_rect" && s.id === this.selRoi && (!this.tool || this.tool === "pan")) this.roiHandles(s, lyr, c);
+      }
+    },
+    // ---- ROI editing (fix 6.8.9 item 4) ---------------------------------------------------------
+    snapPt(p) {
+      if (!this.extent) return p;
+      const [x0, x1, y0, y1] = this.extent;
+      const s = this.pxToUm(ROI_SNAP_PX);
+      let x = Math.min(Math.max(p[0], x0), x1), y = Math.min(Math.max(p[1], y0), y1);
+      if (x - x0 < s) x = x0; else if (x1 - x < s) x = x1;
+      if (y - y0 < s) y = y0; else if (y1 - y < s) y = y1;
+      return [x, y];
+    },
+    rectOf(xy) {
+      return { xa: Math.min(xy[0][0], xy[1][0]), xb: Math.max(xy[0][0], xy[1][0]),
+               ya: Math.min(xy[0][1], xy[1][1]), yb: Math.max(xy[0][1], xy[1][1]) };
+    },
+    // the rectangle after dragging handle k to p (um); 'move' shifts it, kept inside the map
+    dragRect(r0, k, p, start) {
+      const r = { ...r0 };
+      if (k === "move") {
+        let dx = p[0] - start[0], dy = p[1] - start[1];
+        if (this.extent) {
+          const [x0, x1, y0, y1] = this.extent;
+          dx = Math.min(Math.max(dx, x0 - r0.xa), x1 - r0.xb);
+          dy = Math.min(Math.max(dy, y0 - r0.ya), y1 - r0.yb);
+        }
+        r.xa += dx; r.xb += dx; r.ya += dy; r.yb += dy;
+        // a moved edge near a map edge snaps onto it (the size stays)
+        const q = this.snapPt([r.xa, r.ya]), q2 = this.snapPt([r.xb, r.yb]);
+        if (q[0] !== r.xa) { r.xb += q[0] - r.xa; r.xa = q[0]; } else if (q2[0] !== r.xb) { r.xa += q2[0] - r.xb; r.xb = q2[0]; }
+        if (q[1] !== r.ya) { r.yb += q[1] - r.ya; r.ya = q[1]; } else if (q2[1] !== r.yb) { r.ya += q2[1] - r.yb; r.yb = q2[1]; }
+        return r;
+      }
+      const sp = this.snapPt(p);
+      if (k.includes("w")) r.xa = sp[0];
+      if (k.includes("e")) r.xb = sp[0];
+      if (k.includes("n")) r.ya = sp[1];
+      if (k.includes("s")) r.yb = sp[1];
+      return { xa: Math.min(r.xa, r.xb), xb: Math.max(r.xa, r.xb), ya: Math.min(r.ya, r.yb), yb: Math.max(r.ya, r.yb) };
+    },
+    roiHandles(s, rect, color) {
+      const r0 = this.rectOf(s.xy);
+      const markers = {};
+      const place = (r) => {
+        for (const [k, [fx, fy]] of Object.entries(ROI_HANDLES))
+          markers[k].setLatLng(this.ll(r.xa + fx * (r.xb - r.xa), r.ya + fy * (r.yb - r.ya)));
+      };
+      for (const [k, [fx, fy]] of Object.entries(ROI_HANDLES)) {
+        const mv = k === "move";
+        const html = mv
+          ? `<div title="Drag to move the ROI" style="width:18px;height:18px;border-radius:50%;background:${color};` +
+            `border:2px solid #fff;box-shadow:0 0 2px #000;cursor:move"></div>`
+          : `<div title="Drag to resize the ROI" style="width:10px;height:10px;background:#fff;border:2px solid ${color};` +
+            `box-shadow:0 0 2px #000;cursor:${k.length === 2 ? k + "-resize" : (k === "n" || k === "s" ? "ns-resize" : "ew-resize")}"></div>`;
+        const sz = mv ? 22 : 14;
+        const m = L.marker(this.ll(r0.xa + fx * (r0.xb - r0.xa), r0.ya + fy * (r0.yb - r0.ya)), {
+          draggable: true, zIndexOffset: 1000, keyboard: false,
+          icon: L.divIcon({ className: "ti64-roi-handle", html, iconSize: [sz, sz], iconAnchor: [sz / 2, sz / 2] }),
+        });
+        markers[k] = m;
+        let start = null, cur = r0;
+        m.on("dragstart", (ev) => { start = [ev.target.getLatLng().lng, ev.target.getLatLng().lat]; });
+        m.on("drag", (ev) => {
+          cur = this.dragRect(r0, k, [ev.latlng.lng, ev.latlng.lat], start);
+          rect.setBounds(L.latLngBounds(this.ll(cur.xa, cur.ya), this.ll(cur.xb, cur.yb)));
+          place(cur);
+        });
+        m.on("dragend", () => {
+          if (cur.xb - cur.xa <= 0 || cur.yb - cur.ya <= 0) { this.drawShapes(); return; }
+          this.$emit("shape_edit", { id: s.id, xy: [[cur.xa, cur.ya], [cur.xb, cur.yb]] });
+        });
+        m.addTo(this.shapeLayer);
       }
     },
     // ---- drawing --------------------------------------------------------------------------------
     pt(e) { return [e.latlng.lng, e.latlng.lat]; },
     onClick(e) {
       const t = this.tool;
-      if (!t || t === "pan") return;
-      const p = this.pt(e);
+      if (!t || t === "pan") {                      // a click beside a selected ROI ends its editing
+        if (this.selRoi) { this.selRoi = null; this.drawShapes(); }
+        return;
+      }
+      const p = ROI_TOOLS.includes(t) ? this.snapPt(this.pt(e)) : this.pt(e);
       if (TOOLS_1PT.includes(t)) { this.$emit(t === "probe" ? "probe" : "shape", { type: t, xy: [p] }); return; }
       this.drawPts.push(p);
       if (TOOLS_2PT.includes(t) && this.drawPts.length === 2) {
@@ -280,9 +369,10 @@ export default {
       if (xy.length >= (this.tool === "roi_poly" ? 3 : 2)) this.$emit("shape", { type: this.tool, xy });
     },
     onMove(e) {
-      const p = this.pt(e);
-      this.$emit("cursor", { x: p[0], y: p[1] });
+      const p0 = this.pt(e);
+      this.$emit("cursor", { x: p0[0], y: p0[1] });
       if (!this.drawPts.length) return;
+      const p = ROI_TOOLS.includes(this.tool) ? this.snapPt(p0) : p0;
       this.previewLayer.clearLayers();
       const pts = [...this.drawPts, p].map((q) => this.ll(q[0], q[1]));
       if (this.tool === "roi_rect") L.rectangle(L.latLngBounds(pts[0], pts[pts.length - 1]), { color: "#00a0ff", weight: 1, dashArray: "4 4", fill: false, interactive: false }).addTo(this.previewLayer);

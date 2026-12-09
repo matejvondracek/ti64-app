@@ -63,7 +63,11 @@ input[type=number]::-webkit-inner-spin-button, input[type=number]::-webkit-outer
 .ti64-showing-original::after {{ content: "Original (unedited)"; position: absolute; top: 36px; left: 50%;
   transform: translateX(-50%); background: {NAVY}; color: #fff; padding: 2px 12px; border-radius: 9999px;
   font: 600 12px "Segoe UI", sans-serif; z-index: 1000; }}
-*:focus-visible, .q-btn:focus-visible {{ outline: 3px solid #f59e0b !important; outline-offset: 2px; }}
+/* keyboard focus ring; not on the native element inside a Quasar field (input, textarea, select): the field shows
+   its own focus colour, and since fix 6.8.8 (rule in the overrides layer) the ring beat Quasar's outline:0 there and
+   drew an orange box inside every focused field (fix 6.8.9 item 1, reports 1719 / 1728) */
+*:focus-visible:not(.q-field__native):not(.q-field__input):not(.q-field input):not(.q-field textarea),
+.q-btn:focus-visible {{ outline: 3px solid #f59e0b !important; outline-offset: 2px; }}
 .q-btn.q-focusable:focus-visible .q-focus-helper {{ opacity: .25 !important; }}
 .ti-home h1 {{ font-size: 30px; font-weight: 700; color: {NAVY}; }}
 .ti-stale-bar {{ background: #fff1e6; color: #9a3412; border-top: 1px solid #f0b48a; }}

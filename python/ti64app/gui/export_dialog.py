@@ -261,7 +261,8 @@ def estimate_bytes(fmt: str, W: int, H: int, kind: str) -> float:
 
 async def export_dialog(p: Project, gs: GuiState, kind: str, run_step, map_id: str | None = None,
                         layer: dict | None = None, overlays: list[str] | None = None, view: dict | None = None,
-                        rois: dict | None = None, stitch_step=None, detector: str = "BSE",
+                        rois: dict | None = None, roi_names: dict | None = None, stitch_step=None,
+                        detector: str = "BSE",
                         sample_id: str | None = None, image: str | None = None, geometry: dict | None = None,
                         legends: list[dict] | None = None, overlay_style: dict | None = None,
                         view_state: dict | None = None) -> None:
@@ -433,7 +434,8 @@ async def export_dialog(p: Project, gs: GuiState, kind: str, run_step, map_id: s
                 reg = region.value if region else "map"
                 return map_parts(layer or {}, overlays=overlays if (ov is not None and ov.value) else [],
                                  annotations=bool(ann is not None and ann.value), legends=eff_legends(), region=reg,
-                                 roi_name=(rois or {}).get(reg), crop=False, fmt=fmt.value, res=r_,
+                                 # the ROI's own name, not its 'ROI <name>' label (fix 6.8.9 item 5)
+                                 roi_name=(roi_names or rois or {}).get(reg), crop=False, fmt=fmt.value, res=r_,
                                  dpi=dpi.value, repaired=repaired, px_w=pw.value)
             sb = next((i for i in eff_legends() if i.get("kind") == "scale_bar"), None)
             with_strip = strip is not None and strip.value

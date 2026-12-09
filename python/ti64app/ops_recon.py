@@ -16,7 +16,7 @@ from typing import Any, Literal
 import numpy as np
 from pydantic import BaseModel, Field
 
-from .backends.base import (ChartSpec, RECON_FILLED, RECON_NOT_INDEXED, RECON_STATE_NAMES, RECON_TRANSFORMED,
+from .backends.base import (ChartSpec, OR_MISFIT_KEYS, RECON_FILLED, RECON_NOT_INDEXED, RECON_STATE_NAMES, RECON_TRANSFORMED,
                             ReconData, ReconParams, RenderSpec)
 from .modules.recon_analysis import grain_mean_parent, grain_shape, ti_variants, variant_stats
 from .ops_ebsd import _ipf_vector, direction_label, resolve_source, step_npz
@@ -93,6 +93,21 @@ def or_description(chk: dict) -> dict:
                     f"[2-1-10]α ∥ [{f(uvw)}]β — {a_di:.2f}° from Burgers [-1 1 -1]β"}
 
 
+def or_check_failure(res: dict) -> str:
+    """'' or why the OR refinement failed (fix 6.8.9 item 2): the refined OR must fit the alpha/alpha boundaries
+    better than Burgers (lower median misfit to the nearest predicted alpha/alpha misorientation) and stay within
+    OR_WARN_DEG of Burgers (a refined OR of alpha/beta Ti-6Al-4V is normally within 1-2 deg; JU02 ~1 deg). Checks
+    recorded before the misfit numbers existed only have the angle."""
+    dev = float(res.get("dev_deg", float("nan")))
+    mb, mr = res.get("misfit_median_burgers_deg"), res.get("misfit_median_refined_deg")
+    if mb is not None and mr is not None and not mr < mb:
+        return (f"the refined OR does not fit the α/α boundaries better than Burgers (median misfit {mr:.2f}° vs "
+                f"{mb:.2f}° for Burgers)")
+    if mb is not None and dev > OR_WARN_DEG:
+        return f"the refined OR is {dev:.2f}° from Burgers (more than {OR_WARN_DEG:g}°)"
+    return ""
+
+
 @op("recon.or_check", OrCheckParams, uses_backend=True)
 def _or_check(ctx: OpContext) -> None:
     """Check OR refinement: refines the parent-to-child OR on the current map with the reconstruction's noise
@@ -108,16 +123,17 @@ def _or_check(ctx: OpContext) -> None:
     t0 = time.perf_counter()
     res = ctx.backend.check_or(ctx.use(src), p.params)
     dev = float(res["dev_deg"])
+    fail = or_check_failure(res)
     rep = {"backend": ctx.backend.name, "map_id": p.map_id, "source": src, "dev_deg": dev,
            "refined_quat": res["refined_quat"], "burgers_quat": res["burgers_quat"],
            "n_pairs_c2c": int(res["n_pairs_c2c"]), "n_pairs_p2c": int(res["n_pairs_p2c"]),
            "refined_or": or_description(res), "grain_params": {k: getattr(p.params, k) for k in OR_GRAIN_KEYS},
            "betaLattice": p.params.betaLattice, "warn_deg": OR_WARN_DEG,
-           "recommended": "refined" if dev <= OR_WARN_DEG else "burgers",
-           "warning": (f"The refined OR is {dev:.2f}° from Burgers (more than {OR_WARN_DEG:g}°): the refinement "
-                       "probably failed (too few or unsuitable grain boundaries, a deformed or damaged map). Use "
-                       "Burgers; the refined OR stays selectable but is not recommended.") if dev > OR_WARN_DEG
-                      else ""}
+           **{k: res[k] for k in OR_MISFIT_KEYS if k in res},
+           "failed": bool(fail), "fail_reason": fail,
+           "recommended": "burgers" if fail or dev > OR_WARN_DEG else "refined",
+           "warning": ("OR refinement failed – Burgers kept" if fail else
+                       f"{dev:.2f}°: OR refinement not recommended" if dev > OR_WARN_DEG else "")}
     ctx.params.update(source=src)
     ctx.metrics.update(or_check_s=round(time.perf_counter() - t0, 2), dev_deg=round(dev, 3))
     ctx.output("or_check", "json", _json(rep))
@@ -187,6 +203,10 @@ def resolve_or(ctx: OpContext, map_id: str, src: str, base_key: str = "params") 
     if st["state"] != "current" and rpm.orCheck:            # the named check is gone / old: the map's newest one
         st2 = or_check_status(ctx.project, map_id, rpm, src)
         st = st2 if st2["state"] == "current" else st
+    if st["state"] == "current" and st["report"].get("failed"):
+        NOTICES.append(f"OR refinement failed – Burgers kept: {st['report'].get('fail_reason')}.")
+        rp.update(orChoice="burgers", orQuat=None, orCheck=None, orCheckDev=None)
+        return f"ideal Burgers OR (the OR check {st['step'].id} failed: Burgers kept)"
     if st["state"] == "current":
         rep = st["report"]
         rp.update(orChoice="refined", orQuat=[float(v) for v in rep["refined_quat"]], orCheck=st["step"].id,
@@ -216,7 +236,7 @@ SUMMARY_KEYS = ("or_dev_deg", "or_used", "or_quat", "n_noise_px", "n_child_grain
                 "reconsider_lost_grains", "reconsider_child_grains_before", "reconsider_child_grains_after",
                 "min_parent_ecd_um", "min_parent_host", "small_merged_grains", "small_merged_area_um2",
                 "min_parent_px", "min_child_ecd_um", "min_child_px", "min_child_host", "child_merged_grains",
-                "child_merged_area_um2")
+                "child_merged_area_um2", "child_left_small", "child_left_large")
 
 
 def stats_grain_ids(pmap: dict) -> np.ndarray:

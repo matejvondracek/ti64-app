@@ -81,6 +81,33 @@ def roi_box(a: Annotation) -> tuple[float, float, float, float]:
     return float(xy[:, 0].min()), float(xy[:, 1].min()), float(xy[:, 0].max()), float(xy[:, 1].max())
 
 
+def clip_roi(xy, extent, snap_um: float = 0.0) -> list[tuple[float, float]] | None:
+    """ROI points clipped to the map extent [x0, x1, y0, y1] (um), a coordinate within snap_um of a map edge put on
+    it (fix 6.8.9 item 4: an ROI drawn past an edge ends at the edge; the viewer snaps by screen pixels, this is the
+    server-side guarantee). A rectangle comes back as (min corner, max corner); None when nothing of it is left on
+    the map (zero width or height)."""
+    x0, x1, y0, y1 = (float(v) for v in extent)
+    out = []
+    for x, y in xy:
+        x = min(max(float(x), x0), x1)
+        y = min(max(float(y), y0), y1)
+        if x - x0 < snap_um:
+            x = x0
+        elif x1 - x < snap_um:
+            x = x1
+        if y - y0 < snap_um:
+            y = y0
+        elif y1 - y < snap_um:
+            y = y1
+        out.append((x, y))
+    a = np.asarray(out)
+    if np.ptp(a[:, 0]) <= 0 or np.ptp(a[:, 1]) <= 0:
+        return None
+    if len(out) == 2:                             # rectangle: normalised corners
+        return [(float(a[:, 0].min()), float(a[:, 1].min())), (float(a[:, 0].max()), float(a[:, 1].max()))]
+    return out
+
+
 def find(project: Project, ann_id: str) -> Annotation:
     for a in load_annotations(project):
         if a.id == ann_id or (a.type in ROI_TYPES and a.text == ann_id):
