@@ -35,6 +35,42 @@ def test_chains_and_cycles_of_small_grains_end_at_one_host():
     assert pairs.tolist() == [[1, 2]]
 
 
+def test_pixel_limit_and_alpha_grains():
+    """2026-12-09: the limit in pixels (minParentPx) and the same merge for untransformed alpha (small_phase)."""
+    ids, phase = [1, 2, 3, 4], [2, 2, 2, 1]
+    ecd, npx = [30.0, 50.0, 40.0, 1.0], [8, 900, 700, 3]
+    gb, L = [[1, 2], [1, 3], [4, 3], [4, 2]], [2.0, 1.0, 3.0, 1.0]
+    assert small_parent_pairs(ids, phase, ecd, gb, L, 2, 0, npx=npx, min_px=10).tolist() == [[1, 2]]
+    assert small_parent_pairs(ids, phase, ecd, gb, L, 2, 0, npx=npx, min_px=10, small_phase=1).tolist() == [[4, 3]]
+    assert small_parent_pairs(ids, phase, ecd, gb, L, 2, 2.0, small_phase=1).tolist() == [[4, 3]]
+
+
+def test_untransformed_alpha_merged():
+    """JU02 crop1000 (crop300 has a single untransformed alpha grain): small alpha grains go into a beta neighbour."""
+    from pathlib import Path
+
+    from ti64app.backends import get_backend
+
+    f = sorted((Path(__file__).parents[2] / "data" / "test" / "crops").glob("*JU02*_crop1000.ang"))
+    if not f:
+        pytest.skip("missing data/test/crops/*JU02*_crop1000.ang")
+    be = get_backend("pymtex")
+    h = be.load_ebsd(LoadParams(file=f[0], input_state="oim_cleaned"))
+    try:
+        res = {}
+        for k, rp in (("off", ReconParams(sweep=[])), ("px", ReconParams(sweep=[], minChildPx=50, minParentPx=200)),
+                      ("ori", ReconParams(sweep=[], minChildECD=5.0, minChildHost="orientation"))):
+            rh, res[k] = be.reconstruct(h, rp)
+            be.release(rh)
+    finally:
+        be.release(h)
+    assert res["off"]["child_merged_grains"] == 0
+    for k in ("px", "ori"):
+        assert res[k]["child_merged_grains"] > 0 and res[k]["rec_frac"] > res["off"]["rec_frac"], (k, res[k])
+    assert res["px"]["min_parent_px"] == 200 and res["px"]["small_merged_grains"] > 0
+    assert res["ori"]["min_child_host"] == "orientation"
+
+
 def test_off_by_default_and_validated():
     assert ReconParams().minParentECD == 0.0
     with pytest.raises(ValueError):

@@ -669,6 +669,14 @@ class ReconParams(BaseModel):
     # longest shared boundary, 'orientation' = the one with the closest mean parent orientation
     minParentECD: float = Field(0.0, ge=0)
     minParentHost: Literal["boundary", "orientation"] = "boundary"
+    # 2026-12-09: the same limit in pixels (minParentPx, 0 = off; either limit makes a grain small), and the same
+    # merge for the untransformed alpha grains (no beta orientation found): smaller than minChildECD (um) or
+    # minChildPx (px) -> merged into a parent neighbour (minChildHost: 'boundary' = longest shared boundary,
+    # 'orientation' = the neighbour with a Burgers variant closest to the alpha orientation) and take its orientation
+    minParentPx: int = Field(0, ge=0)
+    minChildECD: float = Field(0.0, ge=0)
+    minChildPx: int = Field(0, ge=0)
+    minChildHost: Literal["boundary", "orientation"] = "boundary"
     orChoice: Literal["burgers", "refined", "legacy"] = "burgers"
     orQuat: list[float] | None = None
     orCheck: str | None = None

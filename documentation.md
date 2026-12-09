@@ -631,7 +631,7 @@ Parameter names as recorded in the project's steps: `cleanAngle` 3, `noiseMaxInd
 `orCheckDev` its deviation; steps recorded before the explicit choice keep `orRefine` / `orMode` / `orMaxDev` and
 replay with them), `mergeMode` single,
 `mergeThreshold` 3, `mergeStart` 1, `mergeStep` 0.5, `inclusionMaxSize` 5, `reconsider` false,
-`reconsiderThreshold` 2.5, `minParentECD` 0 (µm, off), `minParentHost` boundary, `betaLattice` 3.32; graph method `graphThreshold` 2, `graphTolerance` 1.5,
+`reconsiderThreshold` 2.5, `minParentECD` 0 (µm, off), `minParentPx` 0 (px, off), `minParentHost` boundary, `minChildECD` 0 / `minChildPx` 0 / `minChildHost` boundary (untransformed α grains merged into a β neighbour; GUI: one size field with a px | µm switch per row), `betaLattice` 3.32; graph method `graphThreshold` 2, `graphTolerance` 1.5,
 `graphInflation` 1.6.
 
 | Step | MTEX (MATLAB) | pymtex | Notes |

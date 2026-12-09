@@ -626,7 +626,8 @@ class MatlabBackend:
         out["beta_added"] = bool(out.get("beta_added", False))
         out["reconsider"] = bool(out.get("reconsider", False))          # second voting round (fix 6.8.2 item 2)
         for k in ("reconsider_grains", "reconsider_px", "reconsider_lost_grains", "reconsider_child_grains_before",
-                  "reconsider_child_grains_after", "small_merged_grains"):
+                  "reconsider_child_grains_after", "small_merged_grains", "child_merged_grains", "min_parent_px",
+                  "min_child_px"):
             if k in out:
                 out[k] = int(out[k])
         return EBSDHandle(self.name, str(rid), handle.n_points), out

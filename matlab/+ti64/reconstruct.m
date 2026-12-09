@@ -10,7 +10,8 @@ function [rid, res] = reconstruct(id, par)
 %   <= this from Burgers), orMode ('limit'|'burgers'|'refined')),
 %   mergeMode ('single'|'progressive'), mergeThreshold, mergeStart, mergeStep, inclusionMaxSize,
 %   badFit, histMinECD, stepAngle, noiseAngle, sweep (n x 2 cell {mode, deg}), logFile ('' = none),
-%   minParentECD (um, 0 = off) + minParentHost ('boundary' | 'orientation'): see mergeSmall.
+%   minParentECD (um, 0 = off), minParentPx (px, 0 = off) + minParentHost ('boundary' | 'orientation'),
+%   minChildECD / minChildPx / minChildHost (the same for untransformed alpha grains): see mergeSmall.
 %   Stores struct(ebsd = PARENT MAP, job, parentGrains, parentEBSD, ebsdKept, childGrains, ebsdRaw, gBpre,
 %   misPre) under rid. The parent map is the loaded map with the parent EBSD on the kept pixels (removed
 %   noise filled from its parent grain, state 5, fix 6.8.2) and props ti64_parent_grain, ti64_recon_fit (deg), ti64_recon_state (codes as
@@ -72,7 +73,8 @@ doMerge(job, par, par.mergeMode, par.mergeThreshold * deg);
 job.mergeInclusions('maxSize', par.inclusionMaxSize);
 res.reconsider = isfield(par, 'reconsider') && logical(par.reconsider);
 if res.reconsider, res = reconsiderRound(job, par, res); end
-res = mergeSmall(job, par, res);
+res = mergeSmall(job, par, res, true);
+res = mergeSmall(job, par, res, false);
 fin = mergeMetrics(job, par, mergeIdPre, pairFull, misPre, segLen);
 
 % --- results ---
@@ -122,23 +124,34 @@ end
 for st = steps, job.mergeSimilar('threshold', st); end
 end
 
-function res = mergeSmall(job, par, res)
-% Minimum reconstructed beta grain size (2026-12-08; same steps as pymtex_recon.merge_small_parents /
-% small_parent_pairs): parent grains with an ECD below par.minParentECD (um, 0 = off) are merged into a parent
-% neighbour and take its parent orientation (so the merged grain keeps the host's orientation; calcParentEBSD then
-% picks each alpha point's closest variant). Host: a neighbour that is not small itself first, then
+function res = mergeSmall(job, par, res, child)
+% Minimum grain size (2026-12-08/09; same steps as pymtex_recon.merge_small_parents / small_parent_pairs).
+% child = false: parent grains with an ECD below par.minParentECD (um) or fewer pixels than par.minParentPx (0 = off)
+% are merged into a parent neighbour and take its parent orientation (so the merged grain keeps the host's orientation;
+% calcParentEBSD then picks each alpha point's closest variant). Host: a neighbour that is not small itself first, then
 % par.minParentHost 'boundary' = the longest shared boundary or 'orientation' = the closest mean parent orientation
 % (ties: the longer boundary); chains of small grains end at one host (a cycle: its largest). At most 5 rounds.
-minECD = 0; if isfield(par, 'minParentECD'), minECD = double(par.minParentECD); end
-host = 'boundary'; if isfield(par, 'minParentHost'), host = char(par.minParentHost); end
-res.min_parent_ecd_um = minECD; res.min_parent_host = host;
-res.small_merged_grains = 0; res.small_merged_area_um2 = 0;
-if minECD <= 0, return; end
-for rnd = 1:5
+% child = true: the same (one round) for the untransformed alpha grains (minChildECD / minChildPx / minChildHost);
+% 'orientation' = the parent neighbour with a Burgers variant closest to the alpha mean orientation; the alpha grain
+% becomes part of that parent grain.
+if child, who = 'Child'; pre = 'child'; nr = 1; else, who = 'Parent'; pre = 'small'; nr = 5; end
+minECD = 0; if isfield(par, ['min' who 'ECD']), minECD = double(par.(['min' who 'ECD'])); end
+minPx = 0; if isfield(par, ['min' who 'Px']), minPx = double(par.(['min' who 'Px'])); end
+host = 'boundary'; if isfield(par, ['min' who 'Host']), host = char(par.(['min' who 'Host'])); end
+lw = lower(who);
+res.(['min_' lw '_ecd_um']) = minECD; res.(['min_' lw '_px']) = minPx;
+res.([pre '_merged_grains']) = 0; res.([pre '_merged_area_um2']) = 0;
+if minECD <= 0 && minPx <= 0, return; end
+res.(['min_' lw '_host']) = host;
+for rnd = 1:nr
   g = job.grains;
-  A = area(g); E = 2 * sqrt(A / pi);
-  isP = g.phaseId == job.parentPhaseId;
-  small = isP & E < minECD;
+  A = area(g); E = 2 * sqrt(A / pi); npx = g.grainSize;
+  isP = g.phaseId(:) == job.parentPhaseId;
+  if child, isS = g.phaseId(:) == job.childPhaseId; else, isS = isP; end
+  lim = false(size(isP));
+  if minECD > 0, lim = lim | E(:) < minECD; end
+  if minPx > 0, lim = lim | npx(:) < minPx; end
+  small = isS & lim;
   if ~any(small), break; end
   gB = g.boundary;
   ids = gB.grainId; L = gB.segLength;
@@ -155,7 +168,15 @@ for rnd = 1:5
   if strcmp(host, 'orientation')
     posP = zeros(numel(isP), 1); posP(isP) = 1:nnz(isP);
     mo = g(isP).meanOrientation;
-    m = angle(mo(posP(S)), mo(posP(H))) / degree;
+    if child
+      posC = zeros(numel(isS), 1); posC(isS) = 1:nnz(isS);
+      mc = g(isS).meanOrientation;
+      V = variants(job.p2c, mo(posP(H)));                 % the alpha variants of every host: n x nV
+      c = mc(posC(S));
+      m = min(angle(repmat(c(:), 1, size(V, 2)), V), [], 2) / degree;
+    else
+      m = angle(mo(posP(S)), mo(posP(H))) / degree;
+    end
   end
   srt = sortrows([S, double(small(H)), m(:), -LL(:), H]);
   [Su, first] = unique(srt(:, 1), 'first');
@@ -175,13 +196,14 @@ for rnd = 1:5
   end
   if isempty(sInd), break; end
   g.prop.meanRotation(sInd) = g.prop.meanRotation(rInd);   % the host's orientation: the merge keeps it
+  if child, g.phaseId(sInd) = job.parentPhaseId; end      % the alpha grain becomes part of the parent grain
   n = double(max(g.id));
   M = sparse(double(g.id(sInd)), double(g.id(rInd)), 1, n, n);
   [gm, parentId] = merge(g, M + M');
   job.grains = gm;
   job.mergeId = parentId(job.mergeId);
-  res.small_merged_grains = res.small_merged_grains + numel(sInd);
-  res.small_merged_area_um2 = res.small_merged_area_um2 + sum(A(sInd));
+  res.([pre '_merged_grains']) = res.([pre '_merged_grains']) + numel(sInd);
+  res.([pre '_merged_area_um2']) = res.([pre '_merged_area_um2']) + sum(A(sInd));
 end
 end
 

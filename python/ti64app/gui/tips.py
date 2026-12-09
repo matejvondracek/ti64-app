@@ -84,12 +84,20 @@ TIPS: dict[str, str] = {
                  "(single) or in steps (progressive).",
     "mergeThreshold": "Neighbouring prior-β grains closer than this are merged (Yang 2025: ~3°).",
     "inclusionMaxSize": "Prior-β grains smaller than this (in points) inside another grain are merged into it.",
-    "minParentECD": "Minimum reconstructed β grain size: β grains with a smaller equivalent circle diameter [µm] are "
+    "minParentECD": "Minimum reconstructed β grain size (in px or µm ECD, switch next to it): smaller β grains are "
                     "merged into a neighbouring β grain and take its orientation (their α points then get the closest "
                     "α variant of it; the fit map shows how well they fit). 0 = off.",
     "minParentHost": "Which neighbouring β grain takes a grain that is too small: 'boundary' = the one it shares the "
                      "longest boundary with, 'orientation' = the one with the closest β orientation. A neighbour that "
                      "is large enough is always preferred.",
+    "minParentUnit": "Size limit for merging small β grains: px = number of map points, µm = equivalent circle "
+                     "diameter.",
+    "minChildECD": "Minimum size of α grains left without a β orientation: smaller ones are merged into a neighbouring "
+                   "β grain and take its orientation (their α points then get its closest α variant). 0 = off.",
+    "minChildUnit": "Size limit for merging untransformed α grains: px = number of map points, µm = equivalent circle "
+                    "diameter.",
+    "minChildHost": "Which neighbouring β grain takes an untransformed α grain: 'boundary' = the longest shared "
+                    "boundary, 'orientation' = the β grain with a Burgers variant closest to the α orientation.",
     "reconsider": "Second voting round (off by default): alpha grains left without a parent vote again with their "
                   "boundaries to the β grains already reconstructed (MTEX calcGBVotes 'p2c') and take a parent where "
                   "the fit is within the threshold; then similar parents and inclusions are merged again. The summary "

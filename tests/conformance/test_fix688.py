@@ -114,3 +114,16 @@ def test_minimum_beta_grain_size_both_backends(crop1000, host):
     for k in ("small_merged_grains", "n_grains_all"):
         assert abs(a[k] - b[k]) <= max(3, 0.15 * max(a[k], b[k])), (k, a[k], b[k])
     assert abs(a["rec_frac"] - b["rec_frac"]) < 0.002
+
+
+@pytest.mark.parametrize("host", ["boundary", "orientation"])
+def test_minimum_alpha_and_pixel_size_both_backends(crop1000, host):
+    """2026-12-09: untransformed alpha grains < 5 um merged into a beta neighbour, beta grains < 200 px merged; counts
+    within max(3, 15 %), reconstructed fraction within 0.005."""
+    rp = ReconParams(sweep=[], minChildECD=5.0, minChildHost=host, minParentPx=200)
+    a = _reconstruct("pymtex", crop1000, rp)
+    b = _reconstruct("matlab", crop1000, rp)
+    for k in ("child_merged_grains", "small_merged_grains", "n_grains_all"):
+        assert a[k] > 0 and b[k] > 0
+        assert abs(a[k] - b[k]) <= max(3, 0.15 * max(a[k], b[k])), (k, a[k], b[k])
+    assert abs(a["rec_frac"] - b["rec_frac"]) < 0.005

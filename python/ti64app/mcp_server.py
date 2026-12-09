@@ -721,7 +721,9 @@ def reconstruct_beta(project: str, map_id: str, params: ReconParams | None = Non
     mergeMode 'single' | 'progressive', mergeThreshold 3, inclusionMaxSize 5, histMinECD 5 um, reconsider false
     (second voting round for untransformed alpha, reconsiderThreshold 2.5), minParentECD 0 um (off; beta grains with a
     smaller ECD are merged into a parent neighbour, minParentHost 'boundary' = longest shared boundary | 'orientation'
-    = closest beta orientation; result small_merged_grains). or_choice: the orientation relationship,
+    = closest beta orientation; result small_merged_grains; minParentPx 0 = the same limit in pixels, either limit
+    makes a grain small), minChildECD 0 um / minChildPx 0 px / minChildHost (the same merge for the untransformed
+    alpha grains into a beta neighbour; 'orientation' = closest Burgers variant; result child_merged_grains). or_choice: the orientation relationship,
     'burgers' (default, ideal Burgers) or 'refined' = the refined OR of the map's CURRENT check_or_refinement (run it
     first; an outdated check falls back to Burgers). A refined OR more than 5 deg from Burgers is refused unless
     refined_above_5deg_confirmed=true: report the angle and ask the user first. Returns OR used / deviation, grains,

@@ -238,8 +238,11 @@ def reconstruct(ebsdRaw, par) -> tuple[dict, dict]:
     _merge(job, par, par.mergeMode, par.mergeThreshold)
     job.mergeInclusions(maxSize=par.inclusionMaxSize)
     res.update(_reconsider(job, par) if getattr(par, "reconsider", False) else {"reconsider": False})
+    res.update(merge_small_parents(job, float(getattr(par, "minChildECD", 0.0) or 0.0),
+                                   getattr(par, "minChildHost", "boundary"), min_px=int(par.minChildPx or 0),
+                                   child=True))
     res.update(merge_small_parents(job, float(getattr(par, "minParentECD", 0.0) or 0.0),
-                                   getattr(par, "minParentHost", "boundary")))
+                                   getattr(par, "minParentHost", "boundary"), min_px=int(par.minParentPx or 0)))
     fin = _metrics(job, par, mergeIdPre, gidPairs, misPre, segLen)
 
     pg = job.parentGrains
@@ -265,16 +268,24 @@ def reconstruct(ebsdRaw, par) -> tuple[dict, dict]:
     return objs, res
 
 
-def small_parent_pairs(ids, phase, ecd, gb_ids, gb_len, parent_phase, min_ecd, mis_of=None) -> np.ndarray:
-    """(small id, host id) per parent grain with ECD < min_ecd. The host is a parent-phase neighbour: the one with the
+def small_parent_pairs(ids, phase, ecd, gb_ids, gb_len, parent_phase, min_ecd, mis_of=None, npx=None, min_px=0,
+                       small_phase=None) -> np.ndarray:
+    """(small id, host id) per grain of small_phase (default: the parent phase) with ECD < min_ecd (um, 0 = off) or
+    npx < min_px (pixels, 0 = off). The host is a parent-phase neighbour: the one with the
     longest shared boundary (the sum of its segments), or with mis_of (a function of two id arrays -> misorientation
-    of their mean parent orientations, deg) the one with the closest orientation (ties: the longer boundary); a
+    of the small grain to the host, deg) the one with the closest orientation (ties: the longer boundary); a
     neighbour that is not small itself is preferred, and chains of small grains end at one host. Small grains without
     a parent neighbour stay. The MATLAB backend does the same in reconstruct.m mergeSmall."""
     ids = np.asarray(ids, np.int64)
     pos = {int(i): k for k, i in enumerate(ids)}
-    isP = np.asarray(phase) == parent_phase
-    small = isP & (np.asarray(ecd, float) < min_ecd)
+    phase = np.asarray(phase)
+    isP = phase == parent_phase
+    lim = np.zeros(len(ids), bool)
+    if min_ecd and min_ecd > 0:
+        lim |= np.asarray(ecd, float) < min_ecd
+    if min_px and min_px > 0 and npx is not None:
+        lim |= np.asarray(npx, float) < min_px
+    small = (phase == (parent_phase if small_phase is None else small_phase)) & lim
     if not small.any():
         return np.zeros((0, 2), np.int64)
     tot: dict[tuple[int, int], float] = {}
@@ -309,18 +320,26 @@ def small_parent_pairs(ids, phase, ecd, gb_ids, gb_len, parent_phase, min_ecd, m
     return np.array(out, np.int64).reshape(-1, 2)
 
 
-def merge_small_parents(job, min_ecd: float, host: str = "boundary", max_rounds: int = 5) -> dict:
-    """Option minParentECD (um, 0 = off; 2026-12-08): reconstructed beta grains with an ECD below it are merged into
-    a parent neighbour (minParentHost: 'boundary' = the longest shared boundary, 'orientation' = the closest mean
-    parent orientation) and take its parent orientation (so the merged grain keeps
+def merge_small_parents(job, min_ecd: float, host: str = "boundary", max_rounds: int = 5, min_px: int = 0,
+                        child: bool = False) -> dict:
+    """Option minParentECD (um) / minParentPx (px), 0 = off (2026-12-08/09): reconstructed beta grains below either
+    limit are merged into a parent neighbour (minParentHost: 'boundary' = the longest shared boundary, 'orientation' =
+    the closest mean parent orientation) and take its parent orientation (so the merged grain keeps
     the host's orientation exactly; calcParentEBSD then picks each alpha point's closest variant of it, and the fit map
     shows how well they fit). Repeated (at most max_rounds) while a merge leaves a grain below the size. Grains
-    without a parent neighbour stay."""
-    if not min_ecd or min_ecd <= 0:
-        return {"min_parent_ecd_um": 0.0, "small_merged_grains": 0, "small_merged_area_um2": 0.0}
+    without a parent neighbour stay. child=True (minChildECD / minChildPx / minChildHost, 2026-12-09): the same for the
+    untransformed alpha grains (one round); 'orientation' = the parent neighbour with a Burgers variant closest to the
+    alpha mean orientation; the merged alpha grain becomes part of that parent grain (it counts as reconstructed)."""
+    who, pre = ("child", "child") if child else ("parent", "small")
+    out = {f"min_{who}_ecd_um": float(min_ecd or 0.0), f"min_{who}_px": int(min_px or 0),
+           f"{pre}_merged_grains": 0, f"{pre}_merged_area_um2": 0.0}
+    if not ((min_ecd and min_ecd > 0) or (min_px and min_px > 0)):
+        return out
+    from mtex.geometry.standardorientations import variants  # noqa: PLC0415
+
     mis_of = None
     n_m, a_m = 0, 0.0
-    for _ in range(max_rounds):
+    for _ in range(1 if child else max_rounds):
         g = job.grains
         A = _a(g.area).ravel().astype(float)
         E = 2 * np.sqrt(A / np.pi)
@@ -328,12 +347,22 @@ def merge_small_parents(job, min_ecd: float, host: str = "boundary", max_rounds:
         if host == "orientation":
             gp = g[job.csParent.mineral]                     # parent grains only: one symmetry for the mean
             mo = gp.meanOrientation
+            if not child:
+                def mis_of(a, b, gp=gp, mo=mo):
+                    ia, ib = _a(gp.id2ind(a)).ravel().astype(np.int64), _a(gp.id2ind(b)).ravel().astype(np.int64)
+                    return np.degrees(_a(mo[ia].angle(mo[ib])).ravel())
+            else:
+                gc = g[job.csChild.mineral]
+                mc = gc.meanOrientation
 
-            def mis_of(a, b, gp=gp, mo=mo):
-                ia, ib = _a(gp.id2ind(a)).ravel().astype(np.int64), _a(gp.id2ind(b)).ravel().astype(np.int64)
-                return np.degrees(_a(mo[ia].angle(mo[ib])).ravel())
+                def mis_of(a, b, gp=gp, mo=mo, gc=gc, mc=mc):
+                    ia, ib = _a(gc.id2ind(a)).ravel().astype(np.int64), _a(gp.id2ind(b)).ravel().astype(np.int64)
+                    V = variants(job.p2c, mo[ib])                  # the alpha variants of every host: n x nV
+                    nV = V.size // len(ib)
+                    return np.degrees(_a(mc[np.repeat(ia, nV)].angle(V)).reshape(len(ib), nV).min(axis=1))
         pairs = small_parent_pairs(_a(g.id).ravel(), _a(g.phaseId).ravel(), E, _a(gb.grainId), _a(gb.segLength),
-                                   job.parentPhaseId, min_ecd, mis_of)
+                                   job.parentPhaseId, min_ecd, mis_of, npx=_a(g.numPixel).ravel(), min_px=min_px,
+                                   small_phase=job.childPhaseId if child else None)
         if not len(pairs):
             break
         ip = _a(g.id2ind(pairs[:, 0])).ravel().astype(np.int64)
@@ -341,11 +370,15 @@ def merge_small_parents(job, min_ecd: float, host: str = "boundary", max_rounds:
         q = _a(g.meanRotation.data).reshape(-1, 4).copy()
         q[ip] = q[ih]
         g.meanRotation = g.meanRotation._new(q)            # the host's orientation: the merge keeps it exactly
+        if child:
+            ph = g.phaseId.copy()
+            ph[ip] = job.parentPhaseId                      # merge joins one phase only: the alpha grain becomes parent
+            g.phaseId = ph
         n_m += len(pairs)
         a_m += float(A[ip].sum())
         job._followMerge(g.merge(pairs=pairs))
-    return {"min_parent_ecd_um": float(min_ecd), "min_parent_host": host, "small_merged_grains": int(n_m),
-            "small_merged_area_um2": a_m}
+    out.update({f"min_{who}_host": host, f"{pre}_merged_grains": int(n_m), f"{pre}_merged_area_um2": a_m})
+    return out
 
 
 def _reconsider(job, par) -> dict:

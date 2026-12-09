@@ -251,6 +251,11 @@ class Section:
             .mark(f"{self.key}_{name}")
         return self._reg(name, w, value)
 
+    def toggle(self, name: str, options, value, tipkey: str | None = None):
+        w = ui.toggle(options, value=value).props("dense no-caps").tooltip(tip(tipkey or name)) \
+            .mark(f"{self.key}_{name}")
+        return self._reg(name, w, value)
+
     def text(self, name: str, label: str, value: str, tipkey: str | None = None):
         w = ui.input(label, value=value).classes("w-full").tooltip(tip(tipkey or name)).mark(f"{self.key}_{name}")
         return self._reg(name, w, value)
@@ -2145,15 +2150,18 @@ def ebsd_page() -> None:
                     sr.select("mergeMode", ["single", "progressive"], g(lr, "mergeMode", default="single"), "merge")
                     sr.num("mergeThreshold", "merge threshold [°]", g(lr, "mergeThreshold", default=3.0), step=0.5,
                            min=0)
-                sr.num("inclusionMaxSize", "inclusions < [px]", g(lr, "inclusionMaxSize", default=5), step=1, min=0)
-                # minimum reconstructed beta grain size (2026-12-08): smaller beta grains merged into a neighbour
-                with ui.row().classes("w-full no-wrap gap-2 items-end"):
-                    sr.num("minParentECD", "merge β grains < [µm]", g(lr, "minParentECD", default=0.0), step=1,
-                           min=0)
-                    sr.select("minParentHost", ["boundary", "orientation"],
-                              g(lr, "minParentHost", default="boundary"), "neighbour by") \
-                        .bind_visibility_from(sr.fields["minParentECD"], "value",
-                                              backward=lambda v: bool(v and v > 0))
+                # minimum grain size (2026-12-08/09): smaller beta grains / untransformed alpha grains merged into a
+                # beta neighbour; one size field with a px | µm toggle (px -> min*Px, µm -> min*ECD)
+                incl_max = int(g(lr, "inclusionMaxSize", default=5) or 0)    # no field: kept as recorded (MCP sets it)
+                for who_, lab_ in (("Parent", "merge β <"), ("Child", "merge α (no β) <")):
+                    px_ = int(g(lr, f"min{who_}Px", default=0) or 0)
+                    with ui.row().classes("w-full no-wrap gap-2 items-end"):
+                        sr.num(f"min{who_}ECD", lab_, px_ or g(lr, f"min{who_}ECD", default=0.0), step=1, min=0)
+                        sr.toggle(f"min{who_}Unit", ["px", "µm"], "px" if px_ else "µm").classes("shrink-0")
+                        sr.select(f"min{who_}Host", ["boundary", "orientation"],
+                                  g(lr, f"min{who_}Host", default="boundary"), "into neighbour by") \
+                            .bind_visibility_from(sr.fields[f"min{who_}ECD"], "value",
+                                                  backward=lambda v: bool(v and v > 0))
                 # fix 6.8.2 item 2: optional second voting round for the grains left untransformed
                 with ui.row().classes("w-full no-wrap gap-2 items-end"):
                     sr.check("reconsider", "reconsider left-over grains", bool(g(lr, "reconsider", default=False))).classes("grow")
@@ -2241,9 +2249,13 @@ def ebsd_page() -> None:
                 def rparams() -> dict:
                     d = {"method": sr.v("method"), "segAngle": sr.v("segAngle"), "orChoice": or_choice(),
                          "mergeMode": sr.v("mergeMode"),
-                         "mergeThreshold": sr.v("mergeThreshold"), "inclusionMaxSize": int(sr.v("inclusionMaxSize") or 0),
-                         "reconsider": bool(sr.v("reconsider")), "reconsiderThreshold": sr.v("reconsiderThreshold") or 2.5,
-                         "minParentECD": float(sr.v("minParentECD") or 0), "minParentHost": sr.v("minParentHost")}
+                         "mergeThreshold": sr.v("mergeThreshold"), "inclusionMaxSize": incl_max,
+                         "reconsider": bool(sr.v("reconsider")), "reconsiderThreshold": sr.v("reconsiderThreshold") or 2.5}
+                    for who_ in ("Parent", "Child"):                 # one size field + px | µm toggle per row
+                        v_ = float(sr.v(f"min{who_}ECD") or 0)
+                        px_ = sr.v(f"min{who_}Unit") == "px"
+                        d.update({f"min{who_}ECD": 0.0 if px_ else v_, f"min{who_}Px": int(round(v_)) if px_ else 0,
+                                  f"min{who_}Host": sr.v(f"min{who_}Host")})
                     if sr.v("method") == "variantGraph":
                         d.update(vgThreshold=sr.v("threshold"), vgTolerance=sr.v("tolerance"))
                     else:
@@ -3007,9 +3019,12 @@ def ebsd_page() -> None:
         return {"method": r_.method, "threshold": r_.vgThreshold if vg_ else r_.graphThreshold,
                 "tolerance": r_.vgTolerance if vg_ else r_.graphTolerance, "segAngle": r_.segAngle,
                 "mergeMode": r_.mergeMode,
-                "mergeThreshold": r_.mergeThreshold, "inclusionMaxSize": r_.inclusionMaxSize,
+                "mergeThreshold": r_.mergeThreshold,
                 "reconsider": r_.reconsider, "reconsiderThreshold": r_.reconsiderThreshold,
-                "minParentECD": r_.minParentECD, "minParentHost": r_.minParentHost}
+                "minParentECD": r_.minParentPx or r_.minParentECD, "minParentUnit": "px" if r_.minParentPx else "µm",
+                "minParentHost": r_.minParentHost,
+                "minChildECD": r_.minChildPx or r_.minChildECD, "minChildUnit": "px" if r_.minChildPx else "µm",
+                "minChildHost": r_.minChildHost}
     sr.track(p, lambda: service.latest_step(p, ("recon.run",), map_id=st["map"]), recon_rec)
 
     def gs_step():
@@ -3313,10 +3328,13 @@ def recon_state_rows(s: dict) -> list[tuple[str, str]]:
         rows.append(("second voting round", f"{s.get('reconsider_grains', 0)} grains / {s.get('reconsider_px', 0):,} px "
                                             f"got a parent; child grains {s.get('reconsider_child_grains_before')} -> "
                                             f"{s.get('reconsider_child_grains_after')}"))
-    if s.get("min_parent_ecd_um"):
-        rows.append((f"β grains < {s['min_parent_ecd_um']:g} µm merged",
-                     f"{s.get('small_merged_grains', 0)} grains ({s.get('small_merged_area_um2', 0):,.0f} µm²) into "
-                     f"the neighbour by {s.get('min_parent_host', 'boundary')}"))
+    for who_, pre_, lab_ in (("child", "child", "unreconstructed α grains"), ("parent", "small", "β grains")):
+        lim_ = " or ".join(x for x in (f"{s[f'min_{who_}_px']:g} px" if s.get(f"min_{who_}_px") else "",
+                                       f"{s[f'min_{who_}_ecd_um']:g} µm" if s.get(f"min_{who_}_ecd_um") else "") if x)
+        if lim_:
+            rows.append((f"{lab_} < {lim_} merged",
+                         f"{s.get(f'{pre_}_merged_grains', 0)} grains ({s.get(f'{pre_}_merged_area_um2', 0):,.0f} "
+                         f"µm²) into the β neighbour by {s.get(f'min_{who_}_host', 'boundary')}"))
     return rows
 
 
