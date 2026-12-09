@@ -131,10 +131,10 @@ function res = mergeSmall(job, par, res, child)
 % calcParentEBSD then picks each alpha point's closest variant). Host: a neighbour that is not small itself first, then
 % par.minParentHost 'boundary' = the longest shared boundary or 'orientation' = the closest mean parent orientation
 % (ties: the longer boundary); chains of small grains end at one host (a cycle: its largest). At most 5 rounds.
-% child = true: the same (one round) for the untransformed alpha grains (minChildECD / minChildPx / minChildHost);
+% child = true: the same (up to 20 rounds, so chains of small alpha grains reach a beta neighbour) for the untransformed alpha grains (minChildECD / minChildPx / minChildHost);
 % 'orientation' = the parent neighbour with a Burgers variant closest to the alpha mean orientation; the alpha grain
 % becomes part of that parent grain.
-if child, who = 'Child'; pre = 'child'; nr = 1; else, who = 'Parent'; pre = 'small'; nr = 5; end
+if child, who = 'Child'; pre = 'child'; nr = 20; else, who = 'Parent'; pre = 'small'; nr = 5; end
 minECD = 0; if isfield(par, ['min' who 'ECD']), minECD = double(par.(['min' who 'ECD'])); end
 minPx = 0; if isfield(par, ['min' who 'Px']), minPx = double(par.(['min' who 'Px'])); end
 host = 'boundary'; if isfield(par, ['min' who 'Host']), host = char(par.(['min' who 'Host'])); end

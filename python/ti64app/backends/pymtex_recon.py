@@ -328,7 +328,8 @@ def merge_small_parents(job, min_ecd: float, host: str = "boundary", max_rounds:
     the host's orientation exactly; calcParentEBSD then picks each alpha point's closest variant of it, and the fit map
     shows how well they fit). Repeated (at most max_rounds) while a merge leaves a grain below the size. Grains
     without a parent neighbour stay. child=True (minChildECD / minChildPx / minChildHost, 2026-12-09): the same for the
-    untransformed alpha grains (one round); 'orientation' = the parent neighbour with a Burgers variant closest to the
+    untransformed alpha grains (up to 20 rounds: a chain of small alpha grains reaches a beta neighbour);
+    'orientation' = the parent neighbour with a Burgers variant closest to the
     alpha mean orientation; the merged alpha grain becomes part of that parent grain (it counts as reconstructed)."""
     who, pre = ("child", "child") if child else ("parent", "small")
     out = {f"min_{who}_ecd_um": float(min_ecd or 0.0), f"min_{who}_px": int(min_px or 0),
@@ -339,7 +340,7 @@ def merge_small_parents(job, min_ecd: float, host: str = "boundary", max_rounds:
 
     mis_of = None
     n_m, a_m = 0, 0.0
-    for _ in range(1 if child else max_rounds):
+    for _ in range(20 if child else max_rounds):
         g = job.grains
         A = _a(g.area).ravel().astype(float)
         E = 2 * np.sqrt(A / np.pi)
@@ -352,10 +353,9 @@ def merge_small_parents(job, min_ecd: float, host: str = "boundary", max_rounds:
                     ia, ib = _a(gp.id2ind(a)).ravel().astype(np.int64), _a(gp.id2ind(b)).ravel().astype(np.int64)
                     return np.degrees(_a(mo[ia].angle(mo[ib])).ravel())
             else:
-                gc = g[job.csChild.mineral]
-                mc = gc.meanOrientation
-
-                def mis_of(a, b, gp=gp, mo=mo, gc=gc, mc=mc):
+                def mis_of(a, b, g=g, gp=gp, mo=mo):
+                    gc = g[job.csChild.mineral]                    # only called with small alpha grains present
+                    mc = gc.meanOrientation
                     ia, ib = _a(gc.id2ind(a)).ravel().astype(np.int64), _a(gp.id2ind(b)).ravel().astype(np.int64)
                     V = variants(job.p2c, mo[ib])                  # the alpha variants of every host: n x nV
                     nV = V.size // len(ib)
